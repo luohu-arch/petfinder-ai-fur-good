@@ -5,6 +5,8 @@ Clean, reproducible, compliance-first workspace for Kaggle prize competitions.
 ## Active Competition
 
 - **[PetFinder.my - AI Fur Good](competitions/petfinder-ai-fur-good/)**:
+  - **Live Demo (GitHub Pages)**: https://luohu-arch.github.io/petfinder-ai-fur-good/
+  - **Public Repository**: https://github.com/luohu-arch/petfinder-ai-fur-good
   - [Verified Rules Checklist](competitions/petfinder-ai-fur-good/rules-check.md)
   - [System & Cost Architecture](competitions/petfinder-ai-fur-good/ARCHITECTURE.md)
   - [Historical Dataset Setup Guide](competitions/petfinder-ai-fur-good/scripts/DATA_SETUP.md)
