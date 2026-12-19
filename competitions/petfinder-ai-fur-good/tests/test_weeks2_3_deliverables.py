@@ -223,7 +223,7 @@ console.log(JSON.stringify({
             self.assertAlmostEqual(
                 py_res["urgency_probability"],
                 js_res["urgency_probability"],
-                delta=1e-6,
+                delta=1e-9,
                 msg=f"Parity mismatch at sample {idx}: desc={samples[idx]['Description']!r}",
             )
 
@@ -353,7 +353,16 @@ class TestNotebookAndDocs(unittest.TestCase):
             word_count, 1500, f"Writeup exceeds 1,500-word limit: {word_count} words"
         )
         self.assertGreaterEqual(word_count, 500)
-        self.assertIn("[FILL_AFTER_REAL_CV]", text)
+        weights = json.loads(
+            (COMPETITION_DIR / "web" / "data" / "model_weights.json").read_text(encoding="utf-8")
+        )
+        if weights["is_synthetic"]:
+            self.assertIn("[FILL_AFTER_REAL_CV]", text)
+        else:
+            self.assertNotIn("[FILL_AFTER_REAL_CV]", text)
+            self.assertIn("14,993", text)
+            self.assertIn("0.6465", text)
+            self.assertIn("0.6439", text)
         self.assertIn("[FILL_LIVE_URL]", text)
         self.assertIn("[FILL_REPO_URL]", text)
         self.assertIn("[FILL_VIDEO_URL]", text)

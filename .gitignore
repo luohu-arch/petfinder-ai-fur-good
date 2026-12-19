@@ -9,6 +9,7 @@ kaggle.json
 
 # Raw competition datasets (never commit)
 data/raw/
+**/data/raw/
 *.csv.gz
 *.parquet
 *.zip
