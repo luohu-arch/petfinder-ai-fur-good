@@ -400,11 +400,21 @@ def image_feature_values(
 ) -> Dict[str, float]:
     """Photo-quality features for one listing.
 
+    * PhotoAmt missing or <= 0 -> zeros (img_present = 0), even if metrics were
+      uploaded: every PhotoAmt == 0 training listing had no photo, so
+      img_present = 1 with PhotoAmt == 0 is outside the training data
     * uploaded / extracted metrics present -> use them (img_present = 1)
-    * no metrics but PhotoAmt > 0 and training medians known -> impute the
-      training-median photo (img_present = 1), exactly as in training
+    * no metrics and training medians known -> impute the training-median
+      photo (img_present = 1), exactly as in training
     * otherwise -> zeros (img_present = 0)
     """
+    feats: Dict[str, float] = {}
+    photo = strict_number(record.get("PhotoAmt")) if isinstance(record, Mapping) else None
+    if photo is None or photo <= 0.0:
+        feats["img_present"] = 0.0
+        for key in IMAGE_METRIC_KEYS:
+            feats[key] = 0.0
+        return feats
     metrics = record.get("image_quality") if isinstance(record, Mapping) else None
     values: Dict[str, float] = {}
     present = isinstance(metrics, Mapping)
@@ -415,14 +425,12 @@ def image_feature_values(
                 present = False
                 break
             values[key] = v
-    feats: Dict[str, float] = {}
     if present:
         feats["img_present"] = 1.0
         for key in IMAGE_METRIC_KEYS:
             feats[key] = values[key]
         return feats
-    photo = strict_number(record.get("PhotoAmt")) if isinstance(record, Mapping) else None
-    if image_medians and photo is not None and photo > 0.0:
+    if image_medians:
         feats["img_present"] = 1.0
         for key in IMAGE_METRIC_KEYS:
             feats[key] = float(image_medians[key])
@@ -579,7 +587,9 @@ def care_status_sentence(record: Mapping[str, Any], artifact: Mapping[str, Any])
     """Sentence built ONLY from structured fields marked Yes (=1) whose cue is missing.
 
     Returns "" when no such field exists (the tip is then not offered). The
-    "vet-checked and healthy" clause is added only when Health == 1.
+    "healthy" clause is added only when Health == 1 (Health records health, not
+    a vet check, so any "vet-checked and " wording in an older template is
+    dropped at runtime; the JS mirror does the same).
     """
     rec = sanitize_record(record)
     clauses_cfg = (artifact.get("counterfactual_templates") or {}).get("care_clauses") or {}
@@ -593,7 +603,7 @@ def care_status_sentence(record: Mapping[str, Any], artifact: Mapping[str, Any])
         return ""
     health = rec.get("Health")
     if health is not None and int(health) == 1 and "healthy" in clauses_cfg:
-        clauses.append(str(clauses_cfg["healthy"]))
+        clauses.append(str(clauses_cfg["healthy"]).replace("vet-checked and ", ""))
     return str(clauses_cfg.get("prefix", "Status: ")) + ", ".join(clauses) + "."
 
 

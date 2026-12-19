@@ -4,6 +4,8 @@
  *
  * Usage: node dom_harness.js <web_dir> <fetch_mode: ok|fail> [weights_override.json|""] [fallback_override.js]
  *   env FG_PHOTOS sets the initial Photo Count field (default "0").
+ *   env FG_PHOTOS_AFTER (optional) sets Photo Count after the upload and fires
+ *   the form "input" event, reported as afterCountChange.
  * Prints JSON with the displayed probability before/after a simulated local
  * photo upload, the Photo Count field, status text, photo-notice visibility
  * and fallback-injection info.
@@ -118,12 +120,22 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const photosBefore = els["pet-photos"].value;
   listeners["local-photo-input:change"]({ target: { files: [{ name: "pet.jpg" }] } });
   await wait(30);
+  const after = els["score-prob"].textContent;
+  const status = els["local-photo-status"].textContent;
+  const photosAfter = els["pet-photos"].value;
+  let afterCountChange = null;
+  if (process.env.FG_PHOTOS_AFTER) {
+    els["pet-photos"].value = process.env.FG_PHOTOS_AFTER;
+    listeners["listing-form:input"]();
+    afterCountChange = els["score-prob"].textContent;
+  }
   console.log(JSON.stringify({
     before,
-    after: els["score-prob"].textContent,
+    after,
+    afterCountChange,
     photosBefore,
-    photosAfter: els["pet-photos"].value,
-    status: els["local-photo-status"].textContent,
+    photosAfter,
+    status,
     meters: els["photo-meters"].children.length,
     advisoryHidden: els["img-advisory-note"].classes.has("hidden"),
     trainedNoteHidden: els["img-trained-note"].classes.has("hidden"),

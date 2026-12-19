@@ -90,7 +90,7 @@ COUNTERFACTUAL_TEMPLATES = {
         "vaccinated": "vaccinated",
         "dewormed": "dewormed",
         "sterilized": "spayed/neutered",
-        "healthy": "vet-checked and healthy",
+        "healthy": "healthy",
     },
     # Neutral filler: measures the typical effect of a longer, specific
     # description without asserting any trait the pet may not have.
@@ -881,7 +881,8 @@ def format_cv_report(
         lines.append(
             "- Photo features: each listing's first photo (`<PetID>-1.jpg`), EXIF-transposed and area-averaged to <= 64 px; "
             "listings with Photo Count > 0 but no loaded photo (and browser listings without an upload) use these "
-            f"training-median metrics: {meds}"
+            f"training-median metrics: {meds}. With Photo Count 0 all photo features are 0 and uploads are ignored "
+            "(every Photo Count 0 training listing had no photo)"
         )
     lines += [
         f"- Text vocabulary: top 2500 terms; a term is eligible only if listings from >= {m['text_min_rescuers_per_term']} "

@@ -888,10 +888,14 @@ if (typeof document !== "undefined") {
           ? `Photo-quality features feed the photo-trained model: estimate ${pct(probBefore)} -> ${pct(probAfter)}.`
           : "Photo-quality features feed the photo-trained model.";
       const photoCount = readNumberField("pet-photos", 0, 0, 30);
+      // Photo Count 0: the model ignores photo metrics (as in training, where
+      // every Photo Count 0 listing had no photo), so the estimate stays put.
+      const countZeroMsg =
+        "Photo quality meters updated; set Photo Count >= 1 to score this photo with the photo-trained model.";
       const nudge =
-        photoCount === 0 ? " Want Photo Count to include this photo? Update the Photo Count field yourself." : "";
+        photoCount === 0 && !trained ? " Want Photo Count to include this photo? Update the Photo Count field yourself." : "";
       statusEl.textContent = `Analyzed locally in ${dt.toFixed(1)} ms (${buf.origWidth}x${buf.origHeight}, nothing uploaded). ${
-        trained ? trainedMsg : "Heuristic coaching only; adoption-risk estimate unchanged."
+        trained ? (photoCount === 0 ? countZeroMsg : trainedMsg) : "Heuristic coaching only; adoption-risk estimate unchanged."
       }${nudge}`;
       renderPhotoMeters(metrics);
       renderPrediction();

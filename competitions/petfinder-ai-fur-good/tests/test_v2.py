@@ -111,9 +111,14 @@ HARNESS_RECORD = {
 }
 
 
-def _run_dom_harness(mode: str, weights_path: str = "", fallback_path: str = "", photos: str = "0") -> dict:
+def _run_dom_harness(
+    mode: str, weights_path: str = "", fallback_path: str = "", photos: str = "0", photos_after: str = ""
+) -> dict:
     args = [NODE, str(DOM_HARNESS), str(WEB_DIR), mode, weights_path] + ([fallback_path] if fallback_path else [])
     env = dict(os.environ, FG_PHOTOS=photos)
+    env.pop("FG_PHOTOS_AFTER", None)
+    if photos_after:
+        env["FG_PHOTOS_AFTER"] = photos_after
     return json.loads(subprocess.run(args, capture_output=True, text=True, check=True, env=env).stdout)
 
 
@@ -648,24 +653,77 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
 
     def test_upload_updates_estimate_exactly_and_never_edits_photo_count(self) -> None:
         metrics = _harness_photo_metrics()
+        pct = lambda p: f"{p * 100:.1f}%"  # noqa: E731
         for photos in ("0", "3"):
             rec = dict(HARNESS_RECORD, PhotoAmt=int(photos))
             p_before = vf.score_v2(rec, self.art, False)["urgency_probability"]
             p_after = vf.score_v2(dict(rec, image_quality=metrics), self.art, False)["urgency_probability"]
-            self.assertNotEqual(f"{p_before * 100:.1f}%", f"{p_after * 100:.1f}%")
+            if photos == "0":
+                # I1: Photo Count 0 ignores uploaded metrics (all PhotoAmt == 0 training rows had no photo).
+                self.assertEqual(p_before, p_after)
+            else:
+                self.assertNotEqual(pct(p_before), pct(p_after))
+            p_count1 = vf.score_v2(dict(rec, PhotoAmt=1, image_quality=metrics), self.art, False)["urgency_probability"]
             for mode in ("ok", "fail"):
-                out = _run_dom_harness(mode, photos=photos)
+                out = _run_dom_harness(mode, photos=photos, photos_after="1" if photos == "0" else "")
                 key = (mode, photos)
                 self.assertEqual(out["photosBefore"], photos, key)
                 self.assertEqual(out["photosAfter"], photos, key)
-                self.assertEqual(out["before"], f"{p_before * 100:.1f}%", key)
-                self.assertEqual(out["after"], f"{p_after * 100:.1f}%", key)
-                self.assertIn(f"{p_before * 100:.1f}% -> {p_after * 100:.1f}%", out["status"])
+                self.assertEqual(out["before"], pct(p_before), key)
+                self.assertEqual(out["after"], pct(p_after), key)
+                if photos == "0":
+                    self.assertIn(
+                        "Photo quality meters updated; set Photo Count >= 1 to score this photo with the "
+                        "photo-trained model.",
+                        out["status"],
+                    )
+                    self.assertNotIn("->", out["status"])
+                    # Setting Photo Count >= 1 immediately scores the already-uploaded photo.
+                    self.assertEqual(out["afterCountChange"], pct(p_count1), key)
+                    self.assertNotEqual(out["afterCountChange"], out["after"], key)
+                else:
+                    self.assertIn(f"{pct(p_before)} -> {pct(p_after)}", out["status"])
+                    self.assertIsNone(out["afterCountChange"])
+                self.assertEqual(out["meters"], 6, key)
                 self.assertTrue(out["advisoryHidden"], key)
                 self.assertFalse(out["trainedNoteHidden"], key)
                 self.assertIn("Photo ML: trained", out["scoreMeta"])
                 self.assertIn("no Platt", out["scoreMeta"])
                 self.assertEqual(out["injectedScripts"], ["data/fallback_bundle.js"] if mode == "fail" else [], key)
+
+    def test_photo_count_zero_ignores_upload_python_js(self) -> None:
+        art = self.art
+        rows = [dict(HARNESS_RECORD, PhotoAmt=v, image_quality=_harness_photo_metrics()) for v in (0, "0", -1, None, "", 1)]
+        for r in rows[:5]:
+            feats = vf.image_feature_values(r, art["image_medians"])
+            self.assertEqual(feats["img_present"], 0.0)
+            self.assertTrue(all(v == 0.0 for v in feats.values()))
+        js = _node_eval(
+            "const fs=require('fs');const v2=require('./web/fur_good_v2.js');"
+            "const p=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify(p.rows.map(r=>[v2.imageFeatureValues(r,p.art.image_medians),"
+            "v2.scoreV2(r,p.art,false).urgency_probability])));",
+            {"rows": rows, "art": art},
+        )
+        for r, (js_feats, js_p) in zip(rows, js):
+            self.assertEqual(vf.image_feature_values(r, art["image_medians"]), js_feats)
+            self.assertLess(abs(vf.score_v2(r, art, False)["urgency_probability"] - js_p), 1e-12)
+        self.assertEqual(js[5][0]["img_present"], 1.0)
+
+    def test_n3_healthy_clause_has_no_vet_claim_python_js(self) -> None:
+        art = self.art
+        rec = dict(HARNESS_RECORD, Vaccinated=1, Dewormed=1, Sterilized=1, Health=1, Description="Cute dog.")
+        py = vf.care_status_sentence(rec, art)
+        js = _node_eval(
+            "const fs=require('fs');const v2=require('./web/fur_good_v2.js');"
+            "const p=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify(v2.careStatusSentence(p.rec,p.art)));",
+            {"rec": rec, "art": art},
+        )
+        self.assertEqual(py, js)
+        self.assertEqual(py, "Status: vaccinated, dewormed, spayed/neutered, healthy.")
+        self.assertNotIn("vet", py)
+        self.assertEqual(vt.COUNTERFACTUAL_TEMPLATES["care_clauses"]["healthy"], "healthy")
 
     def test_trained_note_text_matches_shipped_provenance(self) -> None:
         html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
@@ -705,8 +763,11 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
         # PhotoAmt > 0 without upload == explicit training medians; PhotoAmt == 0 -> img_present 0.
         self.assertEqual(py[3], py[4])
         self.assertEqual(py[6], py[7])
-        self.assertNotEqual(py[0], py[1])
-        self.assertEqual(vf.image_feature_values(rows[0], meds)["img_present"], 0.0)
+        # I1: PhotoAmt == 0 ignores medians AND uploaded metrics.
+        self.assertEqual(py[0], py[1])
+        self.assertEqual(py[0], py[2])
+        self.assertNotEqual(py[3], py[5])
+        self.assertEqual(vf.image_feature_values(rows[2], meds)["img_present"], 0.0)
 
 
 class TestNotebookSourceSync(unittest.TestCase):

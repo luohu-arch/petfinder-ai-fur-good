@@ -1,5 +1,10 @@
 # Demo Video Script: PetFinder.my - AI Fur Good (Target Runtime: 2:45 / <= 3:00)
 
+> **Provenance note**: the published demo video (https://youtu.be/JlrDgPLC3Mo) was recorded with the earlier
+> no-photo prototype (`image_features_trained=false`), so its photo step shows heuristic-only meters. The live GitHub
+> Pages demo now runs the Kaggle Notebook Version 2 real-photo-trained bundle (`image_features_trained=true`): with
+> Photo Count >= 1 an uploaded photo re-scores the listing; with Photo Count 0 the meters update but the estimate does not.
+
 > **Format**: Clean 1080p screen recording + clear voiceover (no flashy transitions required; clarity and verifiable live inputs prioritized per rubric).
 > **Pre-recording check**: Ensure `web/data/model_weights.json` is exported from real official Kaggle historical `train.csv` (so the fail-closed synthetic banner and `SYNTHETIC DEMO WEIGHTS` pill are cleared), and ensure zero personal notifications, secrets, or local home paths appear on screen.
 

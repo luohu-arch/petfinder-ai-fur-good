@@ -29,7 +29,7 @@ Shelters face a costly asymmetry: photogenic young pets are adopted within days,
 3. **Compact ensemble**: 189 depth-3 gradient-boosted trees (median GroupCV inner-CV choice) blended with a standardized logistic model (weight floored at 0.25; inner CV chose 0.25 and rejected Platt).
 4. **Real photo quality**: each listing's first photo (EXIF-aware, area-averaged to 64 px) yields resolution, exposure, contrast, sharpness, edge and colour features; photo listings without an upload use training medians.
 
-### Ablation (14,993 rows; 5-fold OOF, seed 42; public Kaggle Notebook Version 2, 3,847 s CPU)
+### Ablation (14,993 rows; 5-fold OOF, seed 42; public Kaggle Notebook Version 2, ~64 min (3,846 s log))
 
 | Stage | Plain AUC | Plain Macro-F1 | Plain Brier | Plain ECE | Group AUC | Group Macro-F1 | Group Brier | Group ECE |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -64,7 +64,7 @@ Accuracy rises from `0.6084` to `0.6490` (Plain) and from `0.6058` to `0.6384` (
 ## 4. Functionality & User Experience (20%)
 
 - **Live, explainable editing**: every field and description edit re-scores instantly. Ranked tips show the risk change from re-scoring an edited copy (e.g. state care status already marked Yes, write a longer specific description, add photos/video, adjust the fee).
-- **Private photo scoring**: a local photo becomes quality meters, retake tips and a live re-score on a Canvas. Nothing is uploaded.
+- **Private photo scoring**: a local photo becomes Canvas quality meters, retake tips and (Photo Count ≥ 1) a live re-score. Nothing is uploaded.
 - **Verified parity**: Node-vs-Python tests enforce `max_abs_diff < 1e-6` (observed `~2e-16`) on tokens, cues, text logits, trees, probabilities, counterfactual deltas, downsampled pixels and image metrics across multilingual and emoji text.
 - **Defense in depth**: strict Content-Security-Policy, fail-closed synthetic-weights banner, input clamping, `file://` fallback bundle, and an in-app model card with the ablation and GroupCV honesty metrics.
 

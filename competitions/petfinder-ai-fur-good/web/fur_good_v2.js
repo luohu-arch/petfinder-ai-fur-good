@@ -295,13 +295,20 @@
       }
     }
     const feats = {};
+    // Photo Count 0 (or missing): no photo features, even with an upload, as
+    // in training (every PhotoAmt == 0 listing had no photo). Mirrors Python.
+    const photo = record ? strictNumber(record.PhotoAmt) : null;
+    if (photo === null || photo <= 0.0) {
+      feats.img_present = 0.0;
+      for (const k of IMAGE_METRIC_KEYS) feats[k] = 0.0;
+      return feats;
+    }
     if (present) {
       feats.img_present = 1.0;
       for (const k of IMAGE_METRIC_KEYS) feats[k] = values[k];
       return feats;
     }
-    const photo = record ? strictNumber(record.PhotoAmt) : null;
-    if (imageMedians && photo !== null && photo > 0.0) {
+    if (imageMedians) {
       feats.img_present = 1.0;
       for (const k of IMAGE_METRIC_KEYS) feats[k] = Number(imageMedians[k]);
       return feats;
@@ -424,7 +431,8 @@
     }
     if (clauses.length === 0) return "";
     if (rec.Health !== undefined && Math.trunc(rec.Health) === 1 && cfg.healthy !== undefined) {
-      clauses.push(String(cfg.healthy));
+      // Health == 1 is not a vet check: drop any "vet-checked and " wording (mirrors Python).
+      clauses.push(String(cfg.healthy).split("vet-checked and ").join(""));
     }
     return String(cfg.prefix !== undefined ? cfg.prefix : "Status: ") + clauses.join(", ") + ".";
   }
@@ -695,6 +703,7 @@
     areaDownsampleRgb,
     careCueFeatures,
     tabularV2Extras,
+    imageFeatureValues,
     denseFeatures,
     textLogitFromArtifact,
     treePredict,

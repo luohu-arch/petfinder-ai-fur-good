@@ -14,10 +14,11 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
    counterfactual model deltas. Any local photo is analyzed on a Canvas (never
    uploaded) and shown as quality meters plus retake tips. The shipped bundle
    is photo-trained (`image_features_trained: true`; 14,652 historical primary
-   photos, public Kaggle Notebook Version 2), so the photo's metrics re-score
-   the listing live; uploading never edits Photo Count. With a bundle trained
-   without photos, the meters are heuristic coaching only and do not change the
-   probability. A model card section shows the v1 -> v2 ablation and
+   photos, public Kaggle Notebook Version 2). With Photo Count >= 1 the photo's
+   metrics re-score the listing live; with Photo Count 0 the meters update but
+   the estimate does not (no Photo Count 0 training listing had a photo).
+   Uploading never edits Photo Count. With a bundle trained without photos, the
+   meters are heuristic coaching only and do not change the probability. A model card section shows the v1 -> v2 ablation and
    RescuerID GroupCV metrics.
 2. **Pure-Digital Care Micro-Sponsorship Card**: Explicitly labeled
    `[SIMULATED PAYMENT HOOK -- Demo Mode]`, zero physical merchandise or
