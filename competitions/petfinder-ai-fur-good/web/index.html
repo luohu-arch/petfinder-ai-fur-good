@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PetFinder.my - AI Fur Good | Shelter Urgency &amp; Digital Micro-Sponsorship Optimizer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="container">
+    <!-- Synthetic verification banner (shown automatically whenever model_weights.json is synthetic) -->
+    <div id="synthetic-banner" class="banner banner-warning hidden" role="alert">
+      <strong>Synthetic Verification Mode:</strong>
+      <span id="synthetic-banner-text"></span>
+    </div>
+
+    <!-- Optional local file:// fallback notice -->
+    <div id="file-fallback-banner" class="banner banner-info hidden" role="status">
+      <strong>Local File Fallback Active:</strong>
+      Opened via <code>file://</code> where browsers restrict <code>fetch()</code>. Loaded mirrored JSON bundle automatically.
+      For standard HTTP mode, run <code>python3 -m http.server 8080</code> inside <code>web/</code>.
+    </div>
+
+    <header class="hero">
+      <h1>AI Fur Good: Shelter Listing Optimizer &amp; Pure-Digital Care Micro-Sponsorship</h1>
+      <p>
+        Client-side classical ML scoring (&lt;50 KB exported weights, $0 per-request inference cost) paired with
+        transparent, pure-digital shelter care goals and built-in anti-abuse guardrails.
+      </p>
+      <div class="hero-badges">
+        <span class="pill">Static CDN Target: $1.50 / 1,000 MAU</span>
+        <span class="pill">Zero Server Inference Calls</span>
+        <span class="pill">Pure Digital Only (No Physical Merch/Shipping)</span>
+        <span class="pill pill-sim">[SIMULATED PAYMENT HOOK -- Demo Mode]</span>
+      </div>
+    </header>
+
+    <!-- Feature 1: Shelter Listing Urgency & Quality Optimizer -->
+    <section class="grid-2" aria-label="Shelter Listing Optimizer">
+      <div class="card">
+        <h2>1. Shelter Listing Urgency &amp; Quality Optimizer</h2>
+        <p class="subtitle">
+          Enter an unseen pet profile below. Inference executes locally in your browser using exported classical weights.
+        </p>
+
+        <div class="preset-row" aria-label="Quick test presets">
+          <button type="button" class="btn btn-secondary" id="preset-urgent">Load Sparse High-Urgency Case</button>
+          <button type="button" class="btn btn-secondary" id="preset-strong">Load Well-Optimized Case</button>
+          <button type="button" class="btn btn-secondary" id="preset-senior">Load Senior Care Case</button>
+        </div>
+
+        <form id="listing-form" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label for="pet-label">Shelter Listing Label</label>
+              <input id="pet-label" type="text" maxlength="60" value="Shelter Dog #104" />
+            </div>
+            <div class="field">
+              <label for="pet-type">Species</label>
+              <select id="pet-type">
+                <option value="1">Dog</option>
+                <option value="2">Cat</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pet-age">Age (months)</label>
+              <input id="pet-age" type="number" min="0" max="300" value="72" />
+            </div>
+
+            <div class="field">
+              <label for="pet-breed">Breed Group</label>
+              <select id="pet-breed">
+                <option value="mixed">Mixed / Local Breed</option>
+                <option value="pure">Single Listed Breed</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pet-gender">Gender</label>
+              <select id="pet-gender">
+                <option value="1">Male</option>
+                <option value="2">Female</option>
+                <option value="3">Mixed Group</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pet-size">Maturity Size</label>
+              <select id="pet-size">
+                <option value="1">Small</option>
+                <option value="2">Medium</option>
+                <option value="3" selected>Large</option>
+                <option value="4">Extra Large</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="pet-vaccinated">Vaccinated</label>
+              <select id="pet-vaccinated">
+                <option value="1">Yes</option>
+                <option value="2" selected>No</option>
+                <option value="3">Not Sure</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pet-dewormed">Dewormed</label>
+              <select id="pet-dewormed">
+                <option value="1">Yes</option>
+                <option value="2" selected>No</option>
+                <option value="3">Not Sure</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pet-sterilized">Sterilized</label>
+              <select id="pet-sterilized">
+                <option value="1">Yes</option>
+                <option value="2" selected>No</option>
+                <option value="3">Not Sure</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="pet-health">Health Status</label>
+              <select id="pet-health">
+                <option value="1">Healthy</option>
+                <option value="2" selected>Minor Care Needed</option>
+                <option value="3">Serious Care Needed</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pet-fee">Adoption Fee (MYR)</label>
+              <input id="pet-fee" type="number" min="0" max="5000" value="100" />
+            </div>
+            <div class="field">
+              <label for="pet-quantity">Pets in Listing</label>
+              <input id="pet-quantity" type="number" min="1" max="20" value="1" />
+            </div>
+
+            <div class="field">
+              <label for="pet-photos">Photo Count</label>
+              <input id="pet-photos" type="number" min="0" max="30" value="0" />
+            </div>
+            <div class="field">
+              <label for="pet-video">Video Included</label>
+              <select id="pet-video">
+                <option value="0" selected>No</option>
+                <option value="1">Yes</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="img-check-enabled">Photo Quality Check</label>
+              <select id="img-check-enabled">
+                <option value="1" selected>Included (Self-Check / Canvas)</option>
+                <option value="0">Not Provided (Tabular Fallback)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="img-brightness">Photo Brightness (<span id="img-brightness-val">0.25</span>)</label>
+              <input id="img-brightness" type="range" min="0.10" max="0.95" step="0.01" value="0.25" />
+            </div>
+            <div class="field">
+              <label for="img-sharpness">Photo Sharpness (<span id="img-sharpness-val">0.30</span>)</label>
+              <input id="img-sharpness" type="range" min="0.05" max="1.00" step="0.01" value="0.30" />
+            </div>
+            <div class="field">
+              <label for="img-aspect">Aspect Ratio (<span id="img-aspect-val">1.45</span>)</label>
+              <input id="img-aspect" type="range" min="0.50" max="2.00" step="0.05" value="1.45" />
+            </div>
+
+            <div class="field full">
+              <label for="local-photo-input">Optional Local Photo Analyzer (100% in-browser Canvas, never uploaded)</label>
+              <input id="local-photo-input" type="file" accept="image/*" />
+              <span class="small-note" id="local-photo-status">No image selected; using slider self-check values.</span>
+            </div>
+
+            <div class="field full">
+              <label for="pet-desc">Listing Description (<span id="desc-word-count">0</span> words)</label>
+              <textarea id="pet-desc" maxlength="2000" placeholder="Describe temperament, daily routine, medical status, and care/adoption call to action...">URGENT FREE DOG</textarea>
+            </div>
+          </div>
+
+          <div style="margin-top: 14px; display: flex; gap: 10px; align-items: center;">
+            <button type="submit" class="btn btn-primary">Score Listing Client-Side</button>
+            <span class="small-note" id="inference-timing">Ready (0 ms server compute)</span>
+          </div>
+        </form>
+      </div>
+
+      <!-- Score Output + Explainability -->
+      <div class="card">
+        <h2>Client-Side Urgency Prediction &amp; Checklist</h2>
+        <p class="subtitle">
+          Predicts slow-adoption / high fundraising urgency (<code>AdoptionSpeed &gt;= 3</code>) with transparent linear feature attributions.
+        </p>
+
+        <div class="score-box">
+          <div>
+            <div class="small-note">Predicted High-Urgency Probability</div>
+            <div class="score-number" id="score-prob">--%</div>
+            <div class="small-note" id="score-meta">Model source: loading...</div>
+          </div>
+          <span class="tier-badge tier-medium" id="score-tier">Pending</span>
+        </div>
+
+        <h3 style="font-size: 0.96rem; margin: 12px 0 8px;">Explainable Feature Contributions</h3>
+        <ul class="contrib-list" id="contrib-list"></ul>
+
+        <h3 style="font-size: 0.96rem; margin: 14px 0 6px;">Actionable Shelter Listing Checklist</h3>
+        <ul class="tips-list" id="tips-list"></ul>
+      </div>
+    </section>
+
+    <!-- Feature 2 & Feature 3: Pure-Digital Micro-Sponsorship + Anti-Abuse -->
+    <section class="grid-2" aria-label="Digital Micro-Sponsorship and Anti-Abuse">
+      <div class="card">
+        <h2>2. Pure-Digital Care Micro-Sponsorship <span class="pill pill-sim">[SIMULATED PAYMENT HOOK]</span></h2>
+        <p class="subtitle">
+          100% digital care milestones direct to shelters. Zero physical merchandise, printing, warehousing, or shipping.
+        </p>
+
+        <form id="pledge-form" novalidate>
+          <!-- Honeypot field for bot detection (invisible to normal users) -->
+          <div class="honeypot-field" aria-hidden="true">
+            <label for="hp-website">Leave empty</label>
+            <input id="hp-website" name="website_url" type="text" tabindex="-1" autocomplete="off" />
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="care-tier">Digital Care Milestone</label>
+              <select id="care-tier">
+                <option value="vaccination" data-amount="12" data-goal="60">Vaccination &amp; Deworming ($12)</option>
+                <option value="sterilization" data-amount="25" data-goal="100">Spay/Neuter Digital Voucher ($25)</option>
+                <option value="senior_care" data-amount="40" data-goal="160">30-Day Senior Care Pool ($40)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pledge-amount">Simulated Pledge (USD)</label>
+              <input id="pledge-amount" type="number" min="1" max="500" step="1" value="12" />
+            </div>
+            <div class="field">
+              <label for="sponsor-match">Community Sponsor Match</label>
+              <select id="sponsor-match">
+                <option value="0.15" selected>+15% Simulated Match</option>
+                <option value="0">0% (Donor Only)</option>
+              </select>
+            </div>
+            <div class="field full">
+              <label for="donor-note">Optional Public Encouragement Note (sanitized)</label>
+              <input id="donor-note" type="text" maxlength="120" value="Rooting for a speedy adoption!" />
+            </div>
+          </div>
+
+          <div style="margin-top: 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+            <button type="submit" class="btn btn-primary">Simulate Digital Care Pledge</button>
+            <button type="button" class="btn btn-secondary" id="copy-share-btn">Copy Shareable Care Card Text</button>
+            <span class="small-note" id="share-status"></span>
+          </div>
+        </form>
+
+        <div class="care-card" id="care-card">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+            <strong id="card-title">Shelter Dog #104 -- Digital Care Goal</strong>
+            <span class="pill pill-sim">DEMO LEDGER</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="card-progress-bar" style="width: 35%;"></div>
+          </div>
+          <div class="small-note" id="card-progress-text">$21.00 / $60.00 simulated digital goal (35%)</div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Allocation Line (Simulated Demo)</th>
+                  <th class="num">Amount (USD)</th>
+                  <th class="num">Share</th>
+                </tr>
+              </thead>
+              <tbody id="allocation-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Feature 3: Anti-Abuse & Bot Protection Module -->
+      <div class="card">
+        <h2>3. Built-In Anti-Abuse &amp; Bot Protection</h2>
+        <p class="subtitle">
+          Client/edge-compatible guardrails preventing bot floods, duplicate pledges, honeypot spam, and XSS payloads without paid WAF bills.
+        </p>
+
+        <div class="preset-row">
+          <button type="button" class="btn btn-warn" id="test-honeypot">Test Honeypot Bot</button>
+          <button type="button" class="btn btn-warn" id="test-burst">Test Burst Flood (5x)</button>
+          <button type="button" class="btn btn-warn" id="test-duplicate">Test Duplicate Pledge</button>
+          <button type="button" class="btn btn-warn" id="test-xss">Test XSS Sanitization</button>
+          <button type="button" class="btn btn-secondary" id="reset-abuse">Reset Guard State</button>
+        </div>
+
+        <div class="small-note" id="abuse-status-line">
+          Rate window: 0 / 4 requests in 30s | Blocked attempts: 0 | Flagged anomalies: 0
+        </div>
+
+        <div class="log-box" id="abuse-log" aria-live="polite">
+          <div class="log-entry log-ok">[READY] Anti-abuse guard active (token bucket + honeypot + duplicate/velocity detector + HTML sanitizer).</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Feature 4: 1,000-MAU Operating Cost & Margin Dashboard -->
+    <section class="card" aria-label="Operating Cost and Margin Dashboard">
+      <h2>4. Embedded 1,000-MAU Operating Cost &amp; Fundraising Margin Dashboard</h2>
+      <p class="subtitle" id="cost-notice">
+        Loaded from <code>web/data/cost_summary.json</code> generated by <code>src/cost_model.py</code>.
+      </p>
+
+      <div class="kpi-grid" id="cost-kpis"></div>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Architecture</th>
+              <th class="num">Hosting / mo</th>
+              <th class="num">Inference / mo</th>
+              <th class="num">Total Infra / mo</th>
+              <th class="num">Cost / 1k MAU</th>
+              <th class="num">Gross Raised</th>
+              <th class="num">Net to Shelters</th>
+              <th class="num">Net Margin</th>
+              <th class="num">Break-Even Donors</th>
+            </tr>
+          </thead>
+          <tbody id="cost-arch-tbody"></tbody>
+        </table>
+      </div>
+
+      <h3 style="font-size: 0.96rem; margin: 18px 0 6px;">Scaling Sensitivity (Monthly Infrastructure Cost)</h3>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th class="num">MAU Tier</th>
+              <th class="num">Static-Cached Classical (Target)</th>
+              <th class="num">Serverless Classical API</th>
+              <th class="num">Live Multimodal LLM API Chain</th>
+            </tr>
+          </thead>
+          <tbody id="cost-scale-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      PetFinder.my - AI Fur Good | Code: MIT License | Documentation: CC BY 4.0 |
+      Zero live scraping of <code>petfinder.my</code> | Simulated fundraising demo only.
+    </footer>
+  </div>
+
+  <!-- Optional local fallback bundle for file:// viewing -->
+  <script src="data/fallback_bundle.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
