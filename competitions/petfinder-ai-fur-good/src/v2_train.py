@@ -6,6 +6,12 @@ the repo `.venv`). Inference on the exported artifact is stdlib-only
 (`src/v2_features.py`) and mirrored by `web/fur_good_v2.js`.
 
 Leakage controls (every one is fit strictly inside the outer training fold):
+  * Model selection uses K-fold cross-fitting inside the training fold: the
+    GBDT tree count minimizes the MEAN inner-CV staged log-loss curve, the
+    blend weight (floored at 0.25 so the calibrated logistic/NLP companion
+    always contributes) and Platt (a, b) are fit on pooled cross-fitted inner
+    OOF logits, and Platt is kept only if its own cross-fitted inner log-loss
+    beats the raw blend (else identity a=0, b=1).
   * TF-IDF vocabulary, IDF weights, top-K pruning and the text logistic model.
     Training-fold text logits are produced out-of-fold by an inner K-fold that
     reuses the outer scheme (RescuerID-grouped inside GroupCV), so downstream
@@ -40,6 +46,7 @@ from src import v2_features as vf  # noqa: E402
 
 try:
     import numpy as np  # type: ignore
+    import sklearn  # type: ignore
     from scipy import sparse  # type: ignore
     from sklearn.ensemble import GradientBoostingClassifier  # type: ignore
     from sklearn.linear_model import LogisticRegression  # type: ignore
@@ -72,20 +79,29 @@ GB_PARAMS = {
     "max_features": 0.5,
 }
 GB_MAX_TREES = 500
-BLEND_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)
+BLEND_GRID = (0.25, 0.5, 0.75, 1.0)  # floor 0.25: logistic/NLP companion always active
 MAX_WEIGHTS_BYTES = 350_000
 
 COUNTERFACTUAL_TEMPLATES = {
-    "care_status": "Vaccinated, dewormed and spayed/neutered; vet-checked and healthy.",
+    # care_status text is assembled ONLY from structured fields marked "Yes"
+    # (see v2_features.care_status_sentence); "healthy" only when Health == 1.
+    "care_clauses": {
+        "prefix": "Status: ",
+        "vaccinated": "vaccinated",
+        "dewormed": "dewormed",
+        "sterilized": "spayed/neutered",
+        "healthy": "vet-checked and healthy",
+    },
+    # Neutral filler: measures the typical effect of a longer, specific
+    # description without asserting any trait the pet may not have.
     "rich_description": (
-        "Friendly, playful and gentle with people.\n"
-        "Litter/toilet trained and used to a daily routine.\n"
-        "Contact us to arrange a meet-and-greet and adopt into a loving forever home."
+        "More about this pet: personality, daily routine, how they get along with "
+        "people and other animals, and how to arrange a visit."
     ),
 }
 COUNTERFACTUAL_LABELS = {
-    "care_status": "State vaccination, deworming and spay/neuter status in the description (only if true)",
-    "rich_description": "Expand to a multi-line care description: personality, routine, house-training, how to contact you",
+    "care_status": "Mention the vaccination / deworming / spay-neuter status already marked Yes in the form",
+    "rich_description": "Typical effect of a longer, specific description (personality, routine, how to visit); write only what is true",
     "more_photos": "Add more photos (aim for 5+ clear, well-lit shots)",
     "add_video": "Add a short video of the pet",
     "waive_fee": "Lower or waive the adoption fee (pricing tier)",
@@ -118,8 +134,10 @@ class TfidfTextModel:
         top_k: int = TEXT_TOP_K,
         min_df: int = TEXT_MIN_DF,
         min_rescuers: int = TEXT_MIN_RESCUERS,
+        strict_privacy: bool = False,
     ) -> None:
         self.min_rescuers = min_rescuers
+        self.strict_privacy = strict_privacy
         self.C = C
         self.n_candidates = n_candidates
         self.top_k = top_k
@@ -167,7 +185,9 @@ class TfidfTextModel:
                 df[term] = df.get(term, 0) + 1
                 term_groups.setdefault(term, set()).add(grp)
         n_groups = len(set(groups))
-        min_groups = min(self.min_rescuers, max(1, n_groups // 4))
+        # Real data: hard floor (never degraded). Synthetic fixtures: scaled down
+        # so tiny offline test sets still exercise the text path.
+        min_groups = self.min_rescuers if self.strict_privacy else min(self.min_rescuers, max(1, n_groups // 4))
         cands = [t for t, c in df.items() if c >= self.min_df and len(term_groups[t]) >= min_groups]
         cands.sort(key=lambda t: (-df[t], t))
         cands = cands[: self.n_candidates]
@@ -343,6 +363,8 @@ def inner_splits(train_idx: Sequence[int], labels, groups, scheme: str, seed: in
         try:
             local = outer_splits(sub_labels, sub_groups, scheme, n_splits=k, seed=seed + 1)
             return [([train_idx[i] for i in tr], [train_idx[i] for i in va]) for tr, va in local]
+        except mp.LeakageError:
+            raise  # never mask a leakage failure as "fold too small"
         except ValueError:
             continue
     raise ValueError("Training fold too small for inner CV.")
@@ -354,8 +376,20 @@ def inner_splits(train_idx: Sequence[int], labels, groups, scheme: str, seed: in
 
 
 class PreparedData:
-    def __init__(self, records: Sequence[Mapping[str, Any]], image_metrics: Optional[Sequence[Optional[Dict[str, float]]]] = None) -> None:
+    def __init__(
+        self,
+        records: Sequence[Mapping[str, Any]],
+        image_metrics: Optional[Sequence[Optional[Dict[str, float]]]] = None,
+        strict_privacy: bool = False,
+    ) -> None:
         require_ml_stack()
+        self.strict_privacy = strict_privacy
+        if strict_privacy:
+            missing = sum(1 for r in records if not mp._trim_text(r.get(mp.GROUP_COLUMN)))
+            if missing:
+                raise mp.SchemaValidationError(
+                    f"Real-data mode requires RescuerID on every row ({missing} missing)."
+                )
         self.records = [dict(r) for r in records]
         self.image_trained = False
         if image_metrics is not None:
@@ -375,12 +409,40 @@ class PreparedData:
         self.full_names = names_all
         self.X_all = np.asarray([[f[n] for n in names_all] for f in rows], dtype=np.float64)
         self.col = {n: j for j, n in enumerate(names_all)}
+        # Rows with photos listed but no decodable first photo get the fold's
+        # training-median metrics (same rule as browser inference without upload).
+        self.impute_mask = np.zeros(len(self.records), dtype=bool)
+        if self.image_trained:
+            photo = np.asarray(
+                [(vf.strict_number(r.get("PhotoAmt")) or 0.0) > 0.0 for r in self.records], dtype=bool
+            )
+            self.impute_mask = photo & (self.X_all[:, self.col["img_present"]] == 0.0)
 
-    def matrix(self, names: Sequence[str], idx: Sequence[int], text_logits=None):
+    def text_model(self) -> "TfidfTextModel":
+        return TfidfTextModel(strict_privacy=self.strict_privacy)
+
+    def image_medians(self, idx: Sequence[int]) -> Optional[Dict[str, float]]:
+        """Training-fold medians of real photo metrics (label-free, fold-local)."""
+        if not self.image_trained:
+            return None
+        rows = np.asarray(idx)
+        real = rows[self.X_all[rows, self.col["img_present"]] == 1.0]
+        if real.size == 0:
+            return {k: 0.0 for k in vf.IMAGE_METRIC_KEYS}
+        return {k: round(float(np.median(self.X_all[real, self.col[k]])), 8) for k in vf.IMAGE_METRIC_KEYS}
+
+    def matrix(self, names: Sequence[str], idx: Sequence[int], text_logits=None, img_medians=None):
         cols = [self.col[n] for n in names]
-        X = self.X_all[np.asarray(idx)][:, cols].copy()
+        idx_arr = np.asarray(idx)
+        X = self.X_all[idx_arr][:, cols].copy()
         if vf.TEXT_LOGIT_FEATURE in names and text_logits is not None:
             X[:, list(names).index(vf.TEXT_LOGIT_FEATURE)] = text_logits
+        if img_medians is not None and "img_present" in names:
+            rows = np.nonzero(self.impute_mask[idx_arr])[0]
+            if rows.size:
+                X[rows, list(names).index("img_present")] = 1.0
+                for k in vf.IMAGE_METRIC_KEYS:
+                    X[rows, list(names).index(k)] = img_medians[k]
         return X
 
 
@@ -390,49 +452,75 @@ def text_logits_for_fold(data: PreparedData, train_idx, val_idx, scheme: str):
     for tr, va in inner_splits(train_idx, data.labels, data.groups, scheme):
         if scheme == "group":
             assert_zero_group_overlap(tr, va, data.groups)
-        model = TfidfTextModel().fit([data.docs[i] for i in tr], [data.labels[i] for i in tr], [data.groups[i] for i in tr])
+        model = data.text_model().fit([data.docs[i] for i in tr], [data.labels[i] for i in tr], [data.groups[i] for i in tr])
         oof[va] = model.decision_function([data.docs[i] for i in va])
-    model = TfidfTextModel().fit(
+    model = data.text_model().fit(
         [data.docs[i] for i in train_idx], [data.labels[i] for i in train_idx], [data.groups[i] for i in train_idx]
     )
     val_logits = model.decision_function([data.docs[i] for i in val_idx])
     return oof[np.asarray(train_idx)], val_logits, model
 
 
+def _staged_losses(staged, y) -> "np.ndarray":
+    p = 1.0 / (1.0 + np.exp(-np.clip(staged, -40, 40)))
+    p = np.clip(p, 1e-7, 1 - 1e-7)
+    return -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p), axis=1)
+
+
 def fit_full_stack(data: PreparedData, names, train_idx, text_train, scheme: str, n_trees: Optional[int] = None):
-    """Fits linear + GBDT + blend + Platt on train_idx only. Returns dict of fitted parts."""
-    hold_tr, hold_va = inner_splits(train_idx, data.labels, data.groups, scheme)[0]
+    """Fits linear + GBDT + blend + Platt on train_idx only (K-fold cross-fitted selection)."""
     pos = {g: k for k, g in enumerate(train_idx)}
-    t_tr = np.asarray([text_train[pos[i]] for i in hold_tr])
-    t_va = np.asarray([text_train[pos[i]] for i in hold_va])
-    X_r = data.matrix(names, hold_tr, t_tr)
-    X_h = data.matrix(names, hold_va, t_va)
-    y_r, y_h = data.y[hold_tr], data.y[hold_va]
 
-    gb_probe = _new_gb(n_trees if n_trees else GB_MAX_TREES).fit(X_r, y_r)
-    best_n = n_trees if n_trees else _best_tree_count(gb_probe, X_h, y_h)
-    z_gb_h = None
-    for i, z in enumerate(gb_probe.staged_decision_function(X_h)):
-        if i + 1 == best_n:
-            z_gb_h = np.ravel(z)
-            break
-    lin_probe = LinearModel().fit(X_r, y_r)
-    z_lr_h = lin_probe.decision_function(X_h)
+    def tt(idx):
+        return np.asarray([text_train[pos[i]] for i in idx])
 
-    best = None
-    for w in BLEND_GRID:
-        zb = w * z_lr_h + (1.0 - w) * z_gb_h
-        a, b = _fit_platt(zb, y_h)
-        loss = _logloss(y_h, a + b * zb)
-        if best is None or loss < best[0] - 1e-12:
-            best = (loss, w, a, b)
-    _, w, a, b = best
+    has_img = "img_present" in names
+    folds = inner_splits(train_idx, data.labels, data.groups, scheme)
+    n_max = n_trees if n_trees else GB_MAX_TREES
+    curve = np.zeros(n_max)
+    n_seen = 0
+    fold_data = []
+    for tr, va in folds:
+        if scheme == "group":
+            assert_zero_group_overlap(tr, va, data.groups)
+        med = data.image_medians(tr) if has_img else None
+        X_r, X_h = data.matrix(names, tr, tt(tr), med), data.matrix(names, va, tt(va), med)
+        y_r, y_h = data.y[tr], data.y[va]
+        gb = _new_gb(n_max).fit(X_r, y_r)
+        staged = np.vstack([np.ravel(z) for z in gb.staged_decision_function(X_h)])
+        curve += _staged_losses(staged, y_h) * len(va)
+        n_seen += len(va)
+        z_lr = LinearModel().fit(X_r, y_r).decision_function(X_h)
+        fold_data.append((staged, z_lr, y_h))
+    mean_curve = curve / max(1, n_seen)
+    best_n = n_trees if n_trees else int(np.argmin(mean_curve)) + 1
 
-    X_t = data.matrix(names, train_idx, text_train)
+    z_gb = np.concatenate([fd[0][best_n - 1] for fd in fold_data])
+    z_lr = np.concatenate([fd[1] for fd in fold_data])
+    y_o = np.concatenate([fd[2] for fd in fold_data])
+    fold_id = np.concatenate([np.full(len(fd[2]), k) for k, fd in enumerate(fold_data)])
+
+    w = min(BLEND_GRID, key=lambda wv: (_logloss(y_o, wv * z_lr + (1.0 - wv) * z_gb), wv))
+    zb = w * z_lr + (1.0 - w) * z_gb
+    raw_loss = _logloss(y_o, zb)
+    cal = np.zeros_like(zb)
+    for k in range(len(fold_data)):
+        a_k, b_k = _fit_platt(zb[fold_id != k], y_o[fold_id != k])
+        cal[fold_id == k] = a_k + b_k * zb[fold_id == k]
+    cal_loss = _logloss(y_o, cal)
+    platt_used = cal_loss < raw_loss - 1e-6
+    a, b = _fit_platt(zb, y_o) if platt_used else (0.0, 1.0)
+
+    med_full = data.image_medians(train_idx) if has_img else None
+    X_t = data.matrix(names, train_idx, text_train, med_full)
     y_t = data.y[np.asarray(train_idx)]
     lin = LinearModel().fit(X_t, y_t)
     gb = _new_gb(best_n).fit(X_t, y_t)
-    return {"linear": lin, "gbdt": gb, "w": w, "a": a, "b": b, "n_trees": best_n}
+    return {
+        "linear": lin, "gbdt": gb, "w": w, "a": a, "b": b, "n_trees": best_n,
+        "platt_used": bool(platt_used), "inner_raw_logloss": raw_loss, "inner_platt_logloss": cal_loss,
+        "img_medians": med_full,
+    }
 
 
 def predict_full_stack(parts, X) -> "np.ndarray":
@@ -455,6 +543,14 @@ def _v1_numpy_backend() -> Iterator[None]:
         yield
     finally:
         mp.SKLEARN_AVAILABLE = saved
+
+
+def calibration_slope(y, p) -> float:
+    """Slope of logit(p) in a logistic recalibration fit (1 = ideal, >1 = under-confident)."""
+    p = np.clip(np.asarray(p, dtype=np.float64), 1e-7, 1 - 1e-7)
+    z = np.log(p / (1 - p)).reshape(-1, 1)
+    clf = LogisticRegression(C=1e6, solver="lbfgs", max_iter=1000).fit(z, np.asarray(y))
+    return float(clf.coef_[0][0])
 
 
 def _metric_row(labels, probs) -> Dict[str, Any]:
@@ -486,7 +582,10 @@ def _subgroups(records, labels, probs) -> Dict[str, Any]:
 
 
 def run_ablation(data: PreparedData, schemes: Sequence[str] = ("plain", "group"), log=print) -> Dict[str, Any]:
-    results: Dict[str, Any] = {"stages": {}, "subgroups": {}, "tree_counts": {}, "blend_weights": {}, "group_overlap": {}}
+    results: Dict[str, Any] = {
+        "stages": {}, "subgroups": {}, "tree_counts": {}, "tree_counts_image": {}, "blend_weights": {},
+        "group_overlap": {}, "fold_calibration": {},
+    }
     n = len(data.records)
     stage_names = ["v1_baseline", "interactions", "text", "full"] + (["full_image"] if data.image_trained else [])
     oof: Dict[str, Dict[str, Any]] = {s: {} for s in stage_names}
@@ -510,7 +609,9 @@ def run_ablation(data: PreparedData, schemes: Sequence[str] = ("plain", "group")
         for s in stage_names[1:]:
             oof[s][scheme] = np.zeros(n)
         trees: List[int] = []
+        trees_img: List[int] = []
         weights: List[float] = []
+        fold_cal: List[Dict[str, Any]] = []
         for fold, (tr, va) in enumerate(splits):
             names_i = vf.feature_names_for("interactions")
             lin = LinearModel().fit(data.matrix(names_i, tr), data.y[tr])
@@ -523,24 +624,47 @@ def run_ablation(data: PreparedData, schemes: Sequence[str] = ("plain", "group")
 
             names_f = vf.feature_names_for("full", image_trained=False)
             parts = fit_full_stack(data, names_f, tr, t_tr, scheme)
-            oof["full"][scheme][va] = predict_full_stack(parts, data.matrix(names_f, va, t_va))
+            p_va = predict_full_stack(parts, data.matrix(names_f, va, t_va))
+            oof["full"][scheme][va] = p_va
             trees.append(parts["n_trees"])
             weights.append(parts["w"])
+            y_va = data.y[np.asarray(va)]
+            fold_cal.append({
+                "fold": fold + 1,
+                "n_trees": parts["n_trees"],
+                "w_linear": parts["w"],
+                "platt_used": parts["platt_used"],
+                "platt_a": round(parts["a"], 4),
+                "platt_b": round(parts["b"], 4),
+                "ece": _metric_row(y_va.tolist(), p_va)["calibration_ece"],
+                "calibration_slope": round(calibration_slope(y_va, p_va), 4),
+                "mean_pred": round(float(np.mean(p_va)), 4),
+                "observed_rate": round(float(np.mean(y_va)), 4),
+            })
             if data.image_trained:
                 names_im = vf.feature_names_for("full", image_trained=True)
                 parts_im = fit_full_stack(data, names_im, tr, t_tr, scheme)
-                oof["full_image"][scheme][va] = predict_full_stack(parts_im, data.matrix(names_im, va, t_va))
+                oof["full_image"][scheme][va] = predict_full_stack(
+                    parts_im, data.matrix(names_im, va, t_va, parts_im["img_medians"])
+                )
+                trees_img.append(parts_im["n_trees"])
             log(f"  [{scheme}] fold {fold + 1}/{len(splits)} done (trees={parts['n_trees']}, w_linear={parts['w']})")
         results["tree_counts"][scheme] = trees
+        results["tree_counts_image"][scheme] = trees_img
         results["blend_weights"][scheme] = weights
+        results["fold_calibration"][scheme] = fold_cal
         log(f"[{scheme}CV] finished in {time.time() - t0:.1f}s")
 
     for s in stage_names:
         results["stages"][s] = {"label": STAGE_LABELS[s]}
         for scheme in schemes:
             results["stages"][s][scheme] = _metric_row(data.labels, oof[s][scheme])
-    for s in ("v1_baseline", stage_names[-1]):
+    for s in ("v1_baseline", "full", stage_names[-1]):
         results["subgroups"][s] = {scheme: _subgroups(data.records, data.labels, oof[s][scheme]) for scheme in schemes}
+    results["pooled_calibration_slope"] = {
+        s: {scheme: round(calibration_slope(data.y, oof[s][scheme]), 4) for scheme in schemes}
+        for s in ("v1_baseline", stage_names[-1])
+    }
     if not data.image_trained:
         results["stages"]["full_image"] = {
             "label": STAGE_LABELS["full_image"],
@@ -568,12 +692,12 @@ def train_final_artifact(
     oof_text = np.zeros(len(all_idx))
     for tr, va in inner_splits(all_idx, data.labels, data.groups, scheme):
         assert_zero_group_overlap(tr, va, data.groups)
-        m = TfidfTextModel().fit([data.docs[i] for i in tr], [data.labels[i] for i in tr], [data.groups[i] for i in tr])
+        m = data.text_model().fit([data.docs[i] for i in tr], [data.labels[i] for i in tr], [data.groups[i] for i in tr])
         oof_text[va] = m.decision_function([data.docs[i] for i in va])
-    text_model = TfidfTextModel().fit(data.docs, data.labels, data.groups)
+    text_model = data.text_model().fit(data.docs, data.labels, data.groups)
     names = vf.feature_names_for("full", image_trained=data.image_trained)
     parts = fit_full_stack(data, names, all_idx, oof_text, scheme, n_trees=n_trees)
-    X_ref = data.matrix(names, all_idx[:1], oof_text[:1])
+    X_ref = data.matrix(names, all_idx[:1], oof_text[:1], parts["img_medians"])
 
     canonical = "synthetic_fixture" if is_synthetic else "kaggle_historical_csv"
     meta: Dict[str, Any] = {
@@ -586,6 +710,13 @@ def train_final_artifact(
         "text_C": TEXT_C,
         "linear_C": LINEAR_C,
         "text_min_rescuers_per_term": TEXT_MIN_RESCUERS,
+        "text_privacy_floor_strict": bool(data.strict_privacy),
+        "sklearn_version": sklearn.__version__,
+        "numpy_version": np.__version__,
+        "blend_grid": list(BLEND_GRID),
+        "final_platt_used": parts["platt_used"],
+        "final_inner_raw_logloss": round(parts["inner_raw_logloss"], 6),
+        "final_inner_platt_logloss": round(parts["inner_platt_logloss"], 6),
     }
     if ablation is not None:
         meta["ablation"] = {k: v for k, v in ablation["stages"].items()}
@@ -593,6 +724,9 @@ def train_final_artifact(
         meta["group_overlap"] = ablation["group_overlap"]
         meta["cv_tree_counts"] = ablation["tree_counts"]
         meta["cv_blend_weights"] = ablation["blend_weights"]
+        meta["cv_tree_counts_image"] = ablation.get("tree_counts_image", {})
+        meta["fold_calibration"] = ablation.get("fold_calibration", {})
+        meta["pooled_calibration_slope"] = ablation.get("pooled_calibration_slope", {})
 
     artifact: Dict[str, Any] = {
         "schema_version": vf.SCHEMA_VERSION,
@@ -618,7 +752,8 @@ def train_final_artifact(
             "platt_a": round(parts["a"], 10),
             "platt_b": round(parts["b"], 10),
         },
-        "counterfactual_templates": dict(COUNTERFACTUAL_TEMPLATES),
+        "image_medians": parts["img_medians"],
+        "counterfactual_templates": json.loads(json.dumps(COUNTERFACTUAL_TEMPLATES)),
         "counterfactual_labels": dict(COUNTERFACTUAL_LABELS),
         "image_quality_tips": {
             "thresholds": dict(iq.QUALITY_TIP_THRESHOLDS),
@@ -678,6 +813,93 @@ def format_ablation_markdown(ablation: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def format_cv_report(artifact: Mapping[str, Any], size_bytes: int) -> str:
+    """Full markdown CV report (docs/v2_cv_report.md) built only from artifact metadata."""
+    m = artifact["metadata"]
+    blend = artifact["blend"]
+    abl = {"stages": m["ablation"]}
+    head = "Official historical Kaggle `train.csv`" if not artifact["is_synthetic"] else "SYNTHETIC fixture data"
+    lines = [
+        "# v2 Cross-Validation Report (auto-generated from the v2 training run)",
+        "",
+        f"{head} ({m['n_samples']:,} listings, {m['n_distinct_rescuers']:,} rescuers). Target: `AdoptionSpeed >= 3`. "
+        f"5-fold OOF, seed {m['seed']}; identical outer folds for every row. GroupCV: zero shared `RescuerID` between "
+        "train and validation (asserted for outer and inner folds).",
+        "",
+        f"- `local_train_images_present: {str(artifact['local_train_images_present']).lower()}` / "
+        f"`image_features_trained: {str(artifact['image_features_trained']).lower()}`",
+        f"- Exported `web/data/model_weights.json`: {size_bytes:,} bytes; GBDT trees: {artifact['gbdt']['n_trees']} "
+        "(median of the GroupCV inner-CV choices), depth 3; scikit-learn "
+        f"{m['sklearn_version']}, numpy {m['numpy_version']}",
+        "- Selection (per outer fold and for the final model): `n_trees` = argmin of the MEAN inner-CV staged log-loss "
+        f"curve; blend weight on the logistic model chosen from {list(m['blend_grid'])} (floor 0.25) on pooled "
+        "cross-fitted inner OOF logits; Platt fit on the same pooled OOF logits and kept only if its cross-fitted "
+        "inner log-loss beats the uncalibrated blend, otherwise identity (a=0, b=1).",
+        f"- Final model: w_linear={blend['w_linear']}, Platt a={blend['platt_a']}, b={blend['platt_b']} "
+        f"(platt_used={str(m['final_platt_used']).lower()}; inner log-loss raw {m['final_inner_raw_logloss']} vs "
+        f"Platt {m['final_inner_platt_logloss']})",
+        f"- Text vocabulary: top 2500 terms; a term is eligible only if listings from >= {m['text_min_rescuers_per_term']} "
+        "distinct rescuers inside the training fold use it (hard floor on real data; drops personal sign-offs, names "
+        "and contact fragments). Set for privacy, not tuned on CV.",
+        f"- Native sklearn vs exported-JSON max |dp| (500 rows): {m['native_vs_export_max_abs_prob_diff']:.3e}",
+        f"- CV tree counts: plain {m['cv_tree_counts']['plain']}, group {m['cv_tree_counts']['group']}; "
+        f"blend weights: plain {m['cv_blend_weights']['plain']}, group {m['cv_blend_weights']['group']}",
+        "",
+        "## Ablation",
+        "",
+        format_ablation_markdown(abl),
+        "",
+        "## Per-fold calibration of the v2 export stage (outer validation folds)",
+        "",
+        "Calibration slope = logistic-regression slope of the outcome on logit(p); 1 is ideal, > 1 means the "
+        "predictions are under-confident (too close to 0.5).",
+        "",
+        "| CV | Fold | n_trees | w_linear | Platt used | Platt a | Platt b | ECE | Calibration slope | Mean pred | Observed rate |",
+        "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for scheme in ("plain", "group"):
+        for f in m["fold_calibration"][scheme]:
+            lines.append(
+                f"| {scheme} | {f['fold']} | {f['n_trees']} | {f['w_linear']} | {str(f['platt_used']).lower()} | "
+                f"{f['platt_a']} | {f['platt_b']} | {f['ece']:.4f} | {f['calibration_slope']:.4f} | "
+                f"{f['mean_pred']:.4f} | {f['observed_rate']:.4f} |"
+            )
+    ps = m["pooled_calibration_slope"]
+    lines += [
+        "",
+        f"Pooled OOF calibration slope: v1 plain {ps['v1_baseline']['plain']}, group {ps['v1_baseline']['group']}; "
+        f"v2 plain {ps['full']['plain']}, group {ps['full']['group']}.",
+        "",
+        "## Subgroup error analysis (threshold 0.5)",
+        "",
+        "| CV | Subgroup | Count | Observed slow rate | v1 error | v2 error | v1 mean pred | v2 mean pred | v1 AUC | v2 AUC |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    sg = m["subgroups"]
+    for scheme in ("plain", "group"):
+        for name, a in sg["v1_baseline"][scheme].items():
+            b = sg["full"][scheme][name]
+            auc1 = f"{a['roc_auc']:.4f}" if "roc_auc" in a else "--"
+            auc2 = f"{b['roc_auc']:.4f}" if "roc_auc" in b else "--"
+            lines.append(
+                f"| {scheme} | `{name}` | {a['count']} | {a['positive_rate']:.4f} | {a['error_rate']:.4f} | "
+                f"{b['error_rate']:.4f} | {a['mean_pred_prob']:.4f} | {b['mean_pred_prob']:.4f} | {auc1} | {auc2} |"
+            )
+    lines += [
+        "",
+        "## Reproduce",
+        "",
+        "```sh",
+        "uv venv .venv && uv pip install --python .venv/bin/python numpy scipy scikit-learn pillow",
+        ".venv/bin/python competitions/petfinder-ai-fur-good/src/v2_train.py --export-web-bundle \\",
+        "  --report-md competitions/petfinder-ai-fur-good/docs/v2_cv_report.md",
+        "```",
+        "",
+        "The shipped trees come from scikit-learn `GradientBoostingClassifier`, so local and Kaggle runs share one backend.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def run_v2(
     records: Sequence[Mapping[str, Any]],
     *,
@@ -696,9 +918,12 @@ def run_v2(
         log(f"Image-quality features extracted for {n_loaded}/{len(records)} listings in {time.time() - t0:.1f}s")
         if n_loaded == 0:
             image_metrics = None
-    data = PreparedData(records, image_metrics)
+    data = PreparedData(records, image_metrics, strict_privacy=not is_synthetic)
     ablation = run_ablation(data, log=log)
-    n_trees = int(statistics.median(ablation["tree_counts"]["group"]))
+    # The exported model's tree count comes from ITS OWN GroupCV inner selection
+    # (the image model never reuses the no-image count).
+    key = "tree_counts_image" if data.image_trained else "tree_counts"
+    n_trees = int(statistics.median(ablation[key]["group"]))
     artifact = train_final_artifact(
         data,
         is_synthetic=is_synthetic,
@@ -743,7 +968,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         summary = ew.write_v2_web_bundle(out["artifact"])
         print(json.dumps(summary, indent=2))
     if args.report_md is not None:
-        args.report_md.write_text(format_ablation_markdown(out["ablation"]) + "\n", encoding="utf-8")
+        args.report_md.write_text(format_cv_report(out["artifact"], len(dump_artifact(out["artifact"]).encode("utf-8"))), encoding="utf-8")
     return 0
 
 

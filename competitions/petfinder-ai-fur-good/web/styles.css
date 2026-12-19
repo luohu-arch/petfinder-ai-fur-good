@@ -498,3 +498,15 @@ footer {
   margin: 0;
   flex: 1 1 260px;
 }
+
+/* CSP: former inline styles (style-src 'self' without 'unsafe-inline') */
+.banner-compact { margin: 8px 0 0; padding: 8px 12px; font-size: 0.82rem; }
+.action-row { margin-top: 14px; display: flex; gap: 10px; align-items: center; }
+.action-row-wrap { flex-wrap: wrap; }
+.score-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.section-h3 { font-size: 0.96rem; margin: 14px 0 6px; }
+.section-h3-tight { margin: 12px 0 8px; }
+.section-h3-wide { margin: 18px 0 6px; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#card-progress-bar { width: 35%; }
+.photo-nudge { margin-top: 6px; }

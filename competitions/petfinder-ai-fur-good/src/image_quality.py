@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Millisecond, privacy-safe photo-quality signals (Pillow <-> HTML5 Canvas parity).
 
-`compute_quality_from_rgb` is pure-Python math over a downsampled RGB byte
-buffer and is mirrored exactly by `computeImageQuality` in
-`web/fur_good_v2.js`; tests assert `max_abs_diff < 1e-6` on identical buffers.
-Pillow is only used to decode + downsample historical training photos.
+Pipeline (identical in Python and `web/fur_good_v2.js`):
+  1. decode at full resolution with EXIF orientation applied
+     (Pillow `ImageOps.exif_transpose`; browsers apply EXIF when drawing),
+  2. `area_downsample_rgb`: deterministic integer box-average to <= 64 px
+     (round-half-up integer arithmetic, so both languages produce the same bytes),
+  3. `compute_quality_from_rgb`: pure float math on that buffer.
+Tests assert `max_abs_diff < 1e-6` for steps 2-3 on identical decoded pixels.
+Different JPEG decoders may still differ by small rounding in step 1.
 
 Signals (all in [0, 1]):
   img_res_adequacy     shorter original side vs 120..600 px
@@ -13,8 +17,8 @@ Signals (all in [0, 1]):
   img_exposure         1 - |luma - 0.5| / 0.5
   img_contrast         2 * luma standard deviation (clipped)
   img_dynamic_range    luma p95 - p5
-  img_sharpness        mean |4-neighbour Laplacian| * 8 (clipped)
-  img_edge_density     mean Sobel magnitude * 2 (clipped)
+  img_sharpness        L / (L + 0.15), L = mean |4-neighbour Laplacian| (never saturates)
+  img_edge_density     S / (S + 0.5),  S = mean Sobel magnitude (never saturates)
   img_center_vibrancy  Hasler-Suesstrunk colourfulness of the centre crop / 150
 """
 
@@ -25,6 +29,66 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 DOWNSAMPLE_MAX_DIM = 64
+SHARPNESS_HALF = 0.15
+EDGE_HALF = 0.5
+
+
+def target_size(width: int, height: int, max_dim: int = DOWNSAMPLE_MAX_DIM) -> Tuple[int, int]:
+    """Output size for area downsampling (floor(x + 0.5) rounding, never upsamples)."""
+    w = int(width)
+    h = int(height)
+    longest = max(w, h)
+    if longest <= max_dim:
+        return w, h
+    tw = max(1, min(w, int(math.floor(w * max_dim / longest + 0.5))))
+    th = max(1, min(h, int(math.floor(h * max_dim / longest + 0.5))))
+    return tw, th
+
+
+def area_downsample_rgb(
+    rgb: Sequence[int], width: int, height: int, max_dim: int = DOWNSAMPLE_MAX_DIM
+) -> Tuple[List[int], int, int]:
+    """Deterministic integer box-average downsample of a row-major RGB buffer.
+
+    Output pixel (ox, oy) averages source columns [ox*W//tw, (ox+1)*W//tw) and rows
+    [oy*H//th, (oy+1)*H//th), rounded half-up with exact integer arithmetic.
+    Mirrored by `areaDownsampleRgb` in web/fur_good_v2.js.
+    """
+    w = int(width)
+    h = int(height)
+    tw, th = target_size(w, h, max_dim)
+    if len(rgb) < w * h * 3:
+        raise ValueError("RGB buffer smaller than width*height*3")
+    xs = [((ox * w) // tw, ((ox + 1) * w) // tw) for ox in range(tw)]
+    ys = [((oy * h) // th, ((oy + 1) * h) // th) for oy in range(th)]
+    try:
+        import numpy as _np  # type: ignore
+
+        arr = _np.frombuffer(bytes(rgb[: w * h * 3]), dtype=_np.uint8).reshape(h, w, 3).astype(_np.int64)
+        integral = _np.zeros((h + 1, w + 1, 3), dtype=_np.int64)
+        integral[1:, 1:] = arr.cumsum(axis=0).cumsum(axis=1)
+        out: List[int] = []
+        for y0, y1 in ys:
+            for x0, x1 in xs:
+                tot = integral[y1, x1] - integral[y0, x1] - integral[y1, x0] + integral[y0, x0]
+                cnt = (y1 - y0) * (x1 - x0)
+                out.extend(int((2 * int(t) + cnt) // (2 * cnt)) for t in tot)
+        return out, tw, th
+    except ImportError:  # pragma: no cover - stdlib fallback (same integers)
+        out = []
+        for y0, y1 in ys:
+            for x0, x1 in xs:
+                sums = [0, 0, 0]
+                for yy in range(y0, y1):
+                    base = yy * w
+                    for xx in range(x0, x1):
+                        j = (base + xx) * 3
+                        sums[0] += rgb[j]
+                        sums[1] += rgb[j + 1]
+                        sums[2] += rgb[j + 2]
+                cnt = (y1 - y0) * (x1 - x0)
+                out.extend((2 * v + cnt) // (2 * cnt) for v in sums)
+        return out, tw, th
 
 
 def _clip01(v: float) -> float:
@@ -116,8 +180,8 @@ def compute_quality_from_rgb(
         "img_exposure": 1.0 - _clip01(abs(mean_lum - 0.5) / 0.5),
         "img_contrast": _clip01(2.0 * std_lum),
         "img_dynamic_range": p95 - p05,
-        "img_sharpness": _clip01(lap_mean * 8.0),
-        "img_edge_density": _clip01(sob_mean * 2.0),
+        "img_sharpness": lap_mean / (lap_mean + SHARPNESS_HALF),
+        "img_edge_density": sob_mean / (sob_mean + EDGE_HALF),
         "img_center_vibrancy": _clip01(colourfulness / 150.0),
     }
 
@@ -150,23 +214,23 @@ def heuristic_retake_tips(metrics: Mapping[str, float]) -> List[str]:
     ]
 
 
-def load_downsampled_rgb(path: Path, max_dim: int = DOWNSAMPLE_MAX_DIM) -> Tuple[List[int], int, int, int, int]:
-    """Decodes a photo with Pillow and downsamples to <= max_dim (requires Pillow)."""
-    from PIL import Image  # type: ignore
+def load_full_rgb(path: Path) -> Tuple[bytes, int, int]:
+    """Decodes a photo at full resolution with EXIF orientation applied (Pillow)."""
+    from PIL import Image, ImageOps  # type: ignore
 
     with Image.open(path) as img:
-        orig_w, orig_h = img.size
-        try:
-            img.draft("RGB", (max_dim * 2, max_dim * 2))
-        except Exception:  # pragma: no cover - non-JPEG formats
-            pass
-        rgb_img = img.convert("RGB")
-        scale = min(1.0, max_dim / float(max(rgb_img.size)))
-        tw = max(8, int(round(rgb_img.size[0] * scale)))
-        th = max(8, int(round(rgb_img.size[1] * scale)))
-        small = rgb_img.resize((tw, th), Image.BILINEAR)
-        data = list(small.tobytes())
-    return data, tw, th, orig_w, orig_h
+        oriented = ImageOps.exif_transpose(img)
+        rgb_img = oriented.convert("RGB")
+        w, h = rgb_img.size
+        data = rgb_img.tobytes()
+    return data, w, h
+
+
+def load_downsampled_rgb(path: Path, max_dim: int = DOWNSAMPLE_MAX_DIM) -> Tuple[List[int], int, int, int, int]:
+    """Full-resolution EXIF-aware decode + deterministic area downsample."""
+    full, w, h = load_full_rgb(path)
+    small, tw, th = area_downsample_rgb(full, w, h, max_dim)
+    return small, tw, th, w, h
 
 
 def find_train_images_dir(candidates: Sequence[Path]) -> Optional[Path]:

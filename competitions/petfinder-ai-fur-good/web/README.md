@@ -7,8 +7,8 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
 ## Features
 
 1. **Shelter Listing Urgency & Quality Optimizer (v2)**: Runs the exported v2
-   ensemble (`data/model_weights.json`, ~103 KB: multilingual TF-IDF text
-   logit + logistic + compact GBDT, Platt-calibrated) entirely client-side via
+   ensemble (`data/model_weights.json`, ~119 KB: multilingual TF-IDF text
+   logit + logistic + compact GBDT, inner-CV calibrated) entirely client-side via
    `fur_good_v2.js`, with Python-vs-JS parity `< 1e-6` across ASCII, CJK,
    Malay and emoji text. Edits re-score instantly. Ranked tips come from real
    counterfactual model deltas. Any local photo is analyzed on a Canvas (never
@@ -42,8 +42,8 @@ python3 -m http.server 8080
 Then open `http://localhost:8080` in your browser.
 
 > **Direct `file://` fallback**: If opened directly as `file://.../index.html`
-> (where browsers block `fetch()`), the page automatically falls back to
-> `data/fallback_bundle.js` (generated from the exact same exported JSON) and
+> (where browsers block `fetch()`), the page lazily injects
+> `data/fallback_bundle.js` (generated from the exact same exported JSON; only loaded when fetch fails) and
 > displays an informational banner.
 >
 > **Fail-closed synthetic banner**: The synthetic verification warning banner

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
   />
   <title>PetFinder.my - AI Fur Good | Shelter Urgency &amp; Digital Micro-Sponsorship Optimizer</title>
   <link rel="stylesheet" href="styles.css" />
@@ -173,10 +173,10 @@
               <label for="local-photo-input">Pet Photo Quality Check (100% in-browser Canvas; the photo is never uploaded)</label>
               <input id="local-photo-input" type="file" accept="image/*" />
               <span class="small-note" id="local-photo-status">No photo selected. Choose any local pet photo to see instant quality meters and retake tips.</span>
-              <div id="img-advisory-note" class="banner banner-info hidden" style="margin: 8px 0 0; padding: 8px 12px; font-size: 0.82rem;">
+              <div id="img-advisory-note" class="banner banner-info banner-compact hidden">
                 <strong>Heuristic photo-quality checks:</strong> the loaded model was trained without historical photos
                 (<code>image_features_trained: false</code>), so these meters are coaching only and do <strong>not</strong>
-                change the adoption-risk estimate.
+                change the adoption-risk estimate (uploading never edits Photo Count).
               </div>
               <div class="photo-panel">
                 <img id="photo-preview" class="photo-preview hidden" alt="Selected pet photo preview (local only)" />
@@ -191,7 +191,7 @@
             </div>
           </div>
 
-          <div style="margin-top: 14px; display: flex; gap: 10px; align-items: center;">
+          <div class="action-row">
             <button type="submit" class="btn btn-primary">Score Listing Client-Side</button>
             <span class="small-note" id="inference-timing">Ready (0 ms server compute)</span>
           </div>
@@ -208,7 +208,7 @@
         <div class="score-box">
           <div>
             <div class="small-note">Predicted High-Urgency Probability</div>
-            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
+            <div class="score-line">
               <div class="score-number" id="score-prob">--%</div>
               <span id="score-synthetic-pill" class="pill pill-sim">SYNTHETIC DEMO WEIGHTS</span>
             </div>
@@ -217,10 +217,10 @@
           <span class="tier-badge tier-medium" id="score-tier">Pending</span>
         </div>
 
-        <h3 style="font-size: 0.96rem; margin: 12px 0 8px;">Explainable Feature Contributions (logistic companion)</h3>
+        <h3 class="section-h3 section-h3-tight">Explainable Feature Contributions (logistic companion)</h3>
         <ul class="contrib-list" id="contrib-list"></ul>
 
-        <h3 style="font-size: 0.96rem; margin: 14px 0 6px;">Ranked Listing Improvements (counterfactual model deltas)</h3>
+        <h3 class="section-h3">Ranked Listing Improvements (counterfactual model deltas)</h3>
         <p class="small-note">Each tip re-scores an edited copy of this listing with the same model; the number is the estimated change in slow-adoption risk.</p>
         <ul class="tips-list" id="tips-list"></ul>
       </div>
@@ -267,7 +267,7 @@
             </div>
           </div>
 
-          <div style="margin-top: 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+          <div class="action-row action-row-wrap">
             <button type="submit" class="btn btn-primary">Simulate Digital Care Pledge</button>
             <button type="button" class="btn btn-secondary" id="copy-share-btn">Copy Shareable Care Card Text</button>
             <span class="small-note" id="share-status"></span>
@@ -275,12 +275,12 @@
         </form>
 
         <div class="care-card" id="care-card">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+          <div class="card-head">
             <strong id="card-title">Shelter Dog #104 -- Digital Care Goal</strong>
             <span class="pill pill-sim">DEMO LEDGER</span>
           </div>
           <div class="progress-track">
-            <div class="progress-fill" id="card-progress-bar" style="width: 35%;"></div>
+            <div class="progress-fill" id="card-progress-bar"></div>
           </div>
           <div class="small-note" id="card-progress-text">$21.00 / $60.00 simulated digital goal (35%)</div>
           <div class="table-scroll">
@@ -350,7 +350,7 @@
         </table>
       </div>
 
-      <h3 style="font-size: 0.96rem; margin: 18px 0 6px;">Scaling Sensitivity (Monthly Infrastructure Cost Incl. Edge Webhook + Anti-Abuse)</h3>
+      <h3 class="section-h3 section-h3-wide">Scaling Sensitivity (Monthly Infrastructure Cost Incl. Edge Webhook + Anti-Abuse)</h3>
       <div class="table-scroll">
         <table>
           <thead>
@@ -389,7 +389,7 @@
           <tbody id="ablation-tbody"></tbody>
         </table>
       </div>
-      <h3 style="font-size: 0.96rem; margin: 18px 0 6px;">Subgroup Error Analysis (GroupCV, threshold 0.5)</h3>
+      <h3 class="section-h3 section-h3-wide">Subgroup Error Analysis (GroupCV, threshold 0.5)</h3>
       <div class="table-scroll">
         <table>
           <thead>
@@ -413,8 +413,7 @@
     </footer>
   </div>
 
-  <!-- Optional local fallback bundle for file:// viewing -->
-  <script src="data/fallback_bundle.js"></script>
+  <!-- data/fallback_bundle.js is injected by app.js ONLY if fetch() fails (e.g. file://) -->
   <script src="app.js"></script>
   <script src="fur_good_v2.js"></script>
 </body>

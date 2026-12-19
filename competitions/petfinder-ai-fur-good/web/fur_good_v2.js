@@ -32,6 +32,37 @@
     return (cp >= 0x1f000 && cp <= 0x1faff) || (cp >= 0x2600 && cp <= 0x27bf);
   }
 
+  const STRICT_NUMBER = /^[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$/;
+  const NUMERIC_FIELDS = [
+    "Type", "Age", "Breed1", "Breed2", "Gender", "Color1", "Color2", "Color3",
+    "MaturitySize", "FurLength", "Vaccinated", "Dewormed", "Sterilized", "Health",
+    "Quantity", "Fee", "VideoAmt", "PhotoAmt",
+  ];
+
+  /** Mirrors v2_features.strict_number: finite number or null (no whitespace/hex/booleans). */
+  function strictNumber(value) {
+    if (typeof value === "number") return Number.isFinite(value) ? value : null;
+    if (typeof value === "string" && STRICT_NUMBER.test(value)) {
+      const v = Number(value);
+      return Number.isFinite(v) ? v : null;
+    }
+    return null;
+  }
+
+  /** Mirrors v2_features.sanitize_record. */
+  function sanitizeRecord(record) {
+    const out = Object.assign({}, record);
+    for (const key of NUMERIC_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(out, key)) {
+        const v = strictNumber(out[key]);
+        if (v === null) delete out[key];
+        else out[key] = v;
+      }
+    }
+    if (typeof out.Description !== "string") out.Description = "";
+    return out;
+  }
+
   function parseFloatDefault(value, fallback) {
     if (value === null || value === undefined || value === "") return fallback;
     const parsed = Number(value);
@@ -245,30 +276,49 @@
     "img_center_vibrancy",
   ];
 
-  function imageFeatureValues(record) {
-    const metrics = record && typeof record.image_quality === "object" ? record.image_quality : null;
+  /** Mirrors v2_features.image_feature_values (incl. training-median imputation). */
+  function imageFeatureValues(record, imageMedians) {
+    const metrics =
+      record && record.image_quality !== null && typeof record.image_quality === "object" && !Array.isArray(record.image_quality)
+        ? record.image_quality
+        : null;
+    const values = {};
     let present = metrics !== null;
     if (present) {
       for (const k of IMAGE_METRIC_KEYS) {
-        const v = metrics[k];
-        if (v === null || v === undefined || v === "" || !Number.isFinite(Number(v))) {
+        const v = strictNumber(metrics[k]);
+        if (v === null) {
           present = false;
           break;
         }
+        values[k] = v;
       }
     }
-    const feats = { img_present: present ? 1.0 : 0.0 };
-    for (const k of IMAGE_METRIC_KEYS) feats[k] = present ? Number(metrics[k]) : 0.0;
+    const feats = {};
+    if (present) {
+      feats.img_present = 1.0;
+      for (const k of IMAGE_METRIC_KEYS) feats[k] = values[k];
+      return feats;
+    }
+    const photo = record ? strictNumber(record.PhotoAmt) : null;
+    if (imageMedians && photo !== null && photo > 0.0) {
+      feats.img_present = 1.0;
+      for (const k of IMAGE_METRIC_KEYS) feats[k] = Number(imageMedians[k]);
+      return feats;
+    }
+    feats.img_present = 0.0;
+    for (const k of IMAGE_METRIC_KEYS) feats[k] = 0.0;
     return feats;
   }
 
-  function denseFeatures(record, textLogit, includeImage) {
+  function denseFeatures(rawRecord, textLogit, includeImage, imageMedians) {
+    const record = sanitizeRecord(rawRecord);
     const base = v1.extractRawFeatures(record);
     const feats = Object.assign({}, base);
     Object.assign(feats, tabularV2Extras(record, base));
     Object.assign(feats, careCueFeatures(normalizeText(record.Description)));
     feats.text_logit = textLogit;
-    if (includeImage) Object.assign(feats, imageFeatureValues(record));
+    if (includeImage) Object.assign(feats, imageFeatureValues(record, imageMedians));
     return feats;
   }
 
@@ -308,11 +358,12 @@
     }
   }
 
-  function scoreComponents(record, artifact) {
+  function scoreComponents(rawRecord, artifact) {
     const imageTrained = artifact.image_features_trained === true;
+    const record = sanitizeRecord(rawRecord);
     const norm = normalizeText(record.Description);
     const tLogit = textLogitFromArtifact(norm, artifact.text_model);
-    const feats = denseFeatures(record, tLogit, imageTrained);
+    const feats = denseFeatures(record, tLogit, imageTrained, artifact.image_medians || null);
     const names = artifact.feature_names;
     const x = names.map((n) => feats[n]);
     const lin = artifact.linear;
@@ -353,26 +404,55 @@
     return desc ? desc + " " + extra : extra;
   }
 
-  function counterfactualEdits(record, artifact) {
+  const CARE_STATUS_FIELDS = [
+    ["Vaccinated", "cue_vaccinated", "vaccinated"],
+    ["Dewormed", "cue_dewormed", "dewormed"],
+    ["Sterilized", "cue_sterilized", "sterilized"],
+  ];
+
+  /** Mirrors v2_features.care_status_sentence: only fields marked Yes (=1). */
+  function careStatusSentence(rawRecord, artifact) {
+    const rec = sanitizeRecord(rawRecord);
+    const cfg = ((artifact.counterfactual_templates || {}).care_clauses) || {};
+    const cues = careCueFeatures(normalizeText(rec.Description));
+    const clauses = [];
+    for (const [field, cue, key] of CARE_STATUS_FIELDS) {
+      const v = rec[field];
+      if (v !== undefined && Math.trunc(v) === 1 && cues[cue] < 1.0) {
+        clauses.push(String(cfg[key] !== undefined ? cfg[key] : key));
+      }
+    }
+    if (clauses.length === 0) return "";
+    if (rec.Health !== undefined && Math.trunc(rec.Health) === 1 && cfg.healthy !== undefined) {
+      clauses.push(String(cfg.healthy));
+    }
+    return String(cfg.prefix !== undefined ? cfg.prefix : "Status: ") + clauses.join(", ") + ".";
+  }
+
+  function counterfactualEdits(rawRecord, artifact) {
     const templates = artifact.counterfactual_templates || {};
     const edits = [];
-    const cues = careCueFeatures(normalizeText(record.Description));
-    const desc = v1.trimText(record.Description);
-    const base = v1.extractRawFeatures(record);
-    if (cues.cue_vaccinated < 1.0 || cues.cue_dewormed < 1.0 || cues.cue_sterilized < 1.0) {
-      edits.push(["care_status", Object.assign({}, record, { Description: appendText(desc, templates.care_status || "") })]);
+    const rec = sanitizeRecord(rawRecord);
+    const desc = v1.trimText(rec.Description);
+    const base = v1.extractRawFeatures(rec);
+    const care = careStatusSentence(rec, artifact);
+    if (care) {
+      edits.push(["care_status", Object.assign({}, rec, { Description: appendText(desc, care) })]);
     }
     if (base.desc_word_count_log < Math.log1p(60.0)) {
-      edits.push(["rich_description", Object.assign({}, record, { Description: appendText(desc, templates.rich_description || "") })]);
+      edits.push([
+        "rich_description",
+        Object.assign({}, rec, { Description: appendText(desc, String(templates.rich_description || "")) }),
+      ]);
     }
-    if (Math.max(0.0, parseFloatDefault(record.PhotoAmt, 0.0)) < 5.0) {
-      edits.push(["more_photos", Object.assign({}, record, { PhotoAmt: 5 })]);
+    if (rec.PhotoAmt === undefined || Math.max(0.0, rec.PhotoAmt) < 5.0) {
+      edits.push(["more_photos", Object.assign({}, rec, { PhotoAmt: 5 })]);
     }
-    if (Math.max(0.0, parseFloatDefault(record.VideoAmt, 0.0)) <= 0.0) {
-      edits.push(["add_video", Object.assign({}, record, { VideoAmt: 1 })]);
+    if (rec.VideoAmt === undefined || Math.max(0.0, rec.VideoAmt) <= 0.0) {
+      edits.push(["add_video", Object.assign({}, rec, { VideoAmt: 1 })]);
     }
-    if (Math.max(0.0, parseFloatDefault(record.Fee, 0.0)) > 0.0) {
-      edits.push(["waive_fee", Object.assign({}, record, { Fee: 0 })]);
+    if (rec.Fee !== undefined && rec.Fee > 0.0) {
+      edits.push(["waive_fee", Object.assign({}, rec, { Fee: 0 })]);
     }
     return edits;
   }
@@ -415,6 +495,58 @@
   }
 
   /* ----------------------- Photo-quality extractor ----------------------- */
+
+  const DOWNSAMPLE_MAX_DIM = 64;
+  const SHARPNESS_HALF = 0.15;
+  const EDGE_HALF = 0.5;
+
+  /** Mirrors image_quality.target_size. */
+  function targetSize(width, height, maxDim) {
+    const limit = maxDim || DOWNSAMPLE_MAX_DIM;
+    const w = Math.trunc(width);
+    const h = Math.trunc(height);
+    const longest = Math.max(w, h);
+    if (longest <= limit) return [w, h];
+    const tw = Math.max(1, Math.min(w, Math.floor((w * limit) / longest + 0.5)));
+    const th = Math.max(1, Math.min(h, Math.floor((h * limit) / longest + 0.5)));
+    return [tw, th];
+  }
+
+  /** Mirrors image_quality.area_downsample_rgb (integer box average, round half up). */
+  function areaDownsampleRgb(rgb, width, height, maxDim, stride) {
+    const step = stride || 3;
+    const w = Math.trunc(width);
+    const h = Math.trunc(height);
+    const [tw, th] = targetSize(w, h, maxDim);
+    if (rgb.length < w * h * step) throw new Error("RGB buffer smaller than width*height*channels");
+    const out = new Uint8Array(tw * th * 3);
+    let o = 0;
+    for (let oy = 0; oy < th; oy += 1) {
+      const y0 = Math.floor((oy * h) / th);
+      const y1 = Math.floor(((oy + 1) * h) / th);
+      for (let ox = 0; ox < tw; ox += 1) {
+        const x0 = Math.floor((ox * w) / tw);
+        const x1 = Math.floor(((ox + 1) * w) / tw);
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        for (let yy = y0; yy < y1; yy += 1) {
+          for (let xx = x0; xx < x1; xx += 1) {
+            const j = (yy * w + xx) * step;
+            r += rgb[j];
+            g += rgb[j + 1];
+            b += rgb[j + 2];
+          }
+        }
+        const cnt = (y1 - y0) * (x1 - x0);
+        out[o] = Math.floor((2 * r + cnt) / (2 * cnt));
+        out[o + 1] = Math.floor((2 * g + cnt) / (2 * cnt));
+        out[o + 2] = Math.floor((2 * b + cnt) / (2 * cnt));
+        o += 3;
+      }
+    }
+    return { rgb: out, width: tw, height: th };
+  }
 
   function clip01(v) {
     return v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
@@ -500,8 +632,8 @@
       img_exposure: 1.0 - clip01(Math.abs(meanLum - 0.5) / 0.5),
       img_contrast: clip01(2.0 * stdLum),
       img_dynamic_range: p95 - p05,
-      img_sharpness: clip01(lapMean * 8.0),
-      img_edge_density: clip01(sobMean * 2.0),
+      img_sharpness: lapMean / (lapMean + SHARPNESS_HALF),
+      img_edge_density: sobMean / (sobMean + EDGE_HALF),
       img_center_vibrancy: clip01(colourfulness / 150.0),
     };
   }
@@ -535,32 +667,32 @@
     return out;
   }
 
-  /** Browser-only: draws an <img> to an offscreen canvas (max 64 px) -> RGB bytes. */
+  /**
+   * Browser-only: draws the decoded <img> (EXIF orientation applied by the
+   * browser) at FULL resolution, then applies the same deterministic area
+   * downsample as the Python pipeline. Nothing leaves the page.
+   */
   function imageElementToRgb(img, maxDim) {
-    const limit = maxDim || 64;
     const ow = img.naturalWidth || img.width;
     const oh = img.naturalHeight || img.height;
-    const scale = Math.min(1, limit / Math.max(ow, oh));
-    const w = Math.max(8, Math.round(ow * scale));
-    const h = Math.max(8, Math.round(oh * scale));
     const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
+    canvas.width = ow;
+    canvas.height = oh;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(img, 0, 0, w, h);
-    const rgba = ctx.getImageData(0, 0, w, h).data;
-    const rgb = new Uint8Array(w * h * 3);
-    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
-      rgb[j] = rgba[i];
-      rgb[j + 1] = rgba[i + 1];
-      rgb[j + 2] = rgba[i + 2];
-    }
-    return { rgb, width: w, height: h, origWidth: ow, origHeight: oh };
+    ctx.drawImage(img, 0, 0, ow, oh);
+    const rgba = ctx.getImageData(0, 0, ow, oh).data;
+    const small = areaDownsampleRgb(rgba, ow, oh, maxDim || DOWNSAMPLE_MAX_DIM, 4);
+    return { rgb: small.rgb, width: small.width, height: small.height, origWidth: ow, origHeight: oh };
   }
 
   const api = {
     normalizeText,
     tokenize,
+    strictNumber,
+    sanitizeRecord,
+    careStatusSentence,
+    targetSize,
+    areaDownsampleRgb,
     careCueFeatures,
     tabularV2Extras,
     denseFeatures,

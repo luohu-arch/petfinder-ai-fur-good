@@ -25,6 +25,7 @@ COMPETITION_DIR = Path(__file__).resolve().parent.parent
 if str(COMPETITION_DIR) not in sys.path:
     sys.path.insert(0, str(COMPETITION_DIR))
 
+from src import export_weights as ew  # noqa: E402
 from src import image_quality as iq  # noqa: E402
 from src import model_pipeline as mp  # noqa: E402
 from src import v2_features as vf  # noqa: E402
@@ -38,9 +39,21 @@ except ImportError:  # pragma: no cover
     PIL_AVAILABLE = False
 
 NODE = shutil.which("node")
+# I4 golden values for TestGoldenImagePipeline._procedural(300, 200) -> 64x43 area downsample.
+GOLDEN_METRICS = {
+    "img_res_adequacy": 0.166666666667,
+    "img_aspect_balance": 0.630929753571,
+    "img_luminance": 0.508984598723,
+    "img_exposure": 0.982030802554,
+    "img_contrast": 0.221436566894,
+    "img_dynamic_range": 0.358780392157,
+    "img_sharpness": 0.591228501849,
+    "img_edge_density": 0.520738685724,
+    "img_center_vibrancy": 0.696650738077,
+}
 WEB_DIR = COMPETITION_DIR / "web"
 WEIGHTS_PATH = WEB_DIR / "data" / "model_weights.json"
-FORBIDDEN_PATH_PATTERN = re.compile(r"(/Users/|/home/|/private/|/var/|/tmp/|/kaggle/|C:\\\\)")
+FORBIDDEN_PATH_PATTERN = re.compile("|".join(re.escape(m) for m in ew.FORBIDDEN_PATH_MARKERS))
 
 MULTILINGUAL_DESCRIPTIONS = [
     "ADOPT中文 疫苗 已绝育 很亲人",
@@ -421,6 +434,245 @@ class TestNotebookV2Smoke(unittest.TestCase):
                 os.chmod(fake_input, stat.S_IRWXU)
                 for p in fake_input.rglob("*"):
                     os.chmod(p, stat.S_IRWXU if p.is_dir() else stat.S_IRUSR | stat.S_IWUSR)
+
+
+class TestReviewFixes(unittest.TestCase):
+    """Regression tests for the v2 cross-review findings (B1, I1-I5, N1-N13)."""
+
+    HARNESS = COMPETITION_DIR / "tests" / "js" / "dom_harness.js"
+
+    def _harness(self, mode: str, weights_path: str = "") -> dict:
+        args = [NODE, str(self.HARNESS), str(WEB_DIR), mode] + ([weights_path] if weights_path else [])
+        return json.loads(subprocess.run(args, capture_output=True, text=True, check=True).stdout)
+
+    @unittest.skipUnless(NODE, "Node.js not installed")
+    def test_b1_photo_upload_never_changes_heuristic_estimate(self) -> None:
+        if _load_committed()["image_features_trained"]:
+            self.skipTest("committed artifact trained with photos")
+        for mode in ("ok", "fail"):
+            out = self._harness(mode)
+            self.assertTrue(out["before"].endswith("%"))
+            self.assertEqual(out["before"], out["after"], mode)
+            self.assertEqual(out["photosBefore"], out["photosAfter"], mode)
+            self.assertIn("estimate unchanged", out["status"])
+            self.assertEqual(out["meters"], 6)
+
+    @unittest.skipUnless(NODE, "Node.js not installed")
+    def test_n8_fallback_bundle_injected_only_when_fetch_fails(self) -> None:
+        self.assertEqual(self._harness("ok")["injectedScripts"], [])
+        self.assertEqual(self._harness("fail")["injectedScripts"], ["data/fallback_bundle.js"])
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn('<script src="data/fallback_bundle.js">', html)
+
+    def test_n1_csp_has_no_unsafe_inline_and_no_inline_styles(self) -> None:
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("unsafe-inline", html)
+        self.assertNotRegex(html, r"\sstyle=")
+        self.assertIn("style-src 'self';", html)
+
+    def test_i1_i2_calibration_metadata_and_blend_floor(self) -> None:
+        art = _load_committed()
+        meta = art["metadata"]
+        self.assertGreaterEqual(art["blend"]["w_linear"], 0.25)
+        self.assertEqual(min(meta["blend_grid"]), 0.25)
+        if art["is_synthetic"]:
+            return
+        for scheme in ("plain", "group"):
+            folds = meta["fold_calibration"][scheme]
+            self.assertEqual(len(folds), 5)
+            for f in folds:
+                self.assertGreaterEqual(f["w_linear"], 0.25)
+                for k in ("ece", "calibration_slope", "platt_used", "n_trees"):
+                    self.assertIn(k, f)
+                if not f["platt_used"]:
+                    self.assertEqual((f["platt_a"], f["platt_b"]), (0.0, 1.0))
+        if not meta["final_platt_used"]:
+            self.assertEqual((art["blend"]["platt_a"], art["blend"]["platt_b"]), (0.0, 1.0))
+        # Subgroup calibration: no_photo mean prediction within 0.05 of observed.
+        for scheme in ("plain", "group"):
+            sg = meta["subgroups"]["full"][scheme]["no_photo"]
+            self.assertLess(abs(sg["mean_pred_prob"] - sg["positive_rate"]), 0.05, scheme)
+        self.assertIn("sklearn_version", meta)  # N13
+
+    def test_i3_care_status_only_from_true_fields(self) -> None:
+        art = _load_committed()
+        base = {"Type": 1, "Age": 24, "Breed1": 307, "Gender": 1, "Health": 2, "Quantity": 1, "Fee": 0,
+                "PhotoAmt": 2, "VideoAmt": 0, "Description": "Lovely dog."}
+        none_yes = dict(base, Vaccinated=2, Dewormed=3, Sterilized=2)
+        self.assertEqual(vf.care_status_sentence(none_yes, art), "")
+        self.assertNotIn("care_status", [k for k, _ in vf.counterfactual_edits(none_yes, art)])
+        vacc_only = dict(base, Vaccinated=1, Dewormed=2, Sterilized=2)
+        self.assertEqual(vf.care_status_sentence(vacc_only, art), "Status: vaccinated.")
+        all_yes_healthy = dict(base, Vaccinated=1, Dewormed=1, Sterilized=1, Health=1)
+        sent = vf.care_status_sentence(all_yes_healthy, art)
+        self.assertIn("healthy", sent)
+        self.assertNotIn("healthy", vf.care_status_sentence(dict(all_yes_healthy, Health=2), art))
+        already = dict(vacc_only, Description="Already vaccinated.")
+        self.assertEqual(vf.care_status_sentence(already, art), "")
+        rich = art["counterfactual_templates"]["rich_description"]
+        cues = vf.care_cue_features(vf.normalize_text(rich))
+        for cue in ("cue_personality", "cue_house_trained", "cue_vaccinated", "cue_sterilized", "cue_medical"):
+            self.assertEqual(cues[cue], 0.0, cue)
+
+    @unittest.skipUnless(NODE, "Node.js not installed")
+    def test_i3_n3_n11_js_python_parity_on_edge_inputs(self) -> None:
+        art = _load_committed()
+        weird = [
+            {"Type": " 1", "Age": "0x1A", "Fee": "1_000", "PhotoAmt": True, "Quantity": "1e400", "Description": 0},
+            {"Type": "2", "Age": "nan", "Fee": "-5", "PhotoAmt": "3.0", "Vaccinated": "1", "Dewormed": 1.0,
+             "Sterilized": "2", "Health": "1", "Description": "kucing comel"},
+            {"Type": 1, "Age": "1E2", "Fee": "+50", "PhotoAmt": "", "Vaccinated": 1, "Health": 1,
+             "Description": ["not", "a", "string"]},
+        ]
+        script = (
+            "const fs=require('fs');const v2=require('./web/fur_good_v2.js');"
+            "const p=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify({s:p.rows.map(r=>v2.sanitizeRecord(r)),"
+            "c:p.rows.map(r=>v2.careStatusSentence(r,p.art)),"
+            "r:p.rows.map(r=>v2.scoreV2(r,p.art,true))}));"
+        )
+        out = _node_eval(script, {"rows": weird, "art": art})
+        for row, js_s, js_c, js_r in zip(weird, out["s"], out["c"], out["r"]):
+            self.assertEqual(vf.sanitize_record(row), js_s)
+            self.assertEqual(vf.care_status_sentence(row, art), js_c)
+            py = vf.score_v2(row, art)
+            self.assertLess(abs(py["urgency_probability"] - js_r["urgency_probability"]), 1e-12)
+            self.assertEqual([t["key"] for t in py["counterfactual_tips"]], [t["key"] for t in js_r["counterfactual_tips"]])
+            self.assertEqual(py["is_synthetic"], js_r["is_synthetic"])
+        fake = dict(art, data_source="synthetic_fixture", is_synthetic=False)
+        self.assertTrue(vf.score_v2(weird[1], fake, False)["is_synthetic"])
+
+    def test_n5_inner_splits_reraises_leakage_error(self) -> None:
+        original = vt.outer_splits
+
+        def boom(*_a, **_k):
+            raise mp.LeakageError("overlap")
+
+        vt.outer_splits = boom
+        try:
+            with self.assertRaises(mp.LeakageError):
+                vt.inner_splits(list(range(20)), [0, 1] * 10, [str(i) for i in range(20)], "group")
+        finally:
+            vt.outer_splits = original
+
+    @unittest.skipUnless(vt.ML_STACK_AVAILABLE, "numpy/scipy/scikit-learn not installed")
+    def test_n6_real_mode_requires_rescuer_and_hard_floor(self) -> None:
+        rows = mp.generate_synthetic_dataset(n_samples=60, seed=3)
+        bad = [dict(r) for r in rows]
+        bad[5]["RescuerID"] = ""
+        with self.assertRaises(mp.SchemaValidationError):
+            vt.PreparedData(bad, strict_privacy=True)
+        data = vt.PreparedData(rows, strict_privacy=True)
+        keep = sorted(set(data.groups))[:10]  # 10 rescuers < the 25-rescuer hard floor
+        idx = [i for i, g in enumerate(data.groups) if g in keep]
+        docs = [dict(data.docs[i], zzcommon=1) for i in idx]  # term used by every rescuer in the slice
+        labels = [data.labels[i] for i in idx]
+        groups = [data.groups[i] for i in idx]
+        strict = data.text_model().fit(docs, labels, groups)
+        lax = vt.TfidfTextModel().fit(docs, labels, groups)
+        self.assertEqual(len(set(groups)), 10)
+        self.assertNotIn("zzcommon", strict.vocab)
+        self.assertIn("zzcommon", lax.vocab)  # lax floor = min(25, n_groups // 4) = 2
+        self.assertEqual(strict.min_rescuers, 25)
+        self.assertTrue(strict.strict_privacy)
+        self.assertFalse(lax.strict_privacy)
+
+
+class TestGoldenImagePipeline(unittest.TestCase):
+    """I4: deterministic area downsample + metrics, Python vs JS, plus EXIF handling."""
+
+    @staticmethod
+    def _procedural(w: int, h: int) -> list:
+        buf = []
+        for y in range(h):
+            for x in range(w):
+                r = (x * 7 + y * 3) % 256
+                g = (x * x + 2 * y) % 256
+                b = 255 - ((x // 9 + y // 7) % 2) * 200
+                buf += [r, g, b]
+        return buf
+
+    def test_golden_values_and_no_saturation(self) -> None:
+        full = self._procedural(300, 200)
+        small, tw, th = iq.area_downsample_rgb(full, 300, 200)
+        self.assertEqual((tw, th), (64, 43))
+        m = iq.compute_quality_from_rgb(small, tw, th, 300, 200)
+        golden = GOLDEN_METRICS
+        for k, v in golden.items():
+            self.assertAlmostEqual(m[k], v, places=9, msg=k)
+        self.assertLess(m["img_sharpness"], 1.0)
+        self.assertLess(m["img_edge_density"], 1.0)
+        noise_rng = random.Random(1)
+        noise = [noise_rng.randint(0, 255) for _ in range(64 * 64 * 3)]
+        mn = iq.compute_quality_from_rgb(noise, 64, 64, 640, 640)
+        self.assertLess(mn["img_sharpness"], 1.0)
+        self.assertLess(mn["img_edge_density"], 1.0)
+
+    @unittest.skipUnless(NODE, "Node.js not installed")
+    def test_python_vs_js_downsample_and_metrics(self) -> None:
+        cases = [(300, 200), (64, 64), (65, 129), (1000, 37), (13, 9)]
+        payload = [{"rgb": self._procedural(w, h), "w": w, "h": h} for w, h in cases]
+        js = _node_eval(
+            "const fs=require('fs');const v2=require('./web/fur_good_v2.js');"
+            "const p=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify(p.map(c=>{const s=v2.areaDownsampleRgb(Uint8Array.from(c.rgb),c.w,c.h,64);"
+            "return {rgb:Array.from(s.rgb),w:s.width,h:s.height,m:v2.computeImageQuality(s.rgb,s.width,s.height,c.w,c.h)};})));",
+            payload,
+        )
+        for c, j in zip(payload, js):
+            small, tw, th = iq.area_downsample_rgb(c["rgb"], c["w"], c["h"])
+            self.assertEqual((tw, th), (j["w"], j["h"]))
+            self.assertEqual(list(small), j["rgb"])
+            m = iq.compute_quality_from_rgb(small, tw, th, c["w"], c["h"])
+            self.assertLess(max(abs(m[k] - j["m"][k]) for k in m), 1e-6)
+
+    @unittest.skipUnless(PIL_AVAILABLE, "Pillow not installed")
+    def test_exif_orientation_applied(self) -> None:
+        from PIL import Image  # type: ignore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rotated.jpg"
+            img = Image.new("RGB", (80, 40), (200, 30, 30))
+            exif = Image.Exif()
+            exif[0x0112] = 6  # rotate 90 CW on display
+            img.save(path, exif=exif.tobytes(), quality=95)
+            _, tw, th, ow, oh = iq.load_downsampled_rgb(path)
+            self.assertEqual((ow, oh), (40, 80))
+            self.assertEqual((tw, th), (32, 64))  # portrait after transpose, longest side 64
+
+
+@unittest.skipUnless(vt.ML_STACK_AVAILABLE and PIL_AVAILABLE, "needs numpy/scipy/sklearn and Pillow")
+class TestImageImputationAndTreeCount(unittest.TestCase):
+    """I5: median imputation when PhotoAmt > 0 without an upload; independent image n_trees."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        rows = _strip_img_cols(mp.generate_synthetic_dataset(n_samples=160, seed=12))
+        with tempfile.TemporaryDirectory() as tmp:
+            images_dir = Path(tmp) / "train_images"
+            _make_fake_photos(rows, images_dir)
+            cls.out = vt.run_v2(rows, is_synthetic=True, images_dir=images_dir, log=lambda *_: None)
+        cls.rows = rows
+
+    def test_missing_upload_imputes_training_medians(self) -> None:
+        art = self.out["artifact"]
+        meds = art["image_medians"]
+        self.assertEqual(set(meds), set(vf.IMAGE_METRIC_KEYS))
+        row = dict(self.rows[1], PhotoAmt=3)
+        row.pop("image_quality", None)
+        p_missing = vf.score_v2(row, art, False)["urgency_probability"]
+        p_median = vf.score_v2(dict(row, image_quality=dict(meds)), art, False)["urgency_probability"]
+        self.assertEqual(p_missing, p_median)
+        feats = vf.image_feature_values(dict(row, PhotoAmt=0), meds)
+        self.assertEqual(feats["img_present"], 0.0)
+
+    def test_image_model_tree_count_is_its_own(self) -> None:
+        art = self.out["artifact"]
+        meta = art["metadata"]
+        import statistics
+
+        self.assertEqual(len(meta["cv_tree_counts_image"]["group"]), 5)
+        self.assertEqual(art["gbdt"]["n_trees"], int(statistics.median(meta["cv_tree_counts_image"]["group"])))
 
 
 class TestWebShell(unittest.TestCase):

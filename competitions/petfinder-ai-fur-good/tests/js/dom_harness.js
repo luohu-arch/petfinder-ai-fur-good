@@ -1,0 +1,116 @@
+"use strict";
+/**
+ * Minimal stubbed DOM for regression tests of web/app.js + web/fur_good_v2.js.
+ *
+ * Usage: node dom_harness.js <web_dir> <fetch_mode: ok|fail> [weights_override.json]
+ * Prints JSON with the displayed probability before/after a simulated local
+ * photo upload, the Photo Count field, status text and fallback-injection info.
+ */
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const webDir = process.argv[2];
+const fetchMode = process.argv[3] || "ok";
+const weightsOverride = process.argv[4] ? fs.readFileSync(process.argv[4], "utf8") : null;
+
+const els = {};
+const listeners = {};
+const injectedScripts = [];
+const defaults = {
+  "pet-type": "1", "pet-age": "24", "pet-breed": "mixed", "pet-gender": "1", "pet-size": "2",
+  "pet-vaccinated": "2", "pet-dewormed": "2", "pet-sterilized": "2", "pet-health": "1",
+  "pet-fee": "0", "pet-quantity": "1", "pet-photos": "0", "pet-video": "0", "pet-fur": "2",
+  "pet-colors": "2", "pet-desc": "Friendly dog looking for a home.", "pet-label": "Dog",
+  "sponsor-match": "0.15", "pledge-amount": "12",
+};
+
+let ctx;
+function mkEl(id, tag) {
+  const el = {
+    id, tagName: tag || "div", value: "", textContent: "", innerHTML: "", style: {}, dataset: {}, children: [],
+    classList: { add() {}, remove() {} },
+    options: [{ text: "Vaccination", dataset: { goal: "60", amount: "12" } }], selectedIndex: 0,
+    appendChild(c) {
+      this.children.push(c);
+      if (c.tagName === "script" && c.src) {
+        injectedScripts.push(c.src);
+        setTimeout(() => {
+          vm.runInContext(fs.readFileSync(path.join(webDir, c.src), "utf8"), ctx, { filename: c.src });
+          if (c.onload) c.onload();
+        }, 0);
+      }
+    },
+    prepend(c) { this.children.unshift(c); },
+    addEventListener(ev, fn) { listeners[id + ":" + ev] = fn; },
+    getContext() {
+      const owner = this;
+      return {
+        drawImage() {},
+        getImageData(_x, _y, w, h) {
+          const data = new Uint8ClampedArray(w * h * 4);
+          for (let i = 0; i < w * h; i += 1) {
+            data[i * 4] = (i * 37) % 256; data[i * 4 + 1] = (i * 91) % 256; data[i * 4 + 2] = (i * 13) % 256; data[i * 4 + 3] = 255;
+          }
+          owner.read = true;
+          return { data };
+        },
+      };
+    },
+  };
+  return el;
+}
+const document = {
+  body: mkEl("body"),
+  getElementById(id) {
+    if (!els[id]) {
+      els[id] = mkEl(id);
+      if (defaults[id] !== undefined) els[id].value = defaults[id];
+    }
+    return els[id];
+  },
+  createElement(tag) { return mkEl("x", tag); },
+  createTextNode(t) { return { t }; },
+  addEventListener(ev, fn) { listeners["doc:" + ev] = fn; },
+};
+function FakeImage() { this.naturalWidth = 320; this.naturalHeight = 240; }
+Object.defineProperty(FakeImage.prototype, "src", {
+  set(v) { this._src = v; setTimeout(() => this.onload && this.onload(), 0); },
+  get() { return this._src; },
+});
+async function fakeFetch(url) {
+  if (fetchMode === "fail") throw new Error("offline");
+  const body = url.endsWith("model_weights.json") && weightsOverride ? weightsOverride : fs.readFileSync(path.join(webDir, url), "utf8");
+  return { ok: true, json: async () => JSON.parse(body) };
+}
+ctx = {
+  document, console, performance: { now: () => 0 }, navigator: {},
+  URL: { createObjectURL: () => "blob:local-photo", revokeObjectURL() {} },
+  Image: FakeImage, fetch: fakeFetch, setTimeout,
+  Math, Number, String, Object, JSON, Map, Set, WeakMap, Array, Float64Array, Uint8Array, Uint8ClampedArray, Date, Promise, Error,
+};
+ctx.window = ctx;
+ctx.globalThis = ctx;
+vm.createContext(ctx);
+for (const f of ["app.js", "fur_good_v2.js"]) {
+  vm.runInContext(fs.readFileSync(path.join(webDir, f), "utf8"), ctx, { filename: f });
+}
+listeners["doc:DOMContentLoaded"]();
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  await wait(30);
+  const before = els["score-prob"].textContent;
+  const photosBefore = els["pet-photos"].value;
+  listeners["local-photo-input:change"]({ target: { files: [{ name: "pet.jpg" }] } });
+  await wait(30);
+  console.log(JSON.stringify({
+    before,
+    after: els["score-prob"].textContent,
+    photosBefore,
+    photosAfter: els["pet-photos"].value,
+    status: els["local-photo-status"].textContent,
+    meters: els["photo-meters"].children.length,
+    injectedScripts,
+  }));
+})();

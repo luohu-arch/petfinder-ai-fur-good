@@ -193,6 +193,17 @@ def export_all(
 
 V2_MAX_WEIGHTS_BYTES = 350_000
 
+# Single source of truth for path-leak checks (exporters AND tests import this).
+FORBIDDEN_PATH_MARKERS = ("/Users/", "/home/", "/private/", "/var/", "/tmp/", "/kaggle/", "C:\\")
+
+
+def find_path_marker(text: str):
+    """Returns the first forbidden absolute-path marker found in text, else None."""
+    for marker in FORBIDDEN_PATH_MARKERS:
+        if marker in text:
+            return marker
+    return None
+
 
 def write_v2_web_bundle(
     v2_artifact: Mapping[str, Any],
@@ -207,9 +218,8 @@ def write_v2_web_bundle(
     size = len(text.encode("utf-8"))
     if size > V2_MAX_WEIGHTS_BYTES:
         raise ValueError(f"v2 model_weights.json too large: {size} bytes > {V2_MAX_WEIGHTS_BYTES}")
-    for marker in ("/Users/", "/home/", "/kaggle/", "C:\\"):
-        if marker in text:
-            raise ValueError("Path-like string found in v2 artifact; refusing to export.")
+    if find_path_marker(text) is not None:
+        raise ValueError("Path-like string found in v2 artifact; refusing to export.")
     web_data_dir.mkdir(parents=True, exist_ok=True)
     weights_path = web_data_dir / "model_weights.json"
     weights_path.write_text(text, encoding="utf-8")

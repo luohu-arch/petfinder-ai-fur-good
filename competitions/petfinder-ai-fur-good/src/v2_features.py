@@ -43,6 +43,57 @@ MAX_WORD_LEN = 30
 CHAR_NGRAM = 4
 
 
+# --------------------------------------------------------------------------
+# Strict input sanitization (identical rule in web/fur_good_v2.js)
+# --------------------------------------------------------------------------
+
+import re as _re  # noqa: E402
+
+STRICT_NUMBER = _re.compile(r"[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
+NUMERIC_FIELDS: Tuple[str, ...] = (
+    "Type", "Age", "Breed1", "Breed2", "Gender", "Color1", "Color2", "Color3",
+    "MaturitySize", "FurLength", "Vaccinated", "Dewormed", "Sterilized", "Health",
+    "Quantity", "Fee", "VideoAmt", "PhotoAmt",
+)
+
+
+def strict_number(value: Any) -> Optional[float]:
+    """Finite number from an int/float or a strictly formatted decimal string, else None.
+
+    Rejects booleans, whitespace, hex, underscores, 'nan'/'inf' and overflow so
+    Python float() and JS Number() can never disagree.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            v = float(value)
+        except OverflowError:
+            return None
+        return v if math.isfinite(v) else None
+    if isinstance(value, str) and STRICT_NUMBER.fullmatch(value):
+        v = float(value)
+        return v if math.isfinite(v) else None
+    return None
+
+
+def sanitize_record(record: Mapping[str, Any]) -> Dict[str, Any]:
+    """Copy with numeric fields strictly parsed (invalid -> removed -> default) and a
+    string-only Description, so downstream v1/v2 feature code sees identical inputs
+    in Python and JS."""
+    out: Dict[str, Any] = dict(record)
+    for key in NUMERIC_FIELDS:
+        if key in out:
+            v = strict_number(out[key])
+            if v is None:
+                del out[key]
+            else:
+                out[key] = v
+    if not isinstance(out.get("Description"), str):
+        out["Description"] = ""
+    return out
+
+
 def _is_word_cp(cp: int) -> bool:
     return (
         (97 <= cp <= 122)
@@ -344,16 +395,41 @@ IMAGE_METRIC_KEYS: Tuple[str, ...] = IMAGE_V2_FEATURE_NAMES[1:]
 TEXT_LOGIT_FEATURE = "text_logit"
 
 
-def image_feature_values(record: Mapping[str, Any]) -> Dict[str, float]:
-    """Reads optional `image_quality` metrics; neutral zeros when absent."""
+def image_feature_values(
+    record: Mapping[str, Any], image_medians: Optional[Mapping[str, float]] = None
+) -> Dict[str, float]:
+    """Photo-quality features for one listing.
+
+    * uploaded / extracted metrics present -> use them (img_present = 1)
+    * no metrics but PhotoAmt > 0 and training medians known -> impute the
+      training-median photo (img_present = 1), exactly as in training
+    * otherwise -> zeros (img_present = 0)
+    """
     metrics = record.get("image_quality") if isinstance(record, Mapping) else None
+    values: Dict[str, float] = {}
+    present = isinstance(metrics, Mapping)
+    if present:
+        for key in IMAGE_METRIC_KEYS:
+            v = strict_number(metrics.get(key))  # type: ignore[union-attr]
+            if v is None:
+                present = False
+                break
+            values[key] = v
     feats: Dict[str, float] = {}
-    present = isinstance(metrics, Mapping) and all(
-        mp._parse_optional_float(metrics.get(k)) is not None for k in IMAGE_METRIC_KEYS
-    )
-    feats["img_present"] = 1.0 if present else 0.0
+    if present:
+        feats["img_present"] = 1.0
+        for key in IMAGE_METRIC_KEYS:
+            feats[key] = values[key]
+        return feats
+    photo = strict_number(record.get("PhotoAmt")) if isinstance(record, Mapping) else None
+    if image_medians and photo is not None and photo > 0.0:
+        feats["img_present"] = 1.0
+        for key in IMAGE_METRIC_KEYS:
+            feats[key] = float(image_medians[key])
+        return feats
+    feats["img_present"] = 0.0
     for key in IMAGE_METRIC_KEYS:
-        feats[key] = float(metrics[key]) if present else 0.0  # type: ignore[index]
+        feats[key] = 0.0
     return feats
 
 
@@ -371,9 +447,13 @@ def feature_names_for(stage: str, image_trained: bool = False) -> Tuple[str, ...
 
 
 def dense_features(
-    record: Mapping[str, Any], text_logit: float = 0.0, include_image: bool = False
+    record: Mapping[str, Any],
+    text_logit: float = 0.0,
+    include_image: bool = False,
+    image_medians: Optional[Mapping[str, float]] = None,
 ) -> Dict[str, float]:
     """All dense v2 features for one row (text_logit supplied by caller)."""
+    record = sanitize_record(record)
     base = mp.extract_raw_features(record)
     feats: Dict[str, float] = {name: base[name] for name in V1_BASE_FEATURE_NAMES}
     feats.update(tabular_v2_extras(record, base))
@@ -381,7 +461,7 @@ def dense_features(
     feats.update(care_cue_features(norm))
     feats[TEXT_LOGIT_FEATURE] = text_logit
     if include_image:
-        feats.update(image_feature_values(record))
+        feats.update(image_feature_values(record, image_medians))
     return feats
 
 
@@ -445,10 +525,12 @@ def _sigmoid(z: float) -> float:
 
 def score_components(record: Mapping[str, Any], artifact: Mapping[str, Any]) -> Dict[str, Any]:
     image_trained = bool(artifact.get("image_features_trained", False))
-    safe = mp.AntiLeakageGuard.strip_leaky_columns(record)
-    norm = normalize_text(safe.get("Description"))
+    record = sanitize_record(record)
+    norm = normalize_text(record.get("Description"))
     t_logit = text_logit_from_artifact(norm, artifact["text_model"])
-    feats = dense_features(record, text_logit=t_logit, include_image=image_trained)
+    feats = dense_features(
+        record, text_logit=t_logit, include_image=image_trained, image_medians=artifact.get("image_medians")
+    )
     names = artifact["feature_names"]
     x = [feats[n] for n in names]
     z_lr, contribs = _linear_logit(x, artifact["linear"])
@@ -486,37 +568,66 @@ def _append_text(desc: str, extra: str) -> str:
     return desc + " " + extra if desc else extra
 
 
+CARE_STATUS_FIELDS: Tuple[Tuple[str, str, str], ...] = (
+    ("Vaccinated", "cue_vaccinated", "vaccinated"),
+    ("Dewormed", "cue_dewormed", "dewormed"),
+    ("Sterilized", "cue_sterilized", "sterilized"),
+)
+
+
+def care_status_sentence(record: Mapping[str, Any], artifact: Mapping[str, Any]) -> str:
+    """Sentence built ONLY from structured fields marked Yes (=1) whose cue is missing.
+
+    Returns "" when no such field exists (the tip is then not offered). The
+    "vet-checked and healthy" clause is added only when Health == 1.
+    """
+    rec = sanitize_record(record)
+    clauses_cfg = (artifact.get("counterfactual_templates") or {}).get("care_clauses") or {}
+    cues = care_cue_features(normalize_text(rec.get("Description")))
+    clauses: List[str] = []
+    for field, cue, key in CARE_STATUS_FIELDS:
+        v = rec.get(field)
+        if v is not None and int(v) == 1 and cues[cue] < 1.0:
+            clauses.append(str(clauses_cfg.get(key, key)))
+    if not clauses:
+        return ""
+    health = rec.get("Health")
+    if health is not None and int(health) == 1 and "healthy" in clauses_cfg:
+        clauses.append(str(clauses_cfg["healthy"]))
+    return str(clauses_cfg.get("prefix", "Status: ")) + ", ".join(clauses) + "."
+
+
 def counterfactual_edits(record: Mapping[str, Any], artifact: Mapping[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
     """Candidate listing edits (identical rules in JS). Returns (key, edited_record)."""
     templates = artifact.get("counterfactual_templates") or {}
     edits: List[Tuple[str, Dict[str, Any]]] = []
-    safe = mp.AntiLeakageGuard.strip_leaky_columns(record)
-    norm = normalize_text(safe.get("Description"))
-    cues = care_cue_features(norm)
-    desc = mp._trim_text(safe.get("Description"))
-    base = mp.extract_raw_features(record)
-    pf = mp._parse_float
+    rec = sanitize_record(record)
+    desc = mp._trim_text(rec.get("Description"))
+    base = mp.extract_raw_features(rec)
 
-    if cues["cue_vaccinated"] < 1.0 or cues["cue_dewormed"] < 1.0 or cues["cue_sterilized"] < 1.0:
-        edited = dict(record)
-        edited["Description"] = _append_text(desc, templates.get("care_status", ""))
+    care = care_status_sentence(rec, artifact)
+    if care:
+        edited = dict(rec)
+        edited["Description"] = _append_text(desc, care)
         edits.append(("care_status", edited))
     if base["desc_word_count_log"] < math.log1p(60.0):
-        edited = dict(record)
-        edited["Description"] = _append_text(desc, templates.get("rich_description", ""))
+        edited = dict(rec)
+        edited["Description"] = _append_text(desc, str(templates.get("rich_description", "")))
         edits.append(("rich_description", edited))
-    photo = max(0.0, pf(safe.get("PhotoAmt"), default=0.0))
-    if photo < 5.0:
-        edited = dict(record)
-        edited["PhotoAmt"] = 5
+    photo = rec.get("PhotoAmt")
+    if photo is None or max(0.0, photo) < 5.0:
+        edited = dict(rec)
+        edited["PhotoAmt"] = 5.0
         edits.append(("more_photos", edited))
-    if max(0.0, pf(safe.get("VideoAmt"), default=0.0)) <= 0.0:
-        edited = dict(record)
-        edited["VideoAmt"] = 1
+    video = rec.get("VideoAmt")
+    if video is None or max(0.0, video) <= 0.0:
+        edited = dict(rec)
+        edited["VideoAmt"] = 1.0
         edits.append(("add_video", edited))
-    if max(0.0, pf(safe.get("Fee"), default=0.0)) > 0.0:
-        edited = dict(record)
-        edited["Fee"] = 0
+    fee = rec.get("Fee")
+    if fee is not None and fee > 0.0:
+        edited = dict(rec)
+        edited["Fee"] = 0.0
         edits.append(("waive_fee", edited))
     return edits
 
@@ -551,7 +662,10 @@ def score_v2(record: Mapping[str, Any], artifact: Mapping[str, Any], with_tips: 
         "z_linear": comp["z_linear"],
         "z_gbdt": comp["z_gbdt"],
         "z_calibrated": comp["z_calibrated"],
-        "is_synthetic": bool(artifact.get("is_synthetic", True)),
+        # Same fail-closed rule as JS: real only if explicitly non-synthetic AND
+        # sourced from the official historical CSV.
+        "is_synthetic": artifact.get("is_synthetic") is not False
+        or artifact.get("data_source") != "kaggle_historical_csv",
         "image_features_trained": bool(artifact.get("image_features_trained", False)),
         "feature_contributions": contribs[:8],
     }

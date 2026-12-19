@@ -870,13 +870,15 @@ if (typeof document !== "undefined") {
       const preview = byId("photo-preview");
       preview.src = state.photoUrl;
       preview.classList.remove("hidden");
-      if (readNumberField("pet-photos", 0, 0, 30) === 0) {
-        byId("pet-photos").value = "1";
-      }
+      // Uploading never edits listing fields: in heuristic-only mode the
+      // displayed adoption-risk estimate must stay exactly unchanged.
       const trained = state.weights && state.weights.image_features_trained === true;
+      const photoCount = readNumberField("pet-photos", 0, 0, 30);
+      const nudge =
+        photoCount === 0 ? " Want Photo Count to include this photo? Update the Photo Count field yourself." : "";
       statusEl.textContent = `Analyzed locally in ${dt.toFixed(1)} ms (${buf.origWidth}x${buf.origHeight}, nothing uploaded). ${
         trained ? "Photo features feed the trained model." : "Heuristic coaching only; adoption-risk estimate unchanged."
-      }`;
+      }${nudge}`;
       renderPhotoMeters(metrics);
       renderPrediction();
     };
@@ -989,6 +991,22 @@ if (typeof document !== "undefined") {
     updateCareCard();
   }
 
+  function loadFallbackBundle() {
+    // Injected only after fetch() fails (e.g. file://), so normal visits do not
+    // download the weights twice. script-src 'self' permits this local file.
+    return new Promise((resolve) => {
+      if (window.__FUR_GOOD_FALLBACK__) {
+        resolve(true);
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = "data/fallback_bundle.js";
+      script.onload = () => resolve(Boolean(window.__FUR_GOOD_FALLBACK__));
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  }
+
   async function loadBundles() {
     let usedFallback = false;
     try {
@@ -1002,7 +1020,7 @@ if (typeof document !== "undefined") {
       state.weights = await wRes.json();
       state.costSummary = await cRes.json();
     } catch (_err) {
-      if (window.__FUR_GOOD_FALLBACK__) {
+      if (await loadFallbackBundle()) {
         state.weights = window.__FUR_GOOD_FALLBACK__.model_weights;
         state.costSummary = window.__FUR_GOOD_FALLBACK__.cost_summary;
         usedFallback = true;

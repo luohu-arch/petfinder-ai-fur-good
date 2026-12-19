@@ -21,7 +21,7 @@ if str(COMPETITION_DIR) not in sys.path:
 from src import export_weights as ew  # noqa: E402
 from src import model_pipeline as mp  # noqa: E402
 
-FORBIDDEN_PATH_PATTERN = re.compile(r"(/Users/|/home/|/private/|/var/|/tmp/|C:\\\\)")
+FORBIDDEN_PATH_PATTERN = re.compile("|".join(re.escape(m) for m in ew.FORBIDDEN_PATH_MARKERS))
 
 
 class TestWeightExportAndParity(unittest.TestCase):
