@@ -4,10 +4,11 @@
 Writes:
   - web/data/model_weights.json
   - web/data/cost_summary.json
-  - web/data/fallback_bundle.js (optional local file:// graceful fallback mirror)
+  - web/data/fallback_bundle.js (local file:// graceful fallback mirror)
 
-Also verifies strict numerical parity between the trained Python model and
-the exported JSON artifact before writing to disk.
+Stores only fixed canonical dataset labels (`synthetic_fixture` or
+`kaggle_historical_csv`) -- never local filesystem paths -- and verifies strict
+numerical parity between the trained Python model and exported JSON artifact.
 """
 
 from __future__ import annotations
@@ -41,7 +42,8 @@ def verify_python_export_parity(
 ) -> float:
     """Verifies max abs probability difference between direct model and exported JSON."""
     labels = [mp.adoption_speed_to_urgency(r[mp.TARGET_COLUMN]) for r in records]
-    proc = mp.FeaturePreprocessor(mp.FEATURE_NAMES)
+    active_features, _ = mp.select_active_features(records)
+    proc = mp.FeaturePreprocessor(active_features)
     X_full = proc.fit_transform(records)
     model = mp.RegularizedLogisticModel(l2=l2, backend=backend).fit(X_full, labels)
     direct_probs = model.predict_proba(X_full)
@@ -74,32 +76,32 @@ def export_model_weights(
     if force_synthetic:
         records = mp.generate_synthetic_dataset(n_samples=n_samples, seed=seed)
         is_synthetic = True
-        raw_source = f"synthetic_fixture(n={n_samples},seed={seed})"
+        canonical_source = "synthetic_fixture"
     elif data_path is not None:
         records = mp.load_csv_dataset(data_path)
         is_synthetic = False
-        raw_source = str(data_path)
+        canonical_source = "kaggle_historical_csv"
     elif mp.DEFAULT_RAW_TRAIN_PATH.exists():
         records = mp.load_csv_dataset(mp.DEFAULT_RAW_TRAIN_PATH)
         is_synthetic = False
-        raw_source = "data/raw/train.csv"
+        canonical_source = "kaggle_historical_csv"
     else:
         records = mp.generate_synthetic_dataset(n_samples=n_samples, seed=seed)
         is_synthetic = True
-        raw_source = f"synthetic_fixture_fallback(n={n_samples},seed={seed})"
+        canonical_source = "synthetic_fixture"
 
     report = mp.run_pipeline(
         records,
         is_synthetic=is_synthetic,
-        data_source=raw_source,
+        data_source=canonical_source,
         n_splits=n_splits,
         seed=seed,
         l2=l2,
         backend=backend,
     )
     artifact = report["exportable_artifact"]
+
     sample_slice = records[: min(40, len(records))]
-    # Verify exact parity against freshly reconstructed artifact
     max_diff = 0.0
     proc = mp.FeaturePreprocessor.from_dict(artifact["preprocessor"])
     X_slice = proc.transform(sample_slice)
@@ -179,11 +181,12 @@ def export_all(
     cost_summary = export_cost_summary(cost_path)
     write_fallback_bundle(artifact, cost_summary, fallback_path)
     return {
-        "weights_path": str(weights_path),
-        "cost_path": str(cost_path),
-        "fallback_path": str(fallback_path),
+        "weights_file": weights_path.name,
+        "cost_file": cost_path.name,
+        "fallback_file": fallback_path.name,
         "data_source": artifact["data_source"],
         "is_synthetic": artifact["is_synthetic"],
+        "image_features_trained": artifact["image_features_trained"],
         "verification_tag": artifact["verification_tag"],
     }
 

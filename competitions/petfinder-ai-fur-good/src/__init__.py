@@ -19,6 +19,7 @@ from .model_pipeline import (
     RegularizedLogisticModel,
     SchemaValidationError,
     compute_binary_metrics,
+    detect_trained_image_features,
     extract_raw_features,
     format_report_json,
     format_report_markdown,
@@ -26,6 +27,8 @@ from .model_pipeline import (
     load_csv_dataset,
     run_pipeline,
     score_single_record,
+    select_active_features,
+    stratified_group_kfold_indices,
     stratified_kfold_indices,
     validate_schema,
 )

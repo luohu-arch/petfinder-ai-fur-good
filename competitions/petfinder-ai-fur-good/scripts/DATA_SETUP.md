@@ -42,9 +42,11 @@ mkdir -p competitions/petfinder-ai-fur-good/data/raw
 
 ## Step 3: Expected Core Columns in `train.csv`
 
-The pipeline validates the standard historical PetFinder.my schema:
+The pipeline validates the standard historical PetFinder.my schema (BOM-safe
+`utf-8-sig`):
 
 - Identifiers (guarded & stripped before modeling): `PetID`, `Name`, `RescuerID`
+  (`RescuerID` is used solely as the group split key in `RescuerID`-grouped CV)
 - Tabular features: `Type`, `Age`, `Breed1`, `Breed2`, `Gender`, `Color1`,
   `Color2`, `Color3`, `MaturitySize`, `FurLength`, `Vaccinated`, `Dewormed`,
   `Sterilized`, `Health`, `Quantity`, `Fee`, `State`, `VideoAmt`, `PhotoAmt`
@@ -52,9 +54,12 @@ The pipeline validates the standard historical PetFinder.my schema:
 - Target column: `AdoptionSpeed` (integer `0`–`4`; mapped to `high_urgency = 1`
   for `AdoptionSpeed >= 3`, `0` otherwise)
 - Optional pre-extracted image-quality columns (if joined offline from
-  `train_images/`): `ImageBrightness`, `ImageSharpness`, `ImageAspectRatio`
+  `train_images/`): `ImageBrightness`, `ImageSharpness`, `ImageAspectRatio`.
+  When absent in tabular-only `train.csv`, image features are automatically
+  excluded (`image_features_trained: false`) so web photo sliders/Canvas stay
+  strictly advisory.
 
-## Step 4: Verify Local Pipeline on Real Data
+## Step 4: Verify Local Pipeline & Export Final Web Weights
 
 Once `competitions/petfinder-ai-fur-good/data/raw/train.csv` is in place, run
 from the repository root:
@@ -64,15 +69,14 @@ python3 competitions/petfinder-ai-fur-good/src/model_pipeline.py
 ```
 
 When `data/raw/train.csv` exists, the CLI automatically loads the real CSV
-(`data_source: real_csv`, `is_synthetic: false`) and prints:
+(`data_source: kaggle_historical_csv`, `is_synthetic: false`) and prints both
+plain Stratified K-Fold and `RescuerID`-grouped Stratified K-Fold CV metrics
+plus subgroup error analysis.
 
-- Out-of-fold Stratified K-Fold CV metrics (Macro-F1, Accuracy, ROC-AUC, Brier
-  score, Log Loss, Calibration ECE) vs the Majority Prior baseline
-- Subgroup error analysis and top-confident misclassifications
-
-To export compact classical model weights for the Week-3 static web prototype:
+To export synchronized `web/data/model_weights.json`, `web/data/cost_summary.json`,
+and `web/data/fallback_bundle.js` (automatically clearing the synthetic demo
+banner in `web/index.html`):
 
 ```sh
-python3 competitions/petfinder-ai-fur-good/src/model_pipeline.py \
-  --export-weights competitions/petfinder-ai-fur-good/data/raw/model_weights.json
+python3 competitions/petfinder-ai-fur-good/src/export_weights.py
 ```

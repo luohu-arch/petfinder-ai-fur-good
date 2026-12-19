@@ -9,99 +9,202 @@
     "payment_fee_rate": 0.029,
     "payment_fee_fixed_usd": 0.3
   },
-  "simulated_economics_notice": "Donation conversion, sponsor-match, and payment-gateway figures are transparent simulated unit-economics assumptions for rubric analysis.",
+  "simulated_economics_notice": "Donation conversion, sponsor-match, payment-gateway fees (charged on both donor pledges and matched funds), and free-tier edge webhook/anti-abuse quotas ($0 at 1,000 MAU, paid plan above 5,000 MAU) are transparent simulated unit-economics assumptions for rubric analysis.",
   "architectures": [
     {
       "key": "static_cached_classical",
       "name": "Static-Cached Classical ML (Target)",
-      "description": "Static CDN + <50 KB exported classical linear weights (client-side JS inference + pre-cached JSON cohort benchmarks)",
-      "notes": "Immune to token-bill spikes; targets Budget Deployment Award.",
+      "description": "Static CDN + <50 KB exported classical linear weights (100% browser JS inference) + edge payment webhook & anti-abuse",
+      "inference_mode": "client_side",
+      "edge_guard_note": "$0 at 1,000 MAU assuming free-tier edge worker (e.g., Cloudflare Workers 100k req/day) + Turnstile for payment webhooks & per-IP sliding-window anti-abuse; switches to $5/mo paid plan above 5k MAU.",
+      "notes": "Client-side inference eliminates token-bill risk; targets Budget Deployment Award.",
       "mau": 1000,
       "total_inferences": 7500.0,
-      "uncached_inferences": 1125.0,
       "monthly_hosting_usd": 1.5,
-      "monthly_inference_usd": 0.0011,
-      "monthly_infra_total_usd": 1.5011,
-      "infra_cost_per_1k_mau_usd": 1.5011,
+      "monthly_edge_guard_webhook_usd": 0.0,
+      "monthly_inference_usd": 0.0,
+      "monthly_infra_total_usd": 1.5,
+      "infra_cost_per_1k_mau_usd": 1.5,
       "expected_donors": 25.0,
       "gross_donations_usd": 300.0,
+      "donor_payment_processing_usd": 16.2,
+      "net_to_shelters_donor_only_usd": 282.3,
+      "infra_cost_pct_donor_only": 0.5,
+      "net_margin_donor_only_pct": 94.1,
+      "break_even_donors_no_match": 1,
       "sponsor_match_usd": 45.0,
-      "gross_fundraising_usd": 345.0,
+      "sponsor_match_payment_processing_usd": 1.61,
+      "gross_fundraising_with_match_usd": 345.0,
+      "total_payment_processing_with_match_usd": 17.81,
+      "net_to_shelters_with_match_usd": 325.69,
+      "infra_cost_pct_with_match": 0.43,
+      "net_margin_with_match_pct": 94.4,
+      "break_even_donors_with_match": 1,
+      "gross_fundraising_usd": 300.0,
       "payment_processing_usd": 16.2,
-      "net_to_shelters_usd": 327.3,
-      "infra_cost_pct_of_gross": 0.44,
-      "net_margin_pct": 94.87,
+      "net_to_shelters_usd": 282.3,
+      "infra_cost_pct_of_gross": 0.5,
+      "net_margin_pct": 94.1,
       "break_even_donors": 1
     },
     {
       "key": "serverless_classical_api",
       "name": "Serverless Classical API (Mid-Tier)",
-      "description": "Managed lightweight container + small Postgres/object store",
-      "notes": "Reasonable cost, but adds idle server overhead vs static CDN.",
+      "description": "Managed lightweight container + small DB + edge Turnstile/webhook",
+      "inference_mode": "server_api",
+      "edge_guard_note": "Payment webhook hosted inside container; free-tier Turnstile up to 5k MAU.",
+      "notes": "Low inference cost, but adds idle server overhead vs static CDN.",
       "mau": 1000,
       "total_inferences": 7500.0,
-      "uncached_inferences": 3750.0,
       "monthly_hosting_usd": 12.0,
+      "monthly_edge_guard_webhook_usd": 0.0,
       "monthly_inference_usd": 0.1875,
       "monthly_infra_total_usd": 12.1875,
       "infra_cost_per_1k_mau_usd": 12.1875,
       "expected_donors": 25.0,
       "gross_donations_usd": 300.0,
+      "donor_payment_processing_usd": 16.2,
+      "net_to_shelters_donor_only_usd": 271.61,
+      "infra_cost_pct_donor_only": 4.06,
+      "net_margin_donor_only_pct": 90.54,
+      "break_even_donors_no_match": 2,
       "sponsor_match_usd": 45.0,
-      "gross_fundraising_usd": 345.0,
+      "sponsor_match_payment_processing_usd": 1.61,
+      "gross_fundraising_with_match_usd": 345.0,
+      "total_payment_processing_with_match_usd": 17.81,
+      "net_to_shelters_with_match_usd": 315.01,
+      "infra_cost_pct_with_match": 3.53,
+      "net_margin_with_match_pct": 91.31,
+      "break_even_donors_with_match": 1,
+      "gross_fundraising_usd": 300.0,
       "payment_processing_usd": 16.2,
-      "net_to_shelters_usd": 316.61,
-      "infra_cost_pct_of_gross": 3.53,
-      "net_margin_pct": 91.77,
-      "break_even_donors": 1
+      "net_to_shelters_usd": 271.61,
+      "infra_cost_pct_of_gross": 4.06,
+      "net_margin_pct": 90.54,
+      "break_even_donors": 2,
+      "cache_hit_rate": 0.5,
+      "uncached_inferences": 3750.0,
+      "cost_per_uncached_inference_usd": 5e-05
+    },
+    {
+      "key": "low_cost_llm_api",
+      "name": "Low-Cost Multimodal LLM API (Budget LLM Sensitivity)",
+      "description": "Per-request budget/flash vision + text LLM API ($0.15/$0.60 per 1M tokens) + lightweight backend & edge webhook/anti-abuse",
+      "inference_mode": "server_api",
+      "edge_guard_note": "$0 free-tier edge guard + webhook up to 5k MAU; $5/mo paid plan above.",
+      "notes": "Sensitivity row for low-cost LLM tier (~$0.00083/uncached call); still scales linearly with traffic & abuse spikes.",
+      "mau": 1000,
+      "total_inferences": 7500.0,
+      "monthly_hosting_usd": 6.0,
+      "monthly_edge_guard_webhook_usd": 0.0,
+      "monthly_inference_usd": 4.3575,
+      "monthly_infra_total_usd": 10.3575,
+      "infra_cost_per_1k_mau_usd": 10.3575,
+      "expected_donors": 25.0,
+      "gross_donations_usd": 300.0,
+      "donor_payment_processing_usd": 16.2,
+      "net_to_shelters_donor_only_usd": 273.44,
+      "infra_cost_pct_donor_only": 3.45,
+      "net_margin_donor_only_pct": 91.15,
+      "break_even_donors_no_match": 1,
+      "sponsor_match_usd": 45.0,
+      "sponsor_match_payment_processing_usd": 1.61,
+      "gross_fundraising_with_match_usd": 345.0,
+      "total_payment_processing_with_match_usd": 17.81,
+      "net_to_shelters_with_match_usd": 316.84,
+      "infra_cost_pct_with_match": 3.0,
+      "net_margin_with_match_pct": 91.84,
+      "break_even_donors_with_match": 1,
+      "gross_fundraising_usd": 300.0,
+      "payment_processing_usd": 16.2,
+      "net_to_shelters_usd": 273.44,
+      "infra_cost_pct_of_gross": 3.45,
+      "net_margin_pct": 91.15,
+      "break_even_donors": 1,
+      "cache_hit_rate": 0.3,
+      "uncached_inferences": 5250.0,
+      "cost_per_uncached_inference_usd": 0.00083
     },
     {
       "key": "live_llm_api_chain",
-      "name": "Live Multimodal LLM API Chain (Anti-Pattern)",
-      "description": "Per-request vision + text LLM API scoring & copywriting + managed rate-limiting backend",
-      "notes": "Scales linearly with traffic & bot abuse; ~$0.0130/uncached call.",
+      "name": "Premium Multimodal LLM API Chain (High-Cost Benchmark)",
+      "description": "Per-request frontier vision + text LLM API ($2.50/$10 per 1M tokens) + managed backend, payment webhook & Redis rate-limiter",
+      "inference_mode": "server_api",
+      "edge_guard_note": "Managed Redis rate-limiter + webhook service ($5 base + $1/1k MAU).",
+      "notes": "Premium LLM chain (~$0.0130/uncached call); severe cost exposure under viral traffic or bot floods.",
       "mau": 1000,
       "total_inferences": 7500.0,
-      "uncached_inferences": 6375.0,
-      "monthly_hosting_usd": 18.0,
+      "monthly_hosting_usd": 12.0,
+      "monthly_edge_guard_webhook_usd": 6.0,
       "monthly_inference_usd": 82.875,
       "monthly_infra_total_usd": 100.875,
       "infra_cost_per_1k_mau_usd": 100.875,
       "expected_donors": 25.0,
       "gross_donations_usd": 300.0,
+      "donor_payment_processing_usd": 16.2,
+      "net_to_shelters_donor_only_usd": 182.93,
+      "infra_cost_pct_donor_only": 33.62,
+      "net_margin_donor_only_pct": 60.98,
+      "break_even_donors_no_match": 9,
       "sponsor_match_usd": 45.0,
-      "gross_fundraising_usd": 345.0,
+      "sponsor_match_payment_processing_usd": 1.61,
+      "gross_fundraising_with_match_usd": 345.0,
+      "total_payment_processing_with_match_usd": 17.81,
+      "net_to_shelters_with_match_usd": 226.32,
+      "infra_cost_pct_with_match": 29.24,
+      "net_margin_with_match_pct": 65.6,
+      "break_even_donors_with_match": 8,
+      "gross_fundraising_usd": 300.0,
       "payment_processing_usd": 16.2,
-      "net_to_shelters_usd": 227.93,
-      "infra_cost_pct_of_gross": 29.24,
-      "net_margin_pct": 66.07,
-      "break_even_donors": 8
+      "net_to_shelters_usd": 182.93,
+      "infra_cost_pct_of_gross": 33.62,
+      "net_margin_pct": 60.98,
+      "break_even_donors": 9,
+      "cache_hit_rate": 0.15,
+      "uncached_inferences": 6375.0,
+      "cost_per_uncached_inference_usd": 0.013
     }
   ],
   "target_vs_llm_summary": {
     "target_key": "static_cached_classical",
     "baseline_key": "live_llm_api_chain",
-    "monthly_savings_usd": 99.3739,
-    "monthly_savings_pct": 98.51
+    "monthly_savings_usd": 99.375,
+    "monthly_savings_pct": 98.51,
+    "low_cost_llm_key": "low_cost_llm_api",
+    "monthly_savings_vs_low_cost_llm_usd": 8.8575,
+    "monthly_savings_vs_low_cost_llm_pct": 85.52
   },
   "scaling_sensitivity": [
     {
       "mau": 1000,
       "architectures": {
         "static_cached_classical": {
-          "monthly_infra_total_usd": 1.5011,
-          "infra_cost_per_1k_mau_usd": 1.5011,
-          "net_margin_pct": 94.87
+          "monthly_infra_total_usd": 1.5,
+          "monthly_edge_guard_webhook_usd": 0.0,
+          "infra_cost_per_1k_mau_usd": 1.5,
+          "net_margin_donor_only_pct": 94.1,
+          "net_margin_with_match_pct": 94.4
         },
         "serverless_classical_api": {
           "monthly_infra_total_usd": 12.1875,
+          "monthly_edge_guard_webhook_usd": 0.0,
           "infra_cost_per_1k_mau_usd": 12.1875,
-          "net_margin_pct": 91.77
+          "net_margin_donor_only_pct": 90.54,
+          "net_margin_with_match_pct": 91.31
+        },
+        "low_cost_llm_api": {
+          "monthly_infra_total_usd": 10.3575,
+          "monthly_edge_guard_webhook_usd": 0.0,
+          "infra_cost_per_1k_mau_usd": 10.3575,
+          "net_margin_donor_only_pct": 91.15,
+          "net_margin_with_match_pct": 91.84
         },
         "live_llm_api_chain": {
           "monthly_infra_total_usd": 100.875,
+          "monthly_edge_guard_webhook_usd": 6.0,
           "infra_cost_per_1k_mau_usd": 100.875,
-          "net_margin_pct": 66.07
+          "net_margin_donor_only_pct": 60.98,
+          "net_margin_with_match_pct": 65.6
         }
       }
     },
@@ -109,19 +212,32 @@
       "mau": 10000,
       "architectures": {
         "static_cached_classical": {
-          "monthly_infra_total_usd": 6.0113,
-          "infra_cost_per_1k_mau_usd": 0.6011,
-          "net_margin_pct": 95.13
+          "monthly_infra_total_usd": 12.0,
+          "monthly_edge_guard_webhook_usd": 6.0,
+          "infra_cost_per_1k_mau_usd": 1.2,
+          "net_margin_donor_only_pct": 94.2,
+          "net_margin_with_match_pct": 94.57
         },
         "serverless_classical_api": {
-          "monthly_infra_total_usd": 49.875,
-          "infra_cost_per_1k_mau_usd": 4.9875,
-          "net_margin_pct": 93.86
+          "monthly_infra_total_usd": 55.875,
+          "monthly_edge_guard_webhook_usd": 6.0,
+          "infra_cost_per_1k_mau_usd": 5.5875,
+          "net_margin_donor_only_pct": 92.74,
+          "net_margin_with_match_pct": 93.3
+        },
+        "low_cost_llm_api": {
+          "monthly_infra_total_usd": 64.575,
+          "monthly_edge_guard_webhook_usd": 6.0,
+          "infra_cost_per_1k_mau_usd": 6.4575,
+          "net_margin_donor_only_pct": 92.45,
+          "net_margin_with_match_pct": 93.05
         },
         "live_llm_api_chain": {
           "monthly_infra_total_usd": 873.75,
+          "monthly_edge_guard_webhook_usd": 15.0,
           "infra_cost_per_1k_mau_usd": 87.375,
-          "net_margin_pct": 69.98
+          "net_margin_donor_only_pct": 65.48,
+          "net_margin_with_match_pct": 69.59
         }
       }
     },
@@ -129,19 +245,32 @@
       "mau": 50000,
       "architectures": {
         "static_cached_classical": {
-          "monthly_infra_total_usd": 26.0562,
-          "infra_cost_per_1k_mau_usd": 0.5211,
-          "net_margin_pct": 95.15
+          "monthly_infra_total_usd": 40.0,
+          "monthly_edge_guard_webhook_usd": 14.0,
+          "infra_cost_per_1k_mau_usd": 0.8,
+          "net_margin_donor_only_pct": 94.33,
+          "net_margin_with_match_pct": 94.69
         },
         "serverless_classical_api": {
-          "monthly_infra_total_usd": 217.375,
-          "infra_cost_per_1k_mau_usd": 4.3475,
-          "net_margin_pct": 94.04
+          "monthly_infra_total_usd": 231.375,
+          "monthly_edge_guard_webhook_usd": 14.0,
+          "infra_cost_per_1k_mau_usd": 4.6275,
+          "net_margin_donor_only_pct": 93.06,
+          "net_margin_with_match_pct": 93.58
+        },
+        "low_cost_llm_api": {
+          "monthly_infra_total_usd": 286.875,
+          "monthly_edge_guard_webhook_usd": 14.0,
+          "infra_cost_per_1k_mau_usd": 5.7375,
+          "net_margin_donor_only_pct": 92.69,
+          "net_margin_with_match_pct": 93.26
         },
         "live_llm_api_chain": {
           "monthly_infra_total_usd": 4308.75,
+          "monthly_edge_guard_webhook_usd": 55.0,
           "infra_cost_per_1k_mau_usd": 86.175,
-          "net_margin_pct": 70.33
+          "net_margin_donor_only_pct": 65.88,
+          "net_margin_with_match_pct": 69.95
         }
       }
     }

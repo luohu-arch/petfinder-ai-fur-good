@@ -1,9 +1,10 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "model_type": "l2_regularized_logistic",
   "resolved_backend": "numpy",
   "data_source": "synthetic_fixture",
   "is_synthetic": true,
+  "image_features_trained": true,
   "verification_tag": "SYNTHETIC_VERIFICATION_ONLY \u2014 replace after downloading official Kaggle historical train.csv",
   "banner_message": "Demo weights trained on synthetic verification fixture (SYNTHETIC_VERIFICATION_ONLY); run local pipeline on official Kaggle historical train.csv to export final competition weights.",
   "threshold": 0.5,
@@ -259,7 +260,7 @@
   },
   "metadata": {
     "is_synthetic": true,
-    "raw_data_source": "synthetic_fixture_fallback(n=240,seed=42)",
+    "dataset_label": "synthetic_fixture",
     "n_samples": 240,
     "n_splits": 5,
     "seed": 42,
@@ -268,6 +269,9 @@
     "oof_accuracy": 0.6958,
     "oof_brier_score": 0.2041,
     "baseline_roc_auc": 0.5,
-    "baseline_brier_score": 0.2483
+    "baseline_brier_score": 0.2483,
+    "group_cv_roc_auc": 0.7741,
+    "group_cv_macro_f1": 0.7014,
+    "group_cv_brier_score": 0.1998
   }
 }

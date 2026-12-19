@@ -3,8 +3,14 @@
 
 Stdlib-first implementation (Python 3.9+) with optional numpy and scikit-learn
 acceleration when installed. Designed for strict anti-leakage validation,
-deterministic Stratified K-Fold CV, honest error analysis, and compact JSON
-weight export for static-hosted low-cost deployment.
+deterministic Stratified K-Fold and RescuerID-grouped Stratified K-Fold CV,
+honest error analysis, and compact JSON weight export for static-hosted
+low-cost deployment.
+
+Performance note: The pure-stdlib training fallback is intended for small
+datasets or environments without numpy/scikit-learn; on the ~15k-row real
+historical PetFinder.my dataset, install numpy or scikit-learn (both pre-
+installed on Kaggle Notebooks) for sub-second fitting.
 
 When `data/raw/train.csv` is not yet present locally, the CLI falls back to a
 clearly tagged synthetic verification fixture strictly for offline pipeline
@@ -19,10 +25,9 @@ import json
 import math
 import random
 import re
-import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 try:
     import numpy as _np  # type: ignore
@@ -54,6 +59,7 @@ SYNTHETIC_WEB_BANNER = (
 )
 
 TARGET_COLUMN = "AdoptionSpeed"
+GROUP_COLUMN = "RescuerID"
 VALID_ADOPTION_SPEEDS = frozenset({0, 1, 2, 3, 4})
 
 CORE_REQUIRED_COLUMNS: Tuple[str, ...] = (
@@ -93,8 +99,8 @@ REQUIRED_NUMERIC_COLUMNS: Tuple[str, ...] = (
     "PhotoAmt",
 )
 
-FEATURE_NAMES: Tuple[str, ...] = (
-    # Tabular pet signals
+TABULAR_AND_TEXT_FEATURE_NAMES: Tuple[str, ...] = (
+    # Tabular pet signals (15)
     "is_dog",
     "age_months_log",
     "is_puppy_kitten",
@@ -110,7 +116,7 @@ FEATURE_NAMES: Tuple[str, ...] = (
     "has_video",
     "photo_count_log",
     "has_no_photo",
-    # Text readability & listing quality signals
+    # Text readability & listing quality signals (10)
     "desc_char_len_log",
     "desc_word_count_log",
     "desc_sentence_count",
@@ -121,23 +127,29 @@ FEATURE_NAMES: Tuple[str, ...] = (
     "desc_has_medical_detail",
     "desc_upper_ratio",
     "desc_is_missing",
-    # Cheap image-quality signals (optional sidecar metrics with graceful fallback)
+)
+
+IMAGE_FEATURE_NAMES: Tuple[str, ...] = (
     "img_brightness_dev",
     "img_sharpness_norm",
     "img_aspect_penalty",
     "has_image_metrics",
 )
 
+FEATURE_NAMES: Tuple[str, ...] = TABULAR_AND_TEXT_FEATURE_NAMES + IMAGE_FEATURE_NAMES
+
+# Explicitly ASCII-mode regexes and explicit whitespace trim for exact Python-vs-JS parity
+TRIM_PATTERN = re.compile(r"^[ \t\n\r\f\v\u00A0\uFEFF]+|[ \t\n\r\f\v\u00A0\uFEFF]+$")
 CTA_PATTERN = re.compile(
     r"\b(adopt|foster|sponsor|help|home|rescue|care|forever|shelter|donate|family)\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 MEDICAL_PATTERN = re.compile(
     r"\b(vaccin\w*|deworm\w*|steriliz\w*|spay\w*|neuter\w*|vet\w*|healthy|microchip\w*)\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
-WORD_PATTERN = re.compile(r"[A-Za-z0-9']+")
-SENTENCE_SPLIT_PATTERN = re.compile(r"[.!?]+")
+WORD_PATTERN = re.compile(r"[A-Za-z0-9']+", re.ASCII)
+SENTENCE_SPLIT_PATTERN = re.compile(r"[.!?]+", re.ASCII)
 
 DEFAULT_RAW_TRAIN_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "raw" / "train.csv"
@@ -212,6 +224,10 @@ class AntiLeakageGuard:
         }
 
 
+def _trim_text(value: Any) -> str:
+    return TRIM_PATTERN.sub("", str(value or ""))
+
+
 def _parse_float(value: Any, default: float = 0.0, strict: bool = False) -> float:
     if value is None or value == "":
         if strict:
@@ -241,12 +257,7 @@ def _parse_optional_float(value: Any) -> Optional[float]:
 
 
 def adoption_speed_to_urgency(adoption_speed: Any) -> int:
-    """Maps PetFinder AdoptionSpeed (0..4) to binary high-urgency target.
-
-    AdoptionSpeed 3 (31-90 days) and 4 (unadopted at 100 days) represent slow-
-    adoption pets with the highest need for listing optimization and digital
-    care sponsorship (`1`). AdoptionSpeed 0-2 map to `0`.
-    """
+    """Maps PetFinder AdoptionSpeed (0..4) to binary high-urgency target."""
     try:
         speed_float = float(adoption_speed)
     except (TypeError, ValueError) as exc:
@@ -334,8 +345,93 @@ def stratified_kfold_indices(
     return splits
 
 
+def stratified_group_kfold_indices(
+    labels: Sequence[int],
+    groups: Sequence[Any],
+    n_splits: int = 5,
+    seed: int = 42,
+) -> List[Tuple[List[int], List[int]]]:
+    """Deterministic Stratified Group K-Fold splitter (e.g., keyed by RescuerID).
+
+    Ensures zero group overlap between training and validation folds while
+    balancing class counts across folds. The group key (RescuerID) is never
+    included in model features.
+    """
+    if n_splits < 2:
+        raise ValueError(f"n_splits must be >= 2, got {n_splits}")
+    if len(labels) != len(groups):
+        raise ValueError("labels and groups must have the same length.")
+    if len(labels) < n_splits:
+        raise ValueError(
+            f"Number of samples ({len(labels)}) must be >= n_splits ({n_splits})"
+        )
+
+    grouped_indices: Dict[str, List[int]] = defaultdict(list)
+    for idx, grp in enumerate(groups):
+        key = _trim_text(grp)
+        if not key:
+            key = f"__missing_group_{idx}"
+        grouped_indices[key].append(idx)
+
+    if len(grouped_indices) < n_splits:
+        raise ValueError(
+            f"Number of distinct groups ({len(grouped_indices)}) must be >= n_splits ({n_splits})"
+        )
+
+    group_keys = sorted(grouped_indices.keys())
+    rng = random.Random(seed)
+    rng.shuffle(group_keys)
+    # Assign largest groups first (greedy stratified bin-packing)
+    group_keys.sort(key=lambda k: len(grouped_indices[k]), reverse=True)
+
+    total_pos = sum(1 for y in labels if int(y) == 1)
+    total_neg = len(labels) - total_pos
+    target_pos = total_pos / n_splits
+    target_neg = total_neg / n_splits
+
+    folds: List[List[int]] = [[] for _ in range(n_splits)]
+    fold_pos = [0] * n_splits
+    fold_neg = [0] * n_splits
+
+    for gkey in group_keys:
+        idxs = grouped_indices[gkey]
+        g_pos = sum(1 for i in idxs if int(labels[i]) == 1)
+        g_neg = len(idxs) - g_pos
+
+        best_fold = 0
+        best_cost: Optional[Tuple[float, int, int]] = None
+        for f_idx in range(n_splits):
+            before_err = (
+                ((fold_pos[f_idx] - target_pos) ** 2) / max(1.0, target_pos)
+                + ((fold_neg[f_idx] - target_neg) ** 2) / max(1.0, target_neg)
+            )
+            new_pos = fold_pos[f_idx] + g_pos
+            new_neg = fold_neg[f_idx] + g_neg
+            after_err = (
+                ((new_pos - target_pos) ** 2) / max(1.0, target_pos)
+                + ((new_neg - target_neg) ** 2) / max(1.0, target_neg)
+            )
+            delta_err = after_err - before_err
+            cost = (delta_err, len(folds[f_idx]), f_idx)
+            if best_cost is None or cost < best_cost:
+                best_cost = cost
+                best_fold = f_idx
+
+        folds[best_fold].extend(idxs)
+        fold_pos[best_fold] += g_pos
+        fold_neg[best_fold] += g_neg
+
+    splits: List[Tuple[List[int], List[int]]] = []
+    for val_fold_idx in range(n_splits):
+        val_indices = sorted(folds[val_fold_idx])
+        val_set = set(val_indices)
+        train_indices = [i for i in range(len(labels)) if i not in val_set]
+        splits.append((train_indices, val_indices))
+    return splits
+
+
 def extract_raw_features(row: Mapping[str, Any]) -> Dict[str, float]:
-    """Extracts tabular, text readability, and cheap image-quality features.
+    """Extracts tabular, ASCII-normalized text, and optional image-quality features.
 
     Strictly strips all forbidden/leaky columns before touching any values.
     """
@@ -362,12 +458,14 @@ def extract_raw_features(row: Mapping[str, Any]) -> Dict[str, float]:
         + (1.0 if int(sterilized) == 1 else 0.0)
     ) / 3.0
 
-    # Text readability & listing quality
-    description = str(safe_row.get("Description") or "").strip()
-    char_len = len(description)
+    # Text readability & listing quality (strict ASCII rules for Python-vs-JS parity)
+    description = _trim_text(safe_row.get("Description"))
+    char_len = len(description)  # Unicode code points (matches JS Array.from(s).length)
     words = WORD_PATTERN.findall(description)
     word_count = len(words)
-    sentences = [s.strip() for s in SENTENCE_SPLIT_PATTERN.split(description) if s.strip()]
+    sentences = [
+        _trim_text(s) for s in SENTENCE_SPLIT_PATTERN.split(description) if _trim_text(s)
+    ]
     sentence_count = max(1, len(sentences)) if word_count > 0 else 0
     avg_word_len = (
         sum(len(w) for w in words) / word_count if word_count > 0 else 0.0
@@ -375,23 +473,29 @@ def extract_raw_features(row: Mapping[str, Any]) -> Dict[str, float]:
     avg_sentence_len = (
         word_count / sentence_count if sentence_count > 0 else 0.0
     )
-    # Lightweight readability proxy bounded in [0, 1] (penalizes walls of text & jargon)
     if word_count == 0:
         readability = 0.0
     else:
-        raw_readability = 1.0 - 0.02 * max(0.0, avg_sentence_len - 12.0) - 0.08 * max(
-            0.0, avg_word_len - 4.5
+        raw_readability = (
+            1.0
+            - 0.02 * max(0.0, avg_sentence_len - 12.0)
+            - 0.08 * max(0.0, avg_word_len - 4.5)
         )
         readability = max(0.0, min(1.0, raw_readability))
 
-    alpha_chars = [c for c in description if c.isalpha()]
+    # Count only ASCII letters [A-Za-z] so upper_ratio is identical in Python and JS
+    ascii_alpha_count = 0
+    ascii_upper_count = 0
+    for ch in description:
+        if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+            ascii_alpha_count += 1
+            if "A" <= ch <= "Z":
+                ascii_upper_count += 1
     upper_ratio = (
-        sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars)
-        if alpha_chars
-        else 0.0
+        ascii_upper_count / ascii_alpha_count if ascii_alpha_count > 0 else 0.0
     )
 
-    # Cheap image-quality signals (optional columns if pre-computed from train_images)
+    # Cheap image-quality signals (optional sidecar columns)
     brightness = _parse_optional_float(safe_row.get("ImageBrightness"))
     sharpness = _parse_optional_float(safe_row.get("ImageSharpness"))
     aspect_ratio = _parse_optional_float(safe_row.get("ImageAspectRatio"))
@@ -407,7 +511,7 @@ def extract_raw_features(row: Mapping[str, Any]) -> Dict[str, float]:
         img_sharpness_norm = 0.0 if photo_amt == 0 else 0.5
         img_aspect_penalty = 0.5 if photo_amt == 0 else 0.2
 
-    features: Dict[str, float] = {
+    return {
         "is_dog": 1.0 if int(pet_type) == 1 else 0.0,
         "age_months_log": math.log1p(age),
         "is_puppy_kitten": 1.0 if age <= 6.0 else 0.0,
@@ -438,7 +542,39 @@ def extract_raw_features(row: Mapping[str, Any]) -> Dict[str, float]:
         "img_aspect_penalty": img_aspect_penalty,
         "has_image_metrics": 1.0 if has_img_metrics else 0.0,
     }
-    return features
+
+
+def detect_trained_image_features(rows: Sequence[Mapping[str, Any]]) -> bool:
+    """Returns True only when training rows contain real, varying image metrics.
+
+    On tabular-only historical train.csv (where ImageBrightness/ImageSharpness/
+    ImageAspectRatio are absent), `has_image_metrics` is identically 0 across
+    all rows, so img_* fallback values would collapse into a proxy for
+    `has_no_photo`. Returning False excludes image features from training and
+    export so UI sliders/canvas never swing the logit out-of-distribution.
+    """
+    has_flags = set()
+    img_brightness_vals = set()
+    for row in rows:
+        b = _parse_optional_float(row.get("ImageBrightness"))
+        s = _parse_optional_float(row.get("ImageSharpness"))
+        a = _parse_optional_float(row.get("ImageAspectRatio"))
+        present = b is not None and s is not None and a is not None
+        has_flags.add(1 if present else 0)
+        if present:
+            img_brightness_vals.add(round(b, 4))
+    # Require real image metrics present AND non-trivial variation across rows
+    if 1 not in has_flags:
+        return False
+    return len(img_brightness_vals) >= 2
+
+
+def select_active_features(rows: Sequence[Mapping[str, Any]]) -> Tuple[Tuple[str, ...], bool]:
+    """Selects active feature columns and reports whether image features are trained."""
+    image_trained = detect_trained_image_features(rows)
+    if image_trained:
+        return FEATURE_NAMES, True
+    return TABULAR_AND_TEXT_FEATURE_NAMES, False
 
 
 class FeaturePreprocessor:
@@ -659,8 +795,13 @@ class RegularizedLogisticModel:
         preprocessor: FeaturePreprocessor,
         metadata: Optional[Mapping[str, Any]] = None,
         threshold: float = 0.5,
+        image_features_trained: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        """Exports compact JSON weights for static client-side / edge inference."""
+        """Exports compact JSON weights for static client-side inference.
+
+        Never embeds local filesystem paths. Stores fixed canonical source
+        labels (`synthetic_fixture` or `kaggle_historical_csv`) only.
+        """
         meta = dict(metadata or {})
         is_synthetic = bool(meta.get("is_synthetic", True))
         canonical_source = (
@@ -671,22 +812,36 @@ class RegularizedLogisticModel:
             if is_synthetic
             else "KAGGLE_HISTORICAL_CSV_TRAINED"
         )
+        if image_features_trained is None:
+            image_features_trained = any(
+                f in IMAGE_FEATURE_NAMES for f in preprocessor.feature_names
+            )
+
         feature_groups: List[Dict[str, str]] = []
         for fname in preprocessor.feature_names:
             if fname.startswith("desc_"):
                 group = "text_readability"
-            elif fname.startswith("img_") or fname == "has_image_metrics":
+            elif fname in IMAGE_FEATURE_NAMES:
                 group = "image_quality"
             else:
                 group = "tabular"
             feature_groups.append({"name": fname, "group": group})
 
+        # Strip any path-like keys from metadata to guarantee zero path leakage
+        safe_meta = {
+            k: v
+            for k, v in meta.items()
+            if k not in ("raw_data_source", "data_path", "file_path")
+        }
+        safe_meta["dataset_label"] = canonical_source
+
         return {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "model_type": "l2_regularized_logistic",
             "resolved_backend": self.resolved_backend,
             "data_source": canonical_source,
             "is_synthetic": is_synthetic,
+            "image_features_trained": bool(image_features_trained),
             "verification_tag": verification_tag,
             "banner_message": SYNTHETIC_WEB_BANNER if is_synthetic else None,
             "threshold": threshold,
@@ -703,7 +858,7 @@ class RegularizedLogisticModel:
                 "means": [round(m, 10) for m in preprocessor.means],
                 "stds": [round(s, 10) for s in preprocessor.stds],
             },
-            "metadata": meta,
+            "metadata": safe_meta,
         }
 
 
@@ -711,13 +866,21 @@ def score_single_record(
     record: Mapping[str, Any], artifact: Mapping[str, Any]
 ) -> Dict[str, Any]:
     """Scores one unseen pet listing using an exported static model artifact."""
+    image_trained = bool(artifact.get("image_features_trained", False))
+    effective_record = dict(record)
+    if not image_trained:
+        for img_col in ("ImageBrightness", "ImageSharpness", "ImageAspectRatio"):
+            effective_record.pop(img_col, None)
+
     proc = FeaturePreprocessor.from_dict(artifact["preprocessor"])
-    vec = proc.transform([record])[0]
+    vec = proc.transform([effective_record])[0]
     weights = [float(w) for w in artifact["weights"]]
     bias = float(artifact["bias"])
     contributions: List[Dict[str, Any]] = []
     z = bias
     for name, w, x in zip(proc.feature_names, weights, vec):
+        if not image_trained and name in IMAGE_FEATURE_NAMES:
+            continue
         contrib = w * x
         z += contrib
         contributions.append(
@@ -754,8 +917,13 @@ def score_single_record(
         tips.append("State vaccination, deworming, and sterilization status explicitly.")
     if raw["desc_has_cta"] < 1.0:
         tips.append("Close with a clear digital sponsorship or adoption call to action.")
-    if raw["img_brightness_dev"] > 0.22 or raw["img_sharpness_norm"] < 0.45:
-        tips.append("Replace dark or blurry photos with a well-lit natural-light shot.")
+    if raw["has_image_metrics"] >= 1.0 and (
+        raw["img_brightness_dev"] > 0.22 or raw["img_sharpness_norm"] < 0.45
+    ):
+        prefix = "" if image_trained else "[Photo advisory] "
+        tips.append(
+            f"{prefix}Replace dark or blurry photos with a well-lit natural-light shot."
+        )
     if not tips:
         tips.append("Listing fundamentals look strong; highlight a specific digital care goal.")
 
@@ -765,6 +933,7 @@ def score_single_record(
         "urgency_tier": tier,
         "data_source": artifact.get("data_source", "unknown"),
         "is_synthetic": bool(artifact.get("is_synthetic", True)),
+        "image_features_trained": image_trained,
         "feature_contributions": contributions[:8],
         "top_risk_drivers": top_risk,
         "top_protective_drivers": top_protective,
@@ -846,7 +1015,6 @@ def compute_binary_metrics(
     brier = brier_sum / n
     log_loss = logloss_sum / n
 
-    # Calibration bins & Expected Calibration Error (ECE)
     bins: List[Dict[str, Any]] = []
     ece = 0.0
     for b_idx in range(n_bins):
@@ -942,7 +1110,7 @@ def build_error_analysis(
 
     for idx, (row, truth, prob) in enumerate(zip(rows, y_true, y_prob)):
         photo_amt = _parse_float(row.get("PhotoAmt"), default=0.0)
-        desc = str(row.get("Description") or "").strip()
+        desc = _trim_text(row.get("Description"))
         age = _parse_float(row.get("Age"), default=12.0)
         pet_type = int(_parse_float(row.get("Type"), default=1.0))
         speed = str(row.get(TARGET_COLUMN, "unknown"))
@@ -1002,12 +1170,7 @@ def build_error_analysis(
 def generate_synthetic_dataset(
     n_samples: int = 240, seed: int = 42
 ) -> List[Dict[str, Any]]:
-    """Generates schema-compatible synthetic PetFinder rows for offline testing ONLY.
-
-    Includes realistic tabular, description readability, and image-quality
-    signals plus stochastic noise. Strictly for offline pipeline verification
-    before the real historical dataset is placed in `data/raw/train.csv`.
-    """
+    """Generates schema-compatible synthetic PetFinder rows for offline testing ONLY."""
     if n_samples < 20:
         raise ValueError("n_samples must be >= 20 for stratified CV verification.")
 
@@ -1067,7 +1230,6 @@ def generate_synthetic_dataset(
         sharpness = round(rng.uniform(0.25, 0.95), 3) if photo_amt > 0 else 0.10
         aspect_ratio = round(rng.uniform(0.65, 1.65), 3) if photo_amt > 0 else 1.50
 
-        # Latent urgency logit with realistic signal + irreducible noise
         med_count = sum(1 for x in (vaccinated, dewormed, sterilized) if x == 1)
         logit = (
             -0.35
@@ -1126,33 +1288,25 @@ def generate_synthetic_dataset(
 
 
 def load_csv_dataset(csv_path: Path) -> List[Dict[str, Any]]:
-    """Loads a real PetFinder.my CSV file into row dictionaries."""
+    """Loads a PetFinder.my CSV file using utf-8-sig (handles BOM-prefixed CSVs)."""
     if not csv_path.exists():
-        raise FileNotFoundError(f"Dataset CSV not found: {csv_path}")
-    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        raise FileNotFoundError(f"Dataset CSV not found: {csv_path.name}")
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         rows = [dict(row) for row in reader]
     return rows
 
 
-def run_pipeline(
+def _evaluate_splits(
     records: Sequence[Mapping[str, Any]],
+    labels: Sequence[int],
+    splits: Sequence[Tuple[List[int], List[int]]],
+    active_features: Sequence[str],
     *,
-    is_synthetic: bool,
-    data_source: str,
-    n_splits: int = 5,
-    seed: int = 42,
-    l2: float = 1.0,
-    backend: str = "auto",
-    threshold: float = 0.5,
+    l2: float,
+    backend: str,
+    threshold: float,
 ) -> Dict[str, Any]:
-    """Runs schema validation, leak-guarded Stratified K-Fold CV, and error analysis."""
-    validate_schema(records, require_target=True)
-    AntiLeakageGuard.assert_no_leakage(FEATURE_NAMES)
-
-    labels = [adoption_speed_to_urgency(row[TARGET_COLUMN]) for row in records]
-    splits = stratified_kfold_indices(labels, n_splits=n_splits, seed=seed)
-
     oof_baseline: List[float] = [0.0] * len(records)
     oof_model: List[float] = [0.0] * len(records)
     fold_summaries: List[Dict[str, Any]] = []
@@ -1164,8 +1318,7 @@ def run_pipeline(
         y_train = [labels[i] for i in train_idx]
         y_val = [labels[i] for i in val_idx]
 
-        # Strict per-fold preprocessing fit (no fold leakage)
-        preprocessor = FeaturePreprocessor(FEATURE_NAMES)
+        preprocessor = FeaturePreprocessor(active_features)
         X_train = preprocessor.fit_transform(train_rows)
         X_val = preprocessor.transform(val_rows)
 
@@ -1194,65 +1347,146 @@ def run_pipeline(
 
     baseline_metrics = compute_binary_metrics(labels, oof_baseline, threshold=threshold)
     model_metrics = compute_binary_metrics(labels, oof_model, threshold=threshold)
-    error_analysis = build_error_analysis(
-        records, labels, oof_model, threshold=threshold, top_k=5
+    lift = {
+        "accuracy_lift": round(
+            model_metrics["accuracy"] - baseline_metrics["accuracy"], 4
+        ),
+        "macro_f1_lift": round(
+            model_metrics["macro_f1"] - baseline_metrics["macro_f1"], 4
+        ),
+        "roc_auc_lift": round(
+            model_metrics["roc_auc"] - baseline_metrics["roc_auc"], 4
+        ),
+        "brier_reduction": round(
+            baseline_metrics["brier_score"] - model_metrics["brier_score"], 4
+        ),
+    }
+    return {
+        "resolved_backend": resolved_backend,
+        "oof_baseline": oof_baseline,
+        "oof_model": oof_model,
+        "baseline_metrics": baseline_metrics,
+        "model_metrics": model_metrics,
+        "lift_vs_baseline": lift,
+        "fold_metrics": fold_summaries,
+    }
+
+
+def run_pipeline(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    is_synthetic: bool,
+    data_source: str,
+    n_splits: int = 5,
+    seed: int = 42,
+    l2: float = 1.0,
+    backend: str = "auto",
+    threshold: float = 0.5,
+) -> Dict[str, Any]:
+    """Runs schema validation, Stratified & RescuerID-Group CV, and error analysis."""
+    validate_schema(records, require_target=True)
+    active_features, image_features_trained = select_active_features(records)
+    AntiLeakageGuard.assert_no_leakage(active_features)
+
+    canonical_source = "synthetic_fixture" if is_synthetic else "kaggle_historical_csv"
+    labels = [adoption_speed_to_urgency(row[TARGET_COLUMN]) for row in records]
+
+    # 1. Plain Stratified K-Fold CV
+    strat_splits = stratified_kfold_indices(labels, n_splits=n_splits, seed=seed)
+    strat_eval = _evaluate_splits(
+        records,
+        labels,
+        strat_splits,
+        active_features,
+        l2=l2,
+        backend=backend,
+        threshold=threshold,
     )
 
-    # Fit final exportable artifact on full dataset for deployment export
-    full_preprocessor = FeaturePreprocessor(FEATURE_NAMES)
+    # 2. RescuerID-Grouped Stratified K-Fold CV (leakage sensitivity check)
+    group_cv: Optional[Dict[str, Any]] = None
+    if all(GROUP_COLUMN in row for row in records):
+        raw_groups = [row.get(GROUP_COLUMN) for row in records]
+        distinct_groups = {
+            _trim_text(g) or f"__missing_{i}" for i, g in enumerate(raw_groups)
+        }
+        if len(distinct_groups) >= n_splits:
+            group_splits = stratified_group_kfold_indices(
+                labels, raw_groups, n_splits=n_splits, seed=seed
+            )
+            group_eval = _evaluate_splits(
+                records,
+                labels,
+                group_splits,
+                active_features,
+                l2=l2,
+                backend=backend,
+                threshold=threshold,
+            )
+            group_cv = {
+                "group_column": GROUP_COLUMN,
+                "n_distinct_groups": len(distinct_groups),
+                "baseline_oof_metrics": group_eval["baseline_metrics"],
+                "model_oof_metrics": group_eval["model_metrics"],
+                "lift_vs_baseline": group_eval["lift_vs_baseline"],
+                "fold_metrics": group_eval["fold_metrics"],
+            }
+
+    error_analysis = build_error_analysis(
+        records, labels, strat_eval["oof_model"], threshold=threshold, top_k=5
+    )
+
+    # Fit final exportable artifact on full dataset
+    full_preprocessor = FeaturePreprocessor(active_features)
     X_full = full_preprocessor.fit_transform(records)
     full_model = RegularizedLogisticModel(l2=l2, backend=backend).fit(X_full, labels)
 
     top_weights = sorted(
-        zip(FEATURE_NAMES, full_model.weights),
+        zip(active_features, full_model.weights),
         key=lambda item: abs(item[1]),
         reverse=True,
     )[:8]
 
+    artifact_meta: Dict[str, Any] = {
+        "is_synthetic": is_synthetic,
+        "dataset_label": canonical_source,
+        "n_samples": len(records),
+        "n_splits": n_splits,
+        "seed": seed,
+        "oof_roc_auc": strat_eval["model_metrics"]["roc_auc"],
+        "oof_macro_f1": strat_eval["model_metrics"]["macro_f1"],
+        "oof_accuracy": strat_eval["model_metrics"]["accuracy"],
+        "oof_brier_score": strat_eval["model_metrics"]["brier_score"],
+        "baseline_roc_auc": strat_eval["baseline_metrics"]["roc_auc"],
+        "baseline_brier_score": strat_eval["baseline_metrics"]["brier_score"],
+    }
+    if group_cv is not None:
+        artifact_meta["group_cv_roc_auc"] = group_cv["model_oof_metrics"]["roc_auc"]
+        artifact_meta["group_cv_macro_f1"] = group_cv["model_oof_metrics"]["macro_f1"]
+        artifact_meta["group_cv_brier_score"] = group_cv["model_oof_metrics"]["brier_score"]
+
     artifact = full_model.export_artifact(
         full_preprocessor,
-        metadata={
-            "is_synthetic": is_synthetic,
-            "raw_data_source": data_source,
-            "n_samples": len(records),
-            "n_splits": n_splits,
-            "seed": seed,
-            "oof_roc_auc": model_metrics["roc_auc"],
-            "oof_macro_f1": model_metrics["macro_f1"],
-            "oof_accuracy": model_metrics["accuracy"],
-            "oof_brier_score": model_metrics["brier_score"],
-            "baseline_roc_auc": baseline_metrics["roc_auc"],
-            "baseline_brier_score": baseline_metrics["brier_score"],
-        },
+        metadata=artifact_meta,
         threshold=threshold,
+        image_features_trained=image_features_trained,
     )
 
     return {
         "is_synthetic": is_synthetic,
         "disclaimer": SYNTHETIC_DISCLAIMER if is_synthetic else None,
-        "data_source": data_source,
+        "data_source": canonical_source,
+        "image_features_trained": image_features_trained,
         "n_samples": len(records),
-        "n_features": len(FEATURE_NAMES),
+        "n_features": len(active_features),
         "n_splits": n_splits,
         "seed": seed,
-        "resolved_backend": resolved_backend,
-        "baseline_oof_metrics": baseline_metrics,
-        "model_oof_metrics": model_metrics,
-        "lift_vs_baseline": {
-            "accuracy_lift": round(
-                model_metrics["accuracy"] - baseline_metrics["accuracy"], 4
-            ),
-            "macro_f1_lift": round(
-                model_metrics["macro_f1"] - baseline_metrics["macro_f1"], 4
-            ),
-            "roc_auc_lift": round(
-                model_metrics["roc_auc"] - baseline_metrics["roc_auc"], 4
-            ),
-            "brier_reduction": round(
-                baseline_metrics["brier_score"] - model_metrics["brier_score"], 4
-            ),
-        },
-        "fold_metrics": fold_summaries,
+        "resolved_backend": strat_eval["resolved_backend"],
+        "baseline_oof_metrics": strat_eval["baseline_metrics"],
+        "model_oof_metrics": strat_eval["model_metrics"],
+        "lift_vs_baseline": strat_eval["lift_vs_baseline"],
+        "fold_metrics": strat_eval["fold_metrics"],
+        "group_cv": group_cv,
         "top_feature_weights": [
             {"feature": name, "weight": round(weight, 4)}
             for name, weight in top_weights
@@ -1271,14 +1505,18 @@ def format_report_markdown(report: Mapping[str, Any]) -> str:
         lines.append(f"> **WARNING**: {report['disclaimer']}")
         lines.append("")
 
-    lines.append(f"- **Data Source**: `{report['data_source']}` (`is_synthetic={report['is_synthetic']}`)")
+    lines.append(
+        f"- **Data Source**: `{report['data_source']}` "
+        f"(`is_synthetic={report['is_synthetic']}`, "
+        f"`image_features_trained={report['image_features_trained']}`)"
+    )
     lines.append(
         f"- **Samples / Features / CV**: {report['n_samples']} rows, "
         f"{report['n_features']} leak-guarded features, "
         f"{report['n_splits']}-fold Stratified CV (seed={report['seed']}, backend=`{report['resolved_backend']}`)"
     )
     lines.append("")
-    lines.append("## Out-of-Fold Evaluation vs Majority Prior Baseline")
+    lines.append("## Out-of-Fold Evaluation vs Majority Prior Baseline (Plain Stratified K-Fold)")
     lines.append("")
     lines.append("| Metric | Majority Prior Baseline | L2 Classical Logistic | Delta |")
     lines.append("|---|---:|---:|---:|")
@@ -1301,6 +1539,35 @@ def format_report_markdown(report: Mapping[str, Any]) -> str:
     lines.append(
         f"| Calibration ECE (lower is better) | {base['calibration_ece']:.4f} | {mod['calibration_ece']:.4f} | {mod['calibration_ece'] - base['calibration_ece']:+.4f} |"
     )
+
+    if report.get("group_cv"):
+        gcv = report["group_cv"]
+        gbase = gcv["baseline_oof_metrics"]
+        gmod = gcv["model_oof_metrics"]
+        glift = gcv["lift_vs_baseline"]
+        lines.append("")
+        lines.append(
+            f"## RescuerID-Grouped Stratified K-Fold Sensitivity ({gcv['n_distinct_groups']} distinct rescuers, zero group overlap)"
+        )
+        lines.append("")
+        lines.append("| Metric | Majority Prior Baseline | L2 Classical Logistic | Delta |")
+        lines.append("|---|---:|---:|---:|")
+        lines.append(
+            f"| Accuracy | {gbase['accuracy']:.4f} | {gmod['accuracy']:.4f} | {glift['accuracy_lift']:+.4f} |"
+        )
+        lines.append(
+            f"| Macro-F1 | {gbase['macro_f1']:.4f} | {gmod['macro_f1']:.4f} | {glift['macro_f1_lift']:+.4f} |"
+        )
+        lines.append(
+            f"| ROC-AUC | {gbase['roc_auc']:.4f} | {gmod['roc_auc']:.4f} | {glift['roc_auc_lift']:+.4f} |"
+        )
+        lines.append(
+            f"| Brier Score (lower is better) | {gbase['brier_score']:.4f} | {gmod['brier_score']:.4f} | {-glift['brier_reduction']:+.4f} |"
+        )
+        lines.append(
+            f"| Calibration ECE (lower is better) | {gbase['calibration_ece']:.4f} | {gmod['calibration_ece']:.4f} | {gmod['calibration_ece'] - gbase['calibration_ece']:+.4f} |"
+        )
+
     lines.append("")
     lines.append("## Top Interpretable Feature Weights (Standardized)")
     lines.append("")
@@ -1340,7 +1607,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--data",
         type=Path,
         default=None,
-        help=f"Path to historical train.csv (auto-checks {DEFAULT_RAW_TRAIN_PATH.name} if omitted).",
+        help="Path to historical train.csv (auto-checks data/raw/train.csv if omitted).",
     )
     parser.add_argument(
         "--synthetic",
@@ -1348,7 +1615,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Force synthetic verification fixture even if real data/raw/train.csv exists.",
     )
     parser.add_argument("--n-samples", type=int, default=240, help="Synthetic fixture row count.")
-    parser.add_argument("--folds", type=int, default=5, help="Number of Stratified K-Fold splits.")
+    parser.add_argument("--folds", type=int, default=5, help="Number of CV splits.")
     parser.add_argument("--seed", type=int, default=42, help="Deterministic random seed.")
     parser.add_argument("--l2", type=float, default=1.0, help="L2 regularization strength.")
     parser.add_argument(
@@ -1372,26 +1639,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--export-web-bundle",
         action="store_true",
-        help="Export model_weights.json to competitions/petfinder-ai-fur-good/web/data/model_weights.json.",
+        help="Export synchronized model_weights.json, cost_summary.json, and fallback_bundle.js to web/data/.",
     )
     args = parser.parse_args(argv)
 
+    resolved_data_path: Optional[Path] = None
     if args.synthetic:
         records = generate_synthetic_dataset(n_samples=args.n_samples, seed=args.seed)
         is_synthetic = True
-        data_source = f"synthetic_fixture(n={args.n_samples},seed={args.seed})"
+        data_source = "synthetic_fixture"
     elif args.data is not None:
+        resolved_data_path = args.data
         records = load_csv_dataset(args.data)
         is_synthetic = False
-        data_source = str(args.data)
+        data_source = "kaggle_historical_csv"
     elif DEFAULT_RAW_TRAIN_PATH.exists():
+        resolved_data_path = DEFAULT_RAW_TRAIN_PATH
         records = load_csv_dataset(DEFAULT_RAW_TRAIN_PATH)
         is_synthetic = False
-        data_source = "data/raw/train.csv"
+        data_source = "kaggle_historical_csv"
     else:
         records = generate_synthetic_dataset(n_samples=args.n_samples, seed=args.seed)
         is_synthetic = True
-        data_source = f"synthetic_fixture_fallback(n={args.n_samples},seed={args.seed})"
+        data_source = "synthetic_fixture"
 
     report = run_pipeline(
         records,
@@ -1403,18 +1673,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         backend=args.backend,
     )
 
-    export_targets: List[Path] = []
     if args.export_weights is not None:
-        export_targets.append(args.export_weights)
-    if args.export_web_bundle:
-        export_targets.append(
-            Path(__file__).resolve().parent.parent / "web" / "data" / "model_weights.json"
-        )
-    for target_path in export_targets:
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(
+        args.export_weights.parent.mkdir(parents=True, exist_ok=True)
+        args.export_weights.write_text(
             json.dumps(report["exportable_artifact"], indent=2) + "\n",
             encoding="utf-8",
+        )
+
+    if args.export_web_bundle:
+        # Route through export_weights.export_all so JSON & fallback_bundle.js never drift
+        try:
+            from . import export_weights as ew  # type: ignore
+        except ImportError:
+            import sys as _sys
+
+            _comp_dir = str(Path(__file__).resolve().parent.parent)
+            if _comp_dir not in _sys.path:
+                _sys.path.insert(0, _comp_dir)
+            from src import export_weights as ew  # type: ignore
+
+        ew.export_all(
+            data_path=resolved_data_path,
+            force_synthetic=is_synthetic,
+            n_samples=args.n_samples,
+            n_splits=args.folds,
+            seed=args.seed,
+            l2=args.l2,
+            backend=args.backend,
         )
 
     if args.format == "json":
