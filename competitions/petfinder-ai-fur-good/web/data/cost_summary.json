@@ -14,7 +14,7 @@
     {
       "key": "static_cached_classical",
       "name": "Static-Cached Classical ML (Target)",
-      "description": "Static CDN + <50 KB exported classical linear weights (100% browser JS inference) + edge payment webhook & anti-abuse",
+      "description": "Static CDN + compact (<350 KB) exported classical ML weights (100% browser JS inference) + edge payment webhook & anti-abuse",
       "inference_mode": "client_side",
       "edge_guard_note": "$0 at 1,000 MAU assuming free-tier edge worker (e.g., Cloudflare Workers 100k req/day) + Turnstile for payment webhooks & per-IP sliding-window anti-abuse; switches to $5/mo paid plan above 5k MAU.",
       "notes": "Client-side inference eliminates token-bill risk; targets Budget Deployment Award.",

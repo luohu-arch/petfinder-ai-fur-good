@@ -150,7 +150,7 @@ def default_architectures() -> List[ArchitectureCostSpec]:
             key="static_cached_classical",
             name="Static-Cached Classical ML (Target)",
             description=(
-                "Static CDN + <50 KB exported classical linear weights "
+                "Static CDN + compact (<350 KB) exported classical ML weights "
                 "(100% browser JS inference) + edge payment webhook & anti-abuse"
             ),
             inference_mode="client_side",

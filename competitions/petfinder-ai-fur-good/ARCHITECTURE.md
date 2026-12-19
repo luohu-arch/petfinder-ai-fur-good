@@ -58,7 +58,7 @@ scraping of `petfinder.my`.
 |  [4] Regularized Classical Model + Baseline + Honest Error Audit  |
 |          |                                                        |
 |          v                                                        |
-|  Compact Export: web/data/model_weights.json (<50 KB)             |
+|  Compact Export: web/data/model_weights.json (v2, ~103 KB)        |
 |                + web/data/cost_summary.json                       |
 +------------------------------+------------------------------------+
                                |
@@ -95,7 +95,7 @@ scraping of `petfinder.my`.
 | **Data Science & Modeling (30%)** | Leak-guarded Plain & `RescuerID`-Grouped Stratified K-Fold CV, Majority Prior baseline comparison, ROC-AUC + Macro-F1 + Brier + ECE + subgroup error analysis | Honest, reproducible modeling embedded directly in the user product |
 | **Impact & Viability (30%)** | Pure-digital care milestones with shelter-directed allocation + edge-enforced sliding-window/Turnstile anti-abuse architecture | Clear value proposition for donors & sponsors without logistics overhead |
 | **Functionality & UX (20%)** | Instant (<50 ms) client-side scoring verified for Python-vs-JS parity across ASCII/CJK/Malay/emoji inputs, strict CSP, fail-closed synthetic banner | Reliable interactive demo with zero cold-start latency |
-| **Operating Cost & Margin (10%)** | Static CDN + `<50 KB` exported weights + free-tier edge webhook/guard (`src/cost_model.py`) | **$1.50/mo** at 1,000 MAU (**94.10%** donor-only margin; 85.5% cheaper than Low-Cost LLM, 98.5% cheaper than Premium LLM) |
+| **Operating Cost & Margin (10%)** | Static CDN + compact v2 JSON (~103 KB, budget 350 KB) + free-tier edge webhook/guard (`src/cost_model.py`) | **$1.50/mo** at 1,000 MAU (**94.10%** donor-only margin; 85.5% cheaper than Low-Cost LLM, 98.5% cheaper than Premium LLM) |
 | **Writeup & Demo Video (10%)** | Deterministic reports generated directly from `model_pipeline.py` and `cost_model.py` | Every number in the <=1,500-word Writeup and <=3-min video is reproducible |
 
 ## 4. Target Definition & Feature Groups
@@ -143,3 +143,20 @@ payment gateway fees on both donor pledges and sponsor-matched funds):
 - **Week 1 (Complete)**: Compliance guardrails, rules checklist, architecture, leak-guarded offline ML pipeline, cost-margin calculator, and unit tests.
 - **Weeks 2–3 (Complete)**: Dual Stratified + `RescuerID`-Group CV, image-feature OOD exclusion, Unicode-verified Python-vs-JS parity, static web prototype, runnable `nbformat` v4 Kaggle Notebook, Writeup & demo video script drafts, and independent cross-review remediation.
 - **Week 4 (Complete — Ready for Final Submission)**: Trained & exported real historical `train.csv` weights (`14,993` rows), populated verified CV & public deployment/notebook/video URLs in `docs/writeup_draft.md`, deployed `web/` to GitHub Pages, published the standalone public Kaggle Notebook and `2m46s` YouTube demo video, and verified clean secret/PII audits ahead of **2027-02-28 23:59 UTC**.
+
+## v2 Upgrade: Multilingual NLP + Compact GBDT + Calibrated Blend
+
+Full numbers: `docs/v2_cv_report.md`. Modules:
+
+| Module | Role | Dependencies |
+|---|---|---|
+| `src/v2_features.py` | Tokenizer (ASCII/Latin words + char 4-grams, CJK uni/bigrams, emoji), EN/MS/ZH care cues, domain interactions, exported-artifact scoring, counterfactual tips | stdlib |
+| `src/image_quality.py` | Photo-quality math on a downsampled RGB buffer (Pillow only for decoding) | stdlib (+ Pillow) |
+| `src/v2_train.py` | Nested fold-safe CV ablation, final fit, compact export | numpy, scipy, scikit-learn |
+| `web/fur_good_v2.js` | Line-for-line JS mirror of the two stdlib modules + Canvas downsampling | none |
+
+- **Nested leakage control**: the TF-IDF vocabulary, IDF, top-K pruning and text model are fit per training fold; training-fold text logits come from an inner K-fold using the same scheme (RescuerID-grouped inside GroupCV). An inner holdout picks the GBDT tree count, the blend weight and Platt calibration. Zero RescuerID overlap is asserted on every outer and inner group split.
+- **Export**: compact JSON (~103 KB; budget 350 KB) holds the text vocabulary `[idf, coef]` (terms used by >= 25 distinct rescuers only, a privacy floor), the scaler and logistic weights, 87 depth-3 trees (`float32(x) <= threshold`, matching sklearn), the blend and Platt parameters, and counterfactual templates. Inference costs $0 per request, so the static target stays at **$1.50 / 1,000 MAU**.
+- **Parity**: tests assert Python-vs-JS `max_abs_diff < 1e-6` on text logits, tree sums, calibrated probabilities, counterfactual deltas, tokens/cues and image metrics (observed ~1e-16).
+- **Photos**: `image_features_trained` is `true` only when real `train_images/` are loaded during training (the Kaggle notebook does this automatically). Otherwise the browser photo meters are labelled heuristic coaching and never change the probability.
+- **Environments**: `python3 -m unittest discover -s competitions/petfinder-ai-fur-good/tests` runs the stdlib tests, including JS parity on the committed artifact; ML training tests are skipped there. `.venv/bin/python -m unittest ...` runs everything.

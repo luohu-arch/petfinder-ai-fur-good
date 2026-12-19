@@ -92,7 +92,8 @@ class TestWeightExportAndParity(unittest.TestCase):
             )
 
         raw_bytes = weights_path.read_bytes()
-        self.assertLess(len(raw_bytes), 50_000)
+        # v2 compact ensemble budget (static JSON, $0 per-inference server cost)
+        self.assertLessEqual(len(raw_bytes), 350_000)
 
         weights = json.loads(raw_bytes.decode("utf-8"))
         self.assertIn("image_features_trained", weights)
@@ -105,12 +106,17 @@ class TestWeightExportAndParity(unittest.TestCase):
             self.assertEqual(weights["verification_tag"], "KAGGLE_HISTORICAL_CSV_TRAINED")
             self.assertIsNone(weights["banner_message"])
 
-        expected_len = (
-            len(mp.FEATURE_NAMES)
-            if weights["image_features_trained"]
-            else len(mp.TABULAR_AND_TEXT_FEATURE_NAMES)
-        )
-        self.assertEqual(len(weights["weights"]), expected_len)
+        if str(weights.get("schema_version", "1")).startswith("2"):
+            self.assertEqual(len(weights["linear"]["coef"]), len(weights["feature_names"]))
+            has_img = any(n.startswith("img_") for n in weights["feature_names"])
+            self.assertEqual(has_img, weights["image_features_trained"])
+        else:
+            expected_len = (
+                len(mp.FEATURE_NAMES)
+                if weights["image_features_trained"]
+                else len(mp.TABULAR_AND_TEXT_FEATURE_NAMES)
+            )
+            self.assertEqual(len(weights["weights"]), expected_len)
 
         cost = json.loads(cost_path.read_text(encoding="utf-8"))
         self.assertEqual(cost["assumptions"]["mau"], 1000)
@@ -125,9 +131,16 @@ class TestJavaScriptParityAndAntiAbuse(unittest.TestCase):
         subprocess.run(["node", "--check", str(app_js)], check=True)
         subprocess.run(["node", "--check", str(fallback_js)], check=True)
 
-        artifact = json.loads(
-            (COMPETITION_DIR / "web" / "data" / "model_weights.json").read_text(encoding="utf-8")
-        )
+        # v1 scoreListing parity is checked on a freshly trained v1 artifact (the
+        # committed model_weights.json is the v2 ensemble, covered in test_v2.py).
+        artifact = mp.run_pipeline(
+            mp.generate_synthetic_dataset(n_samples=120, seed=31),
+            is_synthetic=True,
+            data_source="synthetic_fixture",
+            n_splits=4,
+            seed=31,
+            backend="stdlib",
+        )["exportable_artifact"]
 
         # Build test cases including ASCII, CJK, accented, emoji, Malay, and missing image/text
         base_rows = mp.generate_synthetic_dataset(n_samples=30, seed=77)[:6]

@@ -80,3 +80,13 @@ banner in `web/index.html`):
 ```sh
 python3 competitions/petfinder-ai-fur-good/src/export_weights.py
 ```
+
+## v2 photo-quality features (`train_images/`)
+
+If `data/raw/train_images/` (official historical photos, `<PetID>-1.jpg`) is
+present, `src/v2_train.py` loads each listing's first photo with Pillow and
+trains the photo-quality features, writing `image_features_trained: true`.
+PetID is used only to locate the file and is never a feature. Without the
+folder the export records `local_train_images_present: false` and
+`image_features_trained: false`. On Kaggle, the standalone notebook detects
+`/kaggle/input/petfinder-adoption-prediction/train_images/` automatically.

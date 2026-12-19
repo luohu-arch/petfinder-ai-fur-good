@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Builds the 100% offline standalone nbformat v4 Kaggle Notebook.
 
-Embeds compressed (zlib + base64) exact copies of `src/__init__.py`,
-`src/model_pipeline.py`, `src/cost_model.py`, and `src/export_weights.py`
-inside Cell 1 so the notebook runs:
+Embeds compressed (zlib + base64) exact copies of every `src/` module the
+pipeline needs (v1 pipeline, cost model, exporters, and the v2 feature engine,
+image-quality extractor and trainer) inside Cell 1 so the notebook runs:
   1. Locally or with the repo attached (imports `src/` directly when found), AND
   2. 100% standalone offline on Kaggle with ZERO internet and ONLY the official
      `petfinder-adoption-prediction` dataset attached (materializing `src/`
@@ -30,6 +30,9 @@ EMBEDDED_FILES = (
     "model_pipeline.py",
     "cost_model.py",
     "export_weights.py",
+    "v2_features.py",
+    "image_quality.py",
+    "v2_train.py",
 )
 
 
@@ -150,7 +153,8 @@ print("NumPy available:", mp.NUMPY_AVAILABLE, "| scikit-learn available:", mp.SK
   1. Uses local `src/` directly when run inside the repo, OR automatically materializes embedded `src/` modules into `/kaggle/working/petfinder_src/src/` when run standalone offline on Kaggle with ONLY `petfinder-adoption-prediction` attached (zero internet required).
   2. Verifies `CORE_REQUIRED_COLUMNS` + `AdoptionSpeed` before picking any `train.csv` (preventing Pawpularity CSV collisions).
   3. Writes all exported artifacts strictly to writable `/kaggle/working/web_data`, never into read-only `/kaggle/input`.
-  4. Falls back gracefully to a clearly tagged `SYNTHETIC_VERIFICATION_ONLY` fixture when run offline without Kaggle data.""",
+  4. Falls back gracefully to a clearly tagged `SYNTHETIC_VERIFICATION_ONLY` fixture when run offline without Kaggle data.
+  5. **v2 upgrade (Section 7)**: multilingual description NLP + domain interactions + compact GBDT + calibrated blend, with nested fold-safe CV. When `/kaggle/input/petfinder-adoption-prediction/train_images/` is attached, it trains real photo-quality features automatically and writes `image_features_trained=True`; otherwise it writes `image_features_trained=False`.""",
         ),
         _code_cell("cell-02-setup", setup_code),
         _md_cell(
@@ -351,6 +355,47 @@ Compares Static-Cached Classical ML, Serverless Classical API, Low-Cost Multimod
             "cell-14-cost",
             """cost_report = cm.compare_architectures(cm.UnitEconomicsConfig(mau=1000))
 print(cm.format_cost_report_markdown(cost_report))""",
+        ),
+        _md_cell(
+            "cell-15-v2-header",
+            """## 7. v2: Multilingual NLP + Domain Interactions + Compact GBDT + Calibrated Blend (+ Photo Quality When Available)
+
+Nested, fold-safe CV: TF-IDF vocabulary/IDF/top-K pruning and the text model, scalers, logistic weights, GBDT trees and tree count, the blend weight and Platt calibration are all fit inside each outer training fold (inner OOF text logits; inner holdout for early stopping + calibration). GroupCV asserts zero shared `RescuerID` values between train and validation. Photo-quality features (Pillow, identical math to the browser Canvas extractor) are trained only if real `train_images/` are attached.""",
+        ),
+        _code_cell(
+            "cell-16-v2",
+            """from src import image_quality as iq
+try:
+    from src import v2_train as vt
+    V2_READY = bool(vt.ML_STACK_AVAILABLE)
+except ImportError:
+    V2_READY = False
+
+def locate_train_images(train_csv):
+    cands = []
+    if KAGGLE_INPUT_ROOT.exists():
+        cands.append(KAGGLE_INPUT_ROOT / "petfinder-adoption-prediction" / "train_images")
+    if train_csv is not None:
+        cands.extend([train_csv.parent / "train_images", train_csv.parent.parent / "train_images"])
+    return iq.find_train_images_dir(cands)
+
+TRAIN_IMAGES_DIR = None if IS_SYNTHETIC else locate_train_images(TRAIN_CSV)
+print(f"train_images_present={TRAIN_IMAGES_DIR is not None}")
+
+if V2_READY:
+    v2_out = vt.run_v2(records, is_synthetic=IS_SYNTHETIC, images_dir=TRAIN_IMAGES_DIR)
+    v2_artifact = v2_out["artifact"]
+    print(vt.format_ablation_markdown(v2_out["ablation"]))
+    print(
+        f"[V2] image_features_trained={v2_artifact['image_features_trained']} | "
+        f"images_loaded={v2_out['n_images_loaded']} | json_bytes={v2_out['size_bytes']:,} | "
+        f"native_vs_export_max_abs_prob_diff={v2_artifact['metadata']['native_vs_export_max_abs_prob_diff']}"
+    )
+    if not IS_SYNTHETIC or (KAGGLE_WORKING_ROOT.exists() and os.access(KAGGLE_WORKING_ROOT, os.W_OK)):
+        v2_summary = ew.write_v2_web_bundle(v2_artifact, OUT_DIR)
+        print("[V2] Wrote compact v2 model_weights.json:", json.dumps(v2_summary))
+else:
+    print("[V2 SKIPPED] numpy/scipy/scikit-learn unavailable; keeping the v1 bundle.")""",
         ),
     ]
 

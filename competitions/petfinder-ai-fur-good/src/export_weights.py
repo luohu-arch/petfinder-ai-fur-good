@@ -191,6 +191,41 @@ def export_all(
     }
 
 
+V2_MAX_WEIGHTS_BYTES = 350_000
+
+
+def write_v2_web_bundle(
+    v2_artifact: Mapping[str, Any],
+    web_data_dir: Path = DEFAULT_WEB_DATA_DIR,
+) -> Dict[str, Any]:
+    """Writes the compact v2 ensemble as model_weights.json (+ cost + file:// mirror).
+
+    Refuses to write if the compact JSON exceeds 350 KB or contains a path-like
+    string, so the static bundle stays lean and leak-free.
+    """
+    text = json.dumps(v2_artifact, separators=(",", ":"), ensure_ascii=False) + "\n"
+    size = len(text.encode("utf-8"))
+    if size > V2_MAX_WEIGHTS_BYTES:
+        raise ValueError(f"v2 model_weights.json too large: {size} bytes > {V2_MAX_WEIGHTS_BYTES}")
+    for marker in ("/Users/", "/home/", "/kaggle/", "C:\\"):
+        if marker in text:
+            raise ValueError("Path-like string found in v2 artifact; refusing to export.")
+    web_data_dir.mkdir(parents=True, exist_ok=True)
+    weights_path = web_data_dir / "model_weights.json"
+    weights_path.write_text(text, encoding="utf-8")
+    cost_summary = export_cost_summary(web_data_dir / "cost_summary.json")
+    write_fallback_bundle(v2_artifact, cost_summary, web_data_dir / "fallback_bundle.js")
+    return {
+        "weights_file": weights_path.name,
+        "weights_bytes": size,
+        "schema_version": v2_artifact["schema_version"],
+        "data_source": v2_artifact["data_source"],
+        "is_synthetic": v2_artifact["is_synthetic"],
+        "image_features_trained": v2_artifact["image_features_trained"],
+        "local_train_images_present": v2_artifact.get("local_train_images_present", False),
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Export PetFinder.my classical model weights and cost summary for static web app."

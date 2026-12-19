@@ -397,6 +397,8 @@ class AntiAbuseGuard {
 if (typeof document !== "undefined") {
   const state = {
     weights: null,
+    photoMetrics: null,
+    photoUrl: null,
     costSummary: null,
     abuseGuard: new AntiAbuseGuard(),
     simulatedGoalUsd: 60,
@@ -450,9 +452,13 @@ if (typeof document !== "undefined") {
     updateAbuseStatusLine();
   }
 
+  function isV2Artifact(artifact) {
+    return Boolean(artifact) && String(artifact.schema_version || "").charAt(0) === "2";
+  }
+
   function collectFormRecord() {
     const breedMode = byId("pet-breed").value;
-    const includeImg = byId("img-check-enabled").value === "1";
+    const colorCount = readNumberField("pet-colors", 2, 1, 3);
     const record = {
       Type: readNumberField("pet-type", 1, 1, 2),
       Age: readNumberField("pet-age", 12, 0, 300),
@@ -460,7 +466,10 @@ if (typeof document !== "undefined") {
       Breed2: breedMode === "mixed" ? 307 : 0,
       Gender: readNumberField("pet-gender", 1, 1, 3),
       MaturitySize: readNumberField("pet-size", 2, 1, 4),
-      FurLength: 2,
+      FurLength: readNumberField("pet-fur", 2, 1, 3),
+      Color1: 1,
+      Color2: colorCount >= 2 ? 2 : 0,
+      Color3: colorCount >= 3 ? 3 : 0,
       Vaccinated: readNumberField("pet-vaccinated", 3, 1, 3),
       Dewormed: readNumberField("pet-dewormed", 3, 1, 3),
       Sterilized: readNumberField("pet-sterilized", 3, 1, 3),
@@ -471,10 +480,8 @@ if (typeof document !== "undefined") {
       PhotoAmt: readNumberField("pet-photos", 0, 0, 30),
       Description: byId("pet-desc").value,
     };
-    if (includeImg) {
-      record.ImageBrightness = readNumberField("img-brightness", 0.55, 0.1, 0.95);
-      record.ImageSharpness = readNumberField("img-sharpness", 0.5, 0.05, 1.0);
-      record.ImageAspectRatio = readNumberField("img-aspect", 1.0, 0.5, 2.0);
+    if (state.photoMetrics) {
+      record.image_quality = Object.assign({}, state.photoMetrics);
     }
     return record;
   }
@@ -491,13 +498,20 @@ if (typeof document !== "undefined") {
     }
     const t0 = performance.now();
     const record = collectFormRecord();
-    const res = scoreListing(record, state.weights);
+    const v2 = isV2Artifact(state.weights) && typeof window.FurGoodV2 !== "undefined";
+    const res = v2 ? window.FurGoodV2.scoreV2(record, state.weights, true) : scoreListing(record, state.weights);
     const dt = Math.max(0.1, performance.now() - t0);
 
     byId("score-prob").textContent = `${(res.urgency_probability * 100).toFixed(1)}%`;
-    byId("score-meta").textContent = `Source: ${res.data_source} | Image ML: ${
-      res.image_features_trained ? "active" : "advisory-only"
-    } | Logit: ${res.raw_logit.toFixed(3)} | Client-side JS`;
+    byId("score-meta").textContent = v2
+      ? `v2 ensemble | Source: ${state.weights.data_source} | Photo ML: ${
+          res.image_features_trained ? "trained" : "heuristic coaching only"
+        } | Blend: GBDT ${((1 - state.weights.blend.w_linear) * 100).toFixed(0)}% / logistic ${(
+          state.weights.blend.w_linear * 100
+        ).toFixed(0)}% (Platt-calibrated) | Client-side JS`
+      : `Source: ${res.data_source} | Image ML: ${
+          res.image_features_trained ? "active" : "advisory-only"
+        } | Logit: ${res.raw_logit.toFixed(3)} | Client-side JS`;
     byId("inference-timing").textContent = `Scored in ${dt.toFixed(1)} ms locally ($0.00 server cost)`;
 
     const badge = byId("score-tier");
@@ -537,10 +551,28 @@ if (typeof document !== "undefined") {
 
     const tipsList = byId("tips-list");
     tipsList.innerHTML = "";
-    for (const tip of res.actionable_tips) {
-      const li = document.createElement("li");
-      li.textContent = tip;
-      tipsList.appendChild(li);
+    if (v2) {
+      const labels = state.weights.counterfactual_labels || {};
+      const cf = res.counterfactual_tips || [];
+      if (cf.length === 0) {
+        const li = document.createElement("li");
+        li.textContent = "No single listing edit lowers the estimated risk further; fundamentals look strong.";
+        tipsList.appendChild(li);
+      }
+      for (const tip of cf) {
+        const li = document.createElement("li");
+        const strong = document.createElement("strong");
+        strong.textContent = `${(tip.delta * 100).toFixed(1)} pts risk (est.): `;
+        li.appendChild(strong);
+        li.appendChild(document.createTextNode(labels[tip.key] || tip.key));
+        tipsList.appendChild(li);
+      }
+    } else {
+      for (const tip of res.actionable_tips) {
+        const li = document.createElement("li");
+        li.textContent = tip;
+        tipsList.appendChild(li);
+      }
     }
 
     updateCareCard();
@@ -718,9 +750,6 @@ if (typeof document !== "undefined") {
         qty: "1",
         photos: "0",
         video: "0",
-        brightness: "0.22",
-        sharpness: "0.25",
-        aspect: "1.50",
         desc: "URGENT FREE DOG",
       },
       strong: {
@@ -738,9 +767,6 @@ if (typeof document !== "undefined") {
         qty: "1",
         photos: "5",
         video: "1",
-        brightness: "0.56",
-        sharpness: "0.88",
-        aspect: "1.00",
         desc: "Gentle rescued kitten who is fully vaccinated, dewormed, sterilized, and healthy. Loves calm indoor play and family company. Please adopt or sponsor shelter care today.",
       },
       senior: {
@@ -758,9 +784,6 @@ if (typeof document !== "undefined") {
         qty: "1",
         photos: "2",
         video: "0",
-        brightness: "0.35",
-        sharpness: "0.52",
-        aspect: "1.30",
         desc: "Sweet senior companion staying at our rescue shelter. Calm on walks and needs joint supplements. Help sponsor monthly care or offer a quiet forever home.",
       },
     };
@@ -780,77 +803,150 @@ if (typeof document !== "undefined") {
     byId("pet-quantity").value = p.qty;
     byId("pet-photos").value = p.photos;
     byId("pet-video").value = p.video;
-    byId("img-brightness").value = p.brightness;
-    byId("img-sharpness").value = p.sharpness;
-    byId("img-aspect").value = p.aspect;
-    byId("img-brightness-val").textContent = p.brightness;
-    byId("img-sharpness-val").textContent = p.sharpness;
-    byId("img-aspect-val").textContent = p.aspect;
+    byId("pet-fur").value = p.fur || "2";
+    byId("pet-colors").value = p.colors || "2";
     byId("pet-desc").value = p.desc;
     updateDescriptionCount();
     renderPrediction();
   }
 
+  const METER_LABELS = [
+    ["img_res_adequacy", "Resolution"],
+    ["img_aspect_balance", "Aspect balance"],
+    ["img_exposure", "Exposure"],
+    ["img_dynamic_range", "Contrast range"],
+    ["img_sharpness", "Sharpness"],
+    ["img_center_vibrancy", "Centre vibrancy"],
+  ];
+
+  function renderPhotoMeters(metrics) {
+    const list = byId("photo-meters");
+    list.innerHTML = "";
+    for (const [key, label] of METER_LABELS) {
+      const val = Math.max(0, Math.min(1, Number(metrics[key])));
+      const li = document.createElement("li");
+      li.className = "contrib-item";
+      const nameEl = document.createElement("span");
+      nameEl.className = "contrib-name";
+      nameEl.textContent = label;
+      const track = document.createElement("div");
+      track.className = "bar-track";
+      const fill = document.createElement("div");
+      fill.className = val >= 0.5 ? "bar-fill-good" : "bar-fill-risk";
+      fill.style.width = `${(val * 100).toFixed(0)}%`;
+      track.appendChild(fill);
+      const valEl = document.createElement("span");
+      valEl.className = "num";
+      valEl.textContent = val.toFixed(2);
+      li.appendChild(nameEl);
+      li.appendChild(track);
+      li.appendChild(valEl);
+      list.appendChild(li);
+    }
+    const tipsEl = byId("photo-tips");
+    tipsEl.innerHTML = "";
+    const cfg = state.weights && state.weights.image_quality_tips;
+    const tips = window.FurGoodV2.heuristicRetakeTips(metrics, cfg);
+    if (tips.length === 0) tips.push("Photo passes all heuristic quality checks.");
+    for (const tip of tips) {
+      const li = document.createElement("li");
+      li.textContent = `[Heuristic check] ${tip}`;
+      tipsEl.appendChild(li);
+    }
+  }
+
   function analyzeLocalPhoto(file) {
     const statusEl = byId("local-photo-status");
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        const maxDim = 160;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        canvas.width = Math.max(8, Math.round(img.width * scale));
-        canvas.height = Math.max(8, Math.round(img.height * scale));
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        const nPixels = canvas.width * canvas.height;
-        const lum = new Float32Array(nPixels);
-        let lumSum = 0;
-        for (let i = 0; i < nPixels; i += 1) {
-          const y = (0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]) / 255;
-          lum[i] = y;
-          lumSum += y;
-        }
-        const brightness = Math.max(0.1, Math.min(0.95, lumSum / nPixels));
-        let gradSum = 0;
-        let gradCount = 0;
-        for (let r = 1; r < canvas.height - 1; r += 1) {
-          for (let c = 1; c < canvas.width - 1; c += 1) {
-            const idx = r * canvas.width + c;
-            const gx = Math.abs(lum[idx + 1] - lum[idx - 1]);
-            const gy = Math.abs(lum[idx + canvas.width] - lum[idx - canvas.width]);
-            gradSum += gx + gy;
-            gradCount += 1;
-          }
-        }
-        const sharpness = Math.max(0.05, Math.min(1.0, (gradSum / Math.max(1, gradCount)) * 4.5));
-        const aspect = Math.max(0.5, Math.min(2.0, img.width / Math.max(1, img.height)));
-
-        byId("img-check-enabled").value = "1";
-        byId("img-brightness").value = brightness.toFixed(2);
-        byId("img-sharpness").value = sharpness.toFixed(2);
-        byId("img-aspect").value = aspect.toFixed(2);
-        byId("img-brightness-val").textContent = brightness.toFixed(2);
-        byId("img-sharpness-val").textContent = sharpness.toFixed(2);
-        byId("img-aspect-val").textContent = aspect.toFixed(2);
-        if (readNumberField("pet-photos", 0, 0, 30) === 0) {
-          byId("pet-photos").value = "1";
-        }
-        const modeNote =
-          state.weights && state.weights.image_features_trained === false
-            ? " (advisory checklist only)"
-            : "";
-        statusEl.textContent = `Analyzed locally on canvas (${img.width}x${img.height})${modeNote}: brightness=${brightness.toFixed(
-          2
-        )}, sharpness=${sharpness.toFixed(2)}, aspect=${aspect.toFixed(2)}.`;
-        renderPrediction();
-      };
-      img.src = ev.target.result;
+    if (!file || typeof window.FurGoodV2 === "undefined") return;
+    if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+    state.photoUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const t0 = performance.now();
+      const buf = window.FurGoodV2.imageElementToRgb(img, 64);
+      const metrics = window.FurGoodV2.computeImageQuality(buf.rgb, buf.width, buf.height, buf.origWidth, buf.origHeight);
+      const dt = performance.now() - t0;
+      state.photoMetrics = metrics;
+      const preview = byId("photo-preview");
+      preview.src = state.photoUrl;
+      preview.classList.remove("hidden");
+      if (readNumberField("pet-photos", 0, 0, 30) === 0) {
+        byId("pet-photos").value = "1";
+      }
+      const trained = state.weights && state.weights.image_features_trained === true;
+      statusEl.textContent = `Analyzed locally in ${dt.toFixed(1)} ms (${buf.origWidth}x${buf.origHeight}, nothing uploaded). ${
+        trained ? "Photo features feed the trained model." : "Heuristic coaching only; adoption-risk estimate unchanged."
+      }`;
+      renderPhotoMeters(metrics);
+      renderPrediction();
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      statusEl.textContent = "Could not decode this image locally; try a JPEG or PNG.";
+    };
+    img.src = state.photoUrl;
+  }
+
+  function fmt4(v) {
+    return typeof v === "number" ? v.toFixed(4) : "--";
+  }
+
+  function renderModelCard() {
+    const meta = state.weights && state.weights.metadata;
+    const abl = meta && meta.ablation;
+    const tbody = byId("ablation-tbody");
+    const sgBody = byId("subgroup-tbody");
+    if (!tbody || !sgBody) return;
+    tbody.innerHTML = "";
+    sgBody.innerHTML = "";
+    if (!abl) {
+      byId("model-card-note").textContent = "Ablation metrics are attached to v2 artifacts only.";
+      return;
+    }
+    for (const key of ["v1_baseline", "interactions", "text", "full", "full_image"]) {
+      const st = abl[key];
+      if (!st) continue;
+      const tr = document.createElement("tr");
+      const cells = [st.label];
+      if (st.plain && st.group) {
+        for (const sch of ["plain", "group"]) {
+          const m = st[sch];
+          cells.push(fmt4(m.roc_auc), fmt4(m.macro_f1), fmt4(m.brier_score), fmt4(m.calibration_ece));
+        }
+      } else {
+        cells.push("not run: no historical photos available locally", "", "", "", "", "", "", "");
+      }
+      cells.forEach((text, i) => {
+        const td = document.createElement("td");
+        if (i > 0) td.className = "num";
+        td.textContent = text;
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    }
+    const sg = meta.subgroups || {};
+    const v1g = (sg.v1_baseline && sg.v1_baseline.group) || {};
+    const v2Key = sg.full_image ? "full_image" : "full";
+    const v2g = (sg[v2Key] && sg[v2Key].group) || {};
+    for (const key of ["speed_3", "speed_4", "no_photo", "dog", "cat"]) {
+      const a = v1g[key];
+      const b = v2g[key];
+      if (!a || !b) continue;
+      const tr = document.createElement("tr");
+      [key, String(b.count), fmt4(a.error_rate), fmt4(b.error_rate), fmt4(b.positive_rate), fmt4(b.mean_pred_prob)].forEach(
+        (text, i) => {
+          const td = document.createElement("td");
+          if (i > 0) td.className = "num";
+          td.textContent = text;
+          tr.appendChild(td);
+        }
+      );
+      sgBody.appendChild(tr);
+    }
+    const ov = meta.group_overlap || {};
+    byId("model-card-note").textContent =
+      `5-fold OOF on ${meta.n_samples} historical listings. GroupCV keeps ${ov.n_distinct_rescuers} rescuers disjoint ` +
+      `(max shared rescuers between train and validation folds: ${ov.max_shared_rescuers_between_train_and_val}). ` +
+      `Every scaler, TF-IDF vocabulary, text model, tree ensemble and calibrator is fit inside each training fold.`;
   }
 
   function processSimulatedPledge(customOverride) {
@@ -940,7 +1036,7 @@ if (typeof document !== "undefined") {
       }
     }
 
-    // Show advisory-only notice when model was trained without image columns
+    // Show heuristic-only notice when the model was trained without historical photos
     const imgAdvisory = byId("img-advisory-note");
     if (state.weights && state.weights.image_features_trained === false) {
       imgAdvisory.classList.remove("hidden");
@@ -950,6 +1046,7 @@ if (typeof document !== "undefined") {
 
     updateAbuseStatusLine();
     renderCostDashboard();
+    renderModelCard();
     updateDescriptionCount();
     renderPrediction();
   }
@@ -960,9 +1057,6 @@ if (typeof document !== "undefined") {
       renderPrediction();
     });
     byId("listing-form").addEventListener("input", () => {
-      byId("img-brightness-val").textContent = Number(byId("img-brightness").value).toFixed(2);
-      byId("img-sharpness-val").textContent = Number(byId("img-sharpness").value).toFixed(2);
-      byId("img-aspect-val").textContent = Number(byId("img-aspect").value).toFixed(2);
       updateDescriptionCount();
       renderPrediction();
     });

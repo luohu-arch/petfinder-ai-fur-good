@@ -30,7 +30,8 @@
     <header class="hero">
       <h1>AI Fur Good: Shelter Listing Optimizer &amp; Pure-Digital Care Micro-Sponsorship</h1>
       <p>
-        Client-side classical ML scoring (&lt;50 KB exported weights, $0 per-request inference cost) paired with
+        Client-side v2 ensemble (multilingual TF-IDF text model + logistic + compact GBDT, calibrated; &lt;350 KB JSON,
+        $0 per-request inference cost) with in-browser photo-quality checks, ranked counterfactual listing tips,
         transparent, pure-digital shelter care goals and an interactive demo of our edge anti-abuse rule set.
       </p>
       <div class="hero-badges">
@@ -46,7 +47,7 @@
       <div class="card">
         <h2>1. Shelter Listing Urgency &amp; Quality Optimizer</h2>
         <p class="subtitle">
-          Enter an unseen pet profile below. Inference executes locally in your browser using exported classical weights.
+          Edit any field or the description: the v2 ensemble re-scores instantly in your browser. Photos are analyzed locally on a Canvas and never uploaded.
         </p>
 
         <div class="preset-row" aria-label="Quick test presets">
@@ -152,34 +153,36 @@
               </select>
             </div>
             <div class="field">
-              <label for="img-check-enabled">Photo Quality Check</label>
-              <select id="img-check-enabled">
-                <option value="1" selected>Included (Self-Check / Canvas)</option>
-                <option value="0">Not Provided (Tabular Fallback)</option>
+              <label for="pet-fur">Fur Length</label>
+              <select id="pet-fur">
+                <option value="1">Short</option>
+                <option value="2" selected>Medium</option>
+                <option value="3">Long</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pet-colors">Coat Colours</label>
+              <select id="pet-colors">
+                <option value="1">1 colour</option>
+                <option value="2" selected>2 colours</option>
+                <option value="3">3 colours</option>
               </select>
             </div>
 
-            <div id="img-advisory-note" class="field full banner banner-info hidden" style="margin: 0; padding: 8px 12px; font-size: 0.82rem;">
-              <strong>Advisory Photo Check Only:</strong> Loaded model was trained on tabular+text historical CSV without image columns (`image_features_trained: false`). Sliders and local Canvas photo metrics provide shelter checklist advice only and do <strong>not</strong> alter the ML urgency probability.
-            </div>
-
-            <div class="field">
-              <label for="img-brightness">Photo Brightness (<span id="img-brightness-val">0.25</span>)</label>
-              <input id="img-brightness" type="range" min="0.10" max="0.95" step="0.01" value="0.25" />
-            </div>
-            <div class="field">
-              <label for="img-sharpness">Photo Sharpness (<span id="img-sharpness-val">0.30</span>)</label>
-              <input id="img-sharpness" type="range" min="0.05" max="1.00" step="0.01" value="0.30" />
-            </div>
-            <div class="field">
-              <label for="img-aspect">Aspect Ratio (<span id="img-aspect-val">1.45</span>)</label>
-              <input id="img-aspect" type="range" min="0.50" max="2.00" step="0.05" value="1.45" />
-            </div>
-
             <div class="field full">
-              <label for="local-photo-input">Optional Local Photo Analyzer (100% in-browser Canvas, never uploaded)</label>
+              <label for="local-photo-input">Pet Photo Quality Check (100% in-browser Canvas; the photo is never uploaded)</label>
               <input id="local-photo-input" type="file" accept="image/*" />
-              <span class="small-note" id="local-photo-status">No image selected; using slider self-check values.</span>
+              <span class="small-note" id="local-photo-status">No photo selected. Choose any local pet photo to see instant quality meters and retake tips.</span>
+              <div id="img-advisory-note" class="banner banner-info hidden" style="margin: 8px 0 0; padding: 8px 12px; font-size: 0.82rem;">
+                <strong>Heuristic photo-quality checks:</strong> the loaded model was trained without historical photos
+                (<code>image_features_trained: false</code>), so these meters are coaching only and do <strong>not</strong>
+                change the adoption-risk estimate.
+              </div>
+              <div class="photo-panel">
+                <img id="photo-preview" class="photo-preview hidden" alt="Selected pet photo preview (local only)" />
+                <ul class="meter-list" id="photo-meters"></ul>
+              </div>
+              <ul class="tips-list" id="photo-tips"></ul>
             </div>
 
             <div class="field full">
@@ -199,7 +202,7 @@
       <div class="card">
         <h2>Client-Side Urgency Prediction &amp; Checklist</h2>
         <p class="subtitle">
-          Predicts slow-adoption / high fundraising urgency (<code>AdoptionSpeed &gt;= 3</code>) with transparent linear feature attributions.
+          Predicts slow-adoption / high fundraising urgency (<code>AdoptionSpeed &gt;= 3</code>) with the calibrated v2 blend. Bars show attributions from the interpretable logistic companion model (its blend weight is shown above); the ranked tips below use the full ensemble.
         </p>
 
         <div class="score-box">
@@ -214,10 +217,11 @@
           <span class="tier-badge tier-medium" id="score-tier">Pending</span>
         </div>
 
-        <h3 style="font-size: 0.96rem; margin: 12px 0 8px;">Explainable Feature Contributions</h3>
+        <h3 style="font-size: 0.96rem; margin: 12px 0 8px;">Explainable Feature Contributions (logistic companion)</h3>
         <ul class="contrib-list" id="contrib-list"></ul>
 
-        <h3 style="font-size: 0.96rem; margin: 14px 0 6px;">Actionable Shelter Listing Checklist</h3>
+        <h3 style="font-size: 0.96rem; margin: 14px 0 6px;">Ranked Listing Improvements (counterfactual model deltas)</h3>
+        <p class="small-note">Each tip re-scores an edited copy of this listing with the same model; the number is the estimated change in slow-adoption risk.</p>
         <ul class="tips-list" id="tips-list"></ul>
       </div>
     </section>
@@ -363,6 +367,46 @@
       </div>
     </section>
 
+    <!-- Feature 5: Model card -->
+    <section class="card" aria-label="Model card and ablation">
+      <h2>5. Model Card: v1 &rarr; v2 Ablation &amp; RescuerID GroupCV Honesty</h2>
+      <p class="subtitle" id="model-card-note">5-fold out-of-fold metrics on the official historical Kaggle data. Every scaler, TF-IDF vocabulary, text model, tree ensemble and calibrator is fit inside each training fold.</p>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Stage</th>
+              <th class="num">Plain ROC-AUC</th>
+              <th class="num">Plain Macro-F1</th>
+              <th class="num">Plain Brier</th>
+              <th class="num">Plain ECE</th>
+              <th class="num">Group ROC-AUC</th>
+              <th class="num">Group Macro-F1</th>
+              <th class="num">Group Brier</th>
+              <th class="num">Group ECE</th>
+            </tr>
+          </thead>
+          <tbody id="ablation-tbody"></tbody>
+        </table>
+      </div>
+      <h3 style="font-size: 0.96rem; margin: 18px 0 6px;">Subgroup Error Analysis (GroupCV, threshold 0.5)</h3>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Subgroup</th>
+              <th class="num">Count</th>
+              <th class="num">v1 Error</th>
+              <th class="num">v2 Error</th>
+              <th class="num">Observed Slow Rate</th>
+              <th class="num">v2 Mean Pred</th>
+            </tr>
+          </thead>
+          <tbody id="subgroup-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
     <footer>
       PetFinder.my - AI Fur Good | Code: MIT License | Documentation: CC BY 4.0 |
       Zero live scraping of <code>petfinder.my</code> | Simulated fundraising demo only.
@@ -372,5 +416,6 @@
   <!-- Optional local fallback bundle for file:// viewing -->
   <script src="data/fallback_bundle.js"></script>
   <script src="app.js"></script>
+  <script src="fur_good_v2.js"></script>
 </body>
 </html>

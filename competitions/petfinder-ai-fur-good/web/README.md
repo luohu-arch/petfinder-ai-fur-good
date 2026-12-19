@@ -6,13 +6,16 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
 
 ## Features
 
-1. **Shelter Listing Urgency & Quality Optimizer**: Runs exported classical ML
-   weights (`data/model_weights.json`, <50 KB) entirely client-side in JS
-   (ASCII-normalized numerical parity with `src/model_pipeline.py` verified
-   across ASCII, CJK, Malay, accented, and emoji listings). When trained on
-   tabular-only historical `train.csv` (`image_features_trained: false`), photo
-   sliders and the local `<canvas>` photo analyzer act strictly as an advisory
-   shelter checklist without altering the ML probability.
+1. **Shelter Listing Urgency & Quality Optimizer (v2)**: Runs the exported v2
+   ensemble (`data/model_weights.json`, ~103 KB: multilingual TF-IDF text
+   logit + logistic + compact GBDT, Platt-calibrated) entirely client-side via
+   `fur_good_v2.js`, with Python-vs-JS parity `< 1e-6` across ASCII, CJK,
+   Malay and emoji text. Edits re-score instantly. Ranked tips come from real
+   counterfactual model deltas. Any local photo is analyzed on a Canvas (never
+   uploaded) and shown as quality meters plus retake tips. While
+   `image_features_trained: false`, these are heuristic coaching only and do not
+   change the probability. A model card section shows the v1 -> v2 ablation and
+   RescuerID GroupCV metrics.
 2. **Pure-Digital Care Micro-Sponsorship Card**: Explicitly labeled
    `[SIMULATED PAYMENT HOOK -- Demo Mode]`, zero physical merchandise or
    shipping, with transparent cost-to-shelter allocation math charging gateway
