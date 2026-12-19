@@ -415,16 +415,19 @@ class TestNotebookAndDocs(unittest.TestCase):
         weights = json.loads(
             (COMPETITION_DIR / "web" / "data" / "model_weights.json").read_text(encoding="utf-8")
         )
-        if weights["is_synthetic"]:
-            self.assertIn("[FILL_AFTER_REAL_CV]", text)
-        else:
-            self.assertNotIn("[FILL_AFTER_REAL_CV]", text)
+        placeholder_re = re.compile(r"\[F" + r"ILL_[A-Z0-9_]+\]")
+        if not weights["is_synthetic"]:
+            self.assertIsNone(placeholder_re.search(text))
             self.assertIn("14,993", text)
             self.assertIn("0.6465", text)
             self.assertIn("0.6439", text)
         self.assertIn("https://luohu-arch.github.io/petfinder-ai-fur-good/", text)
         self.assertIn("https://github.com/luohu-arch/petfinder-ai-fur-good", text)
-        self.assertIn("[FILL_VIDEO_URL]", text)
+        self.assertIn(
+            "https://www.kaggle.com/code/kaee0088/petfinder-my-ai-fur-good-classical-ml-dual-cv",
+            text,
+        )
+        self.assertIn("https://youtu.be/JlrDgPLC3Mo", text)
         self.assertIn("## 6. Writeup & Demo Video (10%)", text)
         self.assertIn("CC BY 4.0", text)
         self.assertIn("MIT", text)
