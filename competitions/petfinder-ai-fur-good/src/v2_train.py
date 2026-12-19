@@ -581,6 +581,21 @@ def _subgroups(records, labels, probs) -> Dict[str, Any]:
     return out
 
 
+def _fold_calibration_row(fold: int, parts: Mapping[str, Any], y_va, p_va) -> Dict[str, Any]:
+    return {
+        "fold": fold + 1,
+        "n_trees": parts["n_trees"],
+        "w_linear": parts["w"],
+        "platt_used": parts["platt_used"],
+        "platt_a": round(parts["a"], 4),
+        "platt_b": round(parts["b"], 4),
+        "ece": _metric_row(y_va.tolist(), p_va)["calibration_ece"],
+        "calibration_slope": round(calibration_slope(y_va, p_va), 4),
+        "mean_pred": round(float(np.mean(p_va)), 4),
+        "observed_rate": round(float(np.mean(y_va)), 4),
+    }
+
+
 def run_ablation(data: PreparedData, schemes: Sequence[str] = ("plain", "group"), log=print) -> Dict[str, Any]:
     results: Dict[str, Any] = {
         "stages": {}, "subgroups": {}, "tree_counts": {}, "tree_counts_image": {}, "blend_weights": {},
@@ -612,6 +627,7 @@ def run_ablation(data: PreparedData, schemes: Sequence[str] = ("plain", "group")
         trees_img: List[int] = []
         weights: List[float] = []
         fold_cal: List[Dict[str, Any]] = []
+        fold_cal_img: List[Dict[str, Any]] = []
         for fold, (tr, va) in enumerate(splits):
             names_i = vf.feature_names_for("interactions")
             lin = LinearModel().fit(data.matrix(names_i, tr), data.y[tr])
@@ -629,30 +645,21 @@ def run_ablation(data: PreparedData, schemes: Sequence[str] = ("plain", "group")
             trees.append(parts["n_trees"])
             weights.append(parts["w"])
             y_va = data.y[np.asarray(va)]
-            fold_cal.append({
-                "fold": fold + 1,
-                "n_trees": parts["n_trees"],
-                "w_linear": parts["w"],
-                "platt_used": parts["platt_used"],
-                "platt_a": round(parts["a"], 4),
-                "platt_b": round(parts["b"], 4),
-                "ece": _metric_row(y_va.tolist(), p_va)["calibration_ece"],
-                "calibration_slope": round(calibration_slope(y_va, p_va), 4),
-                "mean_pred": round(float(np.mean(p_va)), 4),
-                "observed_rate": round(float(np.mean(y_va)), 4),
-            })
+            fold_cal.append(_fold_calibration_row(fold, parts, y_va, p_va))
             if data.image_trained:
                 names_im = vf.feature_names_for("full", image_trained=True)
                 parts_im = fit_full_stack(data, names_im, tr, t_tr, scheme)
-                oof["full_image"][scheme][va] = predict_full_stack(
-                    parts_im, data.matrix(names_im, va, t_va, parts_im["img_medians"])
-                )
+                p_va_im = predict_full_stack(parts_im, data.matrix(names_im, va, t_va, parts_im["img_medians"]))
+                oof["full_image"][scheme][va] = p_va_im
                 trees_img.append(parts_im["n_trees"])
+                fold_cal_img.append(_fold_calibration_row(fold, parts_im, y_va, p_va_im))
             log(f"  [{scheme}] fold {fold + 1}/{len(splits)} done (trees={parts['n_trees']}, w_linear={parts['w']})")
         results["tree_counts"][scheme] = trees
         results["tree_counts_image"][scheme] = trees_img
         results["blend_weights"][scheme] = weights
         results["fold_calibration"][scheme] = fold_cal
+        if data.image_trained:
+            results.setdefault("fold_calibration_image", {})[scheme] = fold_cal_img
         log(f"[{scheme}CV] finished in {time.time() - t0:.1f}s")
 
     for s in stage_names:
@@ -726,6 +733,8 @@ def train_final_artifact(
         meta["cv_blend_weights"] = ablation["blend_weights"]
         meta["cv_tree_counts_image"] = ablation.get("tree_counts_image", {})
         meta["fold_calibration"] = ablation.get("fold_calibration", {})
+        if ablation.get("fold_calibration_image"):
+            meta["fold_calibration_image"] = ablation["fold_calibration_image"]
         meta["pooled_calibration_slope"] = ablation.get("pooled_calibration_slope", {})
 
     artifact: Dict[str, Any] = {
@@ -813,12 +822,37 @@ def format_ablation_markdown(ablation: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def format_cv_report(artifact: Mapping[str, Any], size_bytes: int) -> str:
-    """Full markdown CV report (docs/v2_cv_report.md) built only from artifact metadata."""
+def _fold_table(rows_by_scheme: Mapping[str, Sequence[Mapping[str, Any]]]) -> List[str]:
+    lines = [
+        "| CV | Fold | n_trees | w_linear | Platt used | Platt a | Platt b | ECE | Calibration slope | Mean pred | Observed rate |",
+        "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for scheme in ("plain", "group"):
+        for f in rows_by_scheme.get(scheme, []):
+            lines.append(
+                f"| {scheme} | {f['fold']} | {f['n_trees']} | {f['w_linear']} | {str(f['platt_used']).lower()} | "
+                f"{f['platt_a']} | {f['platt_b']} | {f['ece']:.4f} | {f['calibration_slope']:.4f} | "
+                f"{f['mean_pred']:.4f} | {f['observed_rate']:.4f} |"
+            )
+    return lines
+
+
+def format_cv_report(
+    artifact: Mapping[str, Any], size_bytes: int, provenance: Optional[Sequence[str]] = None
+) -> str:
+    """Full markdown CV report (docs/v2_cv_report.md) built only from artifact metadata.
+
+    Works for both no-photo and photo-trained artifacts. `provenance` adds
+    caller-supplied bullet lines (e.g. which run produced the artifact).
+    """
     m = artifact["metadata"]
     blend = artifact["blend"]
-    abl = {"stages": m["ablation"]}
+    stages = m["ablation"]
+    abl = {"stages": stages}
+    img = bool(artifact["image_features_trained"])
+    last = "full_image" if img else "full"
     head = "Official historical Kaggle `train.csv`" if not artifact["is_synthetic"] else "SYNTHETIC fixture data"
+    tree_key = "cv_tree_counts_image" if img else "cv_tree_counts"
     lines = [
         "# v2 Cross-Validation Report (auto-generated from the v2 training run)",
         "",
@@ -826,11 +860,14 @@ def format_cv_report(artifact: Mapping[str, Any], size_bytes: int) -> str:
         f"5-fold OOF, seed {m['seed']}; identical outer folds for every row. GroupCV: zero shared `RescuerID` between "
         "train and validation (asserted for outer and inner folds).",
         "",
+    ]
+    lines += [f"- {line}" for line in (provenance or [])]
+    lines += [
         f"- `local_train_images_present: {str(artifact['local_train_images_present']).lower()}` / "
-        f"`image_features_trained: {str(artifact['image_features_trained']).lower()}`",
+        f"`image_features_trained: {str(img).lower()}`",
         f"- Exported `web/data/model_weights.json`: {size_bytes:,} bytes; GBDT trees: {artifact['gbdt']['n_trees']} "
-        "(median of the GroupCV inner-CV choices), depth 3; scikit-learn "
-        f"{m['sklearn_version']}, numpy {m['numpy_version']}",
+        f"(median of the GroupCV inner-CV choices for the {'photo' if img else 'no-photo'} model), depth 3; "
+        f"scikit-learn {m['sklearn_version']}, numpy {m['numpy_version']}",
         "- Selection (per outer fold and for the final model): `n_trees` = argmin of the MEAN inner-CV staged log-loss "
         f"curve; blend weight on the logistic model chosen from {list(m['blend_grid'])} (floor 0.25) on pooled "
         "cross-fitted inner OOF logits; Platt fit on the same pooled OOF logits and kept only if its cross-fitted "
@@ -838,39 +875,56 @@ def format_cv_report(artifact: Mapping[str, Any], size_bytes: int) -> str:
         f"- Final model: w_linear={blend['w_linear']}, Platt a={blend['platt_a']}, b={blend['platt_b']} "
         f"(platt_used={str(m['final_platt_used']).lower()}; inner log-loss raw {m['final_inner_raw_logloss']} vs "
         f"Platt {m['final_inner_platt_logloss']})",
+    ]
+    if img:
+        meds = ", ".join(f"{k[4:]} {v:.4f}" for k, v in artifact["image_medians"].items())
+        lines.append(
+            "- Photo features: each listing's first photo (`<PetID>-1.jpg`), EXIF-transposed and area-averaged to <= 64 px; "
+            "listings with Photo Count > 0 but no loaded photo (and browser listings without an upload) use these "
+            f"training-median metrics: {meds}"
+        )
+    lines += [
         f"- Text vocabulary: top 2500 terms; a term is eligible only if listings from >= {m['text_min_rescuers_per_term']} "
         "distinct rescuers inside the training fold use it (hard floor on real data; drops personal sign-offs, names "
         "and contact fragments). Set for privacy, not tuned on CV.",
         f"- Native sklearn vs exported-JSON max |dp| (500 rows): {m['native_vs_export_max_abs_prob_diff']:.3e}",
-        f"- CV tree counts: plain {m['cv_tree_counts']['plain']}, group {m['cv_tree_counts']['group']}; "
-        f"blend weights: plain {m['cv_blend_weights']['plain']}, group {m['cv_blend_weights']['group']}",
+        f"- CV tree counts (no-photo stage): plain {m['cv_tree_counts']['plain']}, group {m['cv_tree_counts']['group']}",
+    ]
+    if img:
+        lines.append(
+            f"- CV tree counts (photo stage): plain {m[tree_key]['plain']}, group {m[tree_key]['group']}"
+        )
+    lines += [
+        f"- Blend weights (no-photo stage): plain {m['cv_blend_weights']['plain']}, group {m['cv_blend_weights']['group']}",
         "",
         "## Ablation",
         "",
         format_ablation_markdown(abl),
         "",
-        "## Per-fold calibration of the v2 export stage (outer validation folds)",
+        "## Per-fold calibration (outer validation folds)",
         "",
         "Calibration slope = logistic-regression slope of the outcome on logit(p); 1 is ideal, > 1 means the "
         "predictions are under-confident (too close to 0.5).",
         "",
-        "| CV | Fold | n_trees | w_linear | Platt used | Platt a | Platt b | ECE | Calibration slope | Mean pred | Observed rate |",
-        "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",
     ]
-    for scheme in ("plain", "group"):
-        for f in m["fold_calibration"][scheme]:
-            lines.append(
-                f"| {scheme} | {f['fold']} | {f['n_trees']} | {f['w_linear']} | {str(f['platt_used']).lower()} | "
-                f"{f['platt_a']} | {f['platt_b']} | {f['ece']:.4f} | {f['calibration_slope']:.4f} | "
-                f"{f['mean_pred']:.4f} | {f['observed_rate']:.4f} |"
-            )
+    if img and m.get("fold_calibration_image"):
+        lines += ["Photo stage (the exported model):", ""] + _fold_table(m["fold_calibration_image"]) + [""]
+    elif img:
+        lines += [
+            "Per-fold rows for the photo stage were not recorded by this run (only its pooled metrics below and the "
+            "ablation row above); the table shows the no-photo `full` stage from the same folds.",
+            "",
+        ]
+    lines += [f"{'No-photo `full` stage' if img else 'v2 export stage'}:", ""] + _fold_table(m["fold_calibration"])
     ps = m["pooled_calibration_slope"]
     lines += [
         "",
         f"Pooled OOF calibration slope: v1 plain {ps['v1_baseline']['plain']}, group {ps['v1_baseline']['group']}; "
-        f"v2 plain {ps['full']['plain']}, group {ps['full']['group']}.",
+        f"v2 ({'photo stage' if img else 'export stage'}) plain {ps[last]['plain']}, group {ps[last]['group']}.",
         "",
         "## Subgroup error analysis (threshold 0.5)",
+        "",
+        f"v2 columns use the {'photo (`full_image`)' if img else '`full`'} stage.",
         "",
         "| CV | Subgroup | Count | Observed slow rate | v1 error | v2 error | v1 mean pred | v2 mean pred | v1 AUC | v2 AUC |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -878,7 +932,7 @@ def format_cv_report(artifact: Mapping[str, Any], size_bytes: int) -> str:
     sg = m["subgroups"]
     for scheme in ("plain", "group"):
         for name, a in sg["v1_baseline"][scheme].items():
-            b = sg["full"][scheme][name]
+            b = sg[last][scheme][name]
             auc1 = f"{a['roc_auc']:.4f}" if "roc_auc" in a else "--"
             auc2 = f"{b['roc_auc']:.4f}" if "roc_auc" in b else "--"
             lines.append(
@@ -895,7 +949,9 @@ def format_cv_report(artifact: Mapping[str, Any], size_bytes: int) -> str:
         "  --report-md competitions/petfinder-ai-fur-good/docs/v2_cv_report.md",
         "```",
         "",
-        "The shipped trees come from scikit-learn `GradientBoostingClassifier`, so local and Kaggle runs share one backend.",
+        "Photo features are trained automatically when `train_images/` sits next to `train.csv` (or is attached on "
+        "Kaggle). The shipped trees come from scikit-learn `GradientBoostingClassifier`, so local and Kaggle runs "
+        "share one backend.",
     ]
     return "\n".join(lines) + "\n"
 

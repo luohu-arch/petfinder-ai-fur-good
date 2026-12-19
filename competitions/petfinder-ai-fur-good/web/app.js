@@ -508,7 +508,11 @@ if (typeof document !== "undefined") {
           res.image_features_trained ? "trained" : "heuristic coaching only"
         } | Blend: GBDT ${((1 - state.weights.blend.w_linear) * 100).toFixed(0)}% / logistic ${(
           state.weights.blend.w_linear * 100
-        ).toFixed(0)}% (Platt-calibrated) | Client-side JS`
+        ).toFixed(0)}% (${
+          state.weights.blend.platt_a === 0 && state.weights.blend.platt_b === 1
+            ? "no Platt: inner CV kept the raw blend"
+            : "Platt-calibrated"
+        }) | Client-side JS`
       : `Source: ${res.data_source} | Image ML: ${
           res.image_features_trained ? "active" : "advisory-only"
         } | Logit: ${res.raw_logit.toFixed(3)} | Client-side JS`;
@@ -866,18 +870,28 @@ if (typeof document !== "undefined") {
       const buf = window.FurGoodV2.imageElementToRgb(img, 64);
       const metrics = window.FurGoodV2.computeImageQuality(buf.rgb, buf.width, buf.height, buf.origWidth, buf.origHeight);
       const dt = performance.now() - t0;
+      const v2Ready = state.weights && isV2Artifact(state.weights);
+      const probBefore = v2Ready ? window.FurGoodV2.scoreV2(collectFormRecord(), state.weights, false).urgency_probability : null;
       state.photoMetrics = metrics;
+      const probAfter = v2Ready ? window.FurGoodV2.scoreV2(collectFormRecord(), state.weights, false).urgency_probability : null;
       const preview = byId("photo-preview");
       preview.src = state.photoUrl;
       preview.classList.remove("hidden");
-      // Uploading never edits listing fields: in heuristic-only mode the
-      // displayed adoption-risk estimate must stay exactly unchanged.
+      // Uploading never edits listing fields (Photo Count included). In
+      // heuristic-only mode the estimate stays exactly unchanged; with a
+      // photo-trained model the photo's quality metrics replace the
+      // training-median imputation (or the no-photo default) and re-score.
       const trained = state.weights && state.weights.image_features_trained === true;
+      const pct = (p) => `${(p * 100).toFixed(1)}%`;
+      const trainedMsg =
+        probBefore !== null && probAfter !== null
+          ? `Photo-quality features feed the photo-trained model: estimate ${pct(probBefore)} -> ${pct(probAfter)}.`
+          : "Photo-quality features feed the photo-trained model.";
       const photoCount = readNumberField("pet-photos", 0, 0, 30);
       const nudge =
         photoCount === 0 ? " Want Photo Count to include this photo? Update the Photo Count field yourself." : "";
       statusEl.textContent = `Analyzed locally in ${dt.toFixed(1)} ms (${buf.origWidth}x${buf.origHeight}, nothing uploaded). ${
-        trained ? "Photo features feed the trained model." : "Heuristic coaching only; adoption-risk estimate unchanged."
+        trained ? trainedMsg : "Heuristic coaching only; adoption-risk estimate unchanged."
       }${nudge}`;
       renderPhotoMeters(metrics);
       renderPrediction();
@@ -1054,13 +1068,13 @@ if (typeof document !== "undefined") {
       }
     }
 
-    // Show heuristic-only notice when the model was trained without historical photos
+    // At most one photo notice: heuristic-only (trained without historical
+    // photos) or photo-trained (estimate responds to the uploaded photo).
     const imgAdvisory = byId("img-advisory-note");
-    if (state.weights && state.weights.image_features_trained === false) {
-      imgAdvisory.classList.remove("hidden");
-    } else {
-      imgAdvisory.classList.add("hidden");
-    }
+    const imgTrained = byId("img-trained-note");
+    const photoTrained = Boolean(state.weights && state.weights.image_features_trained === true);
+    imgAdvisory.classList.toggle("hidden", !(state.weights && state.weights.image_features_trained === false));
+    imgTrained.classList.toggle("hidden", !photoTrained);
 
     updateAbuseStatusLine();
     renderCostDashboard();

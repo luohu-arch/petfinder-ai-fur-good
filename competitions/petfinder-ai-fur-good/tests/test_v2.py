@@ -53,6 +53,10 @@ GOLDEN_METRICS = {
 }
 WEB_DIR = COMPETITION_DIR / "web"
 WEIGHTS_PATH = WEB_DIR / "data" / "model_weights.json"
+# Real v2 bundle trained WITHOUT historical photos (image_features_trained: false);
+# keeps the heuristic-only (B1) regression path covered after the shipped bundle
+# became photo-trained.
+UNTRAINED_FIXTURE = COMPETITION_DIR / "tests" / "fixtures" / "v2_untrained_model_weights.json"
 FORBIDDEN_PATH_PATTERN = re.compile("|".join(re.escape(m) for m in ew.FORBIDDEN_PATH_MARKERS))
 
 MULTILINGUAL_DESCRIPTIONS = [
@@ -96,6 +100,31 @@ def _node_eval(script: str, payload) -> dict:
         cwd=str(COMPETITION_DIR),
     )
     return json.loads(proc.stdout)
+
+
+DOM_HARNESS = COMPETITION_DIR / "tests" / "js" / "dom_harness.js"
+# Form defaults used by tests/js/dom_harness.js, mapped exactly as web/app.js collectFormRecord().
+HARNESS_RECORD = {
+    "Type": 1, "Age": 24, "Breed1": 307, "Breed2": 307, "Gender": 1, "MaturitySize": 2, "FurLength": 2,
+    "Color1": 1, "Color2": 2, "Color3": 0, "Vaccinated": 2, "Dewormed": 2, "Sterilized": 2, "Health": 1,
+    "Quantity": 1, "Fee": 0, "VideoAmt": 0, "PhotoAmt": 0, "Description": "Friendly dog looking for a home.",
+}
+
+
+def _run_dom_harness(mode: str, weights_path: str = "", fallback_path: str = "", photos: str = "0") -> dict:
+    args = [NODE, str(DOM_HARNESS), str(WEB_DIR), mode, weights_path] + ([fallback_path] if fallback_path else [])
+    env = dict(os.environ, FG_PHOTOS=photos)
+    return json.loads(subprocess.run(args, capture_output=True, text=True, check=True, env=env).stdout)
+
+
+def _harness_photo_metrics() -> dict:
+    """Python replica of the harness canvas: 320x240 RGBA pattern -> area downsample -> metrics."""
+    w, h = 320, 240
+    rgb = []
+    for i in range(w * h):
+        rgb += [(i * 37) % 256, (i * 91) % 256, (i * 13) % 256]
+    small, tw, th = iq.area_downsample_rgb(rgb, w, h)
+    return iq.compute_quality_from_rgb(small, tw, th, w, h)
 
 
 # ---------------------------------------------------------------------------
@@ -213,9 +242,8 @@ class TestCommittedV2Artifact(unittest.TestCase):
         self.assertTrue(all(d < 0 for d in deltas))
 
     def test_photo_metrics_do_not_move_untrained_model(self) -> None:
-        art = _load_committed()
-        if art["image_features_trained"]:
-            self.skipTest("committed artifact was trained with photos")
+        art = json.loads(UNTRAINED_FIXTURE.read_text(encoding="utf-8"))
+        self.assertFalse(art["image_features_trained"])
         row = mp.generate_synthetic_dataset(n_samples=20, seed=8)[0]
         bad = dict(row, image_quality={k: 0.0 for k in vf.IMAGE_METRIC_KEYS})
         self.assertEqual(vf.score_v2(row, art, False)["urgency_probability"], vf.score_v2(bad, art, False)["urgency_probability"])
@@ -441,17 +469,24 @@ class TestReviewFixes(unittest.TestCase):
 
     HARNESS = COMPETITION_DIR / "tests" / "js" / "dom_harness.js"
 
-    def _harness(self, mode: str, weights_path: str = "") -> dict:
-        args = [NODE, str(self.HARNESS), str(WEB_DIR), mode] + ([weights_path] if weights_path else [])
-        return json.loads(subprocess.run(args, capture_output=True, text=True, check=True).stdout)
+    def _harness(self, mode: str, weights_path: str = "", fallback_path: str = "", photos: str = "0") -> dict:
+        return _run_dom_harness(mode, weights_path, fallback_path, photos)
 
     @unittest.skipUnless(NODE, "Node.js not installed")
     def test_b1_photo_upload_never_changes_heuristic_estimate(self) -> None:
-        if _load_committed()["image_features_trained"]:
-            self.skipTest("committed artifact trained with photos")
-        for mode in ("ok", "fail"):
-            out = self._harness(mode)
+        art = json.loads(UNTRAINED_FIXTURE.read_text(encoding="utf-8"))
+        self.assertFalse(art["image_features_trained"])
+        with tempfile.TemporaryDirectory() as tmp:
+            fb = Path(tmp) / "fallback_bundle.js"
+            cost = json.loads((WEB_DIR / "data" / "cost_summary.json").read_text(encoding="utf-8"))
+            ew.write_fallback_bundle(art, cost, fb)
+            runs = {(m, ph): self._harness(m, str(UNTRAINED_FIXTURE), str(fb), ph) for m in ("ok", "fail") for ph in ("0", "3")}
+        for (mode, photos), out in runs.items():
             self.assertTrue(out["before"].endswith("%"))
+            self.assertFalse(out["advisoryHidden"], mode)
+            self.assertTrue(out["trainedNoteHidden"], mode)
+            self.assertIn("heuristic coaching only", out["scoreMeta"])
+            self.assertEqual(out["injectedScripts"], ["data/fallback_bundle.js"] if mode == "fail" else [])
             self.assertEqual(out["before"], out["after"], mode)
             self.assertEqual(out["photosBefore"], out["photosAfter"], mode)
             self.assertIn("estimate unchanged", out["status"])
@@ -576,6 +611,126 @@ class TestReviewFixes(unittest.TestCase):
         self.assertEqual(strict.min_rescuers, 25)
         self.assertTrue(strict.strict_privacy)
         self.assertFalse(lax.strict_privacy)
+
+
+@unittest.skipUnless(NODE, "Node.js not installed")
+class TestPhotoTrainedShippedBundle(unittest.TestCase):
+    """Shipped bundle trained on real historical photos (public Kaggle Notebook Version 2)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.art = _load_committed()
+        if not cls.art["image_features_trained"]:  # pragma: no cover - guards a future untrained re-export
+            raise unittest.SkipTest("shipped bundle is not photo-trained")
+
+    def test_shipped_bundle_audit(self) -> None:
+        art = self.art
+        self.assertEqual(art["schema_version"], "2.0")
+        self.assertFalse(art["is_synthetic"])
+        self.assertEqual(art["data_source"], "kaggle_historical_csv")
+        self.assertTrue(art["local_train_images_present"])
+        self.assertEqual(art["gbdt"]["n_trees"], len(art["gbdt"]["trees"]))
+        self.assertGreaterEqual(art["blend"]["w_linear"], 0.25)
+
+        def depth(tree, i=0):
+            node = tree[i]
+            return 0 if not isinstance(node, list) else 1 + max(depth(tree, node[2]), depth(tree, node[3]))
+
+        self.assertLessEqual(max(depth(t) for t in art["gbdt"]["trees"]), 3)
+        meds = art["image_medians"]
+        self.assertEqual(set(meds), set(vf.IMAGE_METRIC_KEYS))
+        self.assertTrue(all(isinstance(v, float) and 0.0 <= v <= 1.0 for v in meds.values()))
+        abl = art["metadata"]["ablation"]["full_image"]
+        self.assertGreater(abl["group"]["roc_auc"], art["metadata"]["ablation"]["v1_baseline"]["group"]["roc_auc"])
+        pii = re.compile(r"@|https?://|www\.|\d{7,}|\b[0-9a-fA-F]{32}\b")
+        for term in art["text_model"]["vocab"]:
+            self.assertIsNone(pii.search(str(term[0] if isinstance(term, list) else term)))
+
+    def test_upload_updates_estimate_exactly_and_never_edits_photo_count(self) -> None:
+        metrics = _harness_photo_metrics()
+        for photos in ("0", "3"):
+            rec = dict(HARNESS_RECORD, PhotoAmt=int(photos))
+            p_before = vf.score_v2(rec, self.art, False)["urgency_probability"]
+            p_after = vf.score_v2(dict(rec, image_quality=metrics), self.art, False)["urgency_probability"]
+            self.assertNotEqual(f"{p_before * 100:.1f}%", f"{p_after * 100:.1f}%")
+            for mode in ("ok", "fail"):
+                out = _run_dom_harness(mode, photos=photos)
+                key = (mode, photos)
+                self.assertEqual(out["photosBefore"], photos, key)
+                self.assertEqual(out["photosAfter"], photos, key)
+                self.assertEqual(out["before"], f"{p_before * 100:.1f}%", key)
+                self.assertEqual(out["after"], f"{p_after * 100:.1f}%", key)
+                self.assertIn(f"{p_before * 100:.1f}% -> {p_after * 100:.1f}%", out["status"])
+                self.assertTrue(out["advisoryHidden"], key)
+                self.assertFalse(out["trainedNoteHidden"], key)
+                self.assertIn("Photo ML: trained", out["scoreMeta"])
+                self.assertIn("no Platt", out["scoreMeta"])
+                self.assertEqual(out["injectedScripts"], ["data/fallback_bundle.js"] if mode == "fail" else [], key)
+
+    def test_trained_note_text_matches_shipped_provenance(self) -> None:
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="img-trained-note"', html)
+        self.assertIn("14,652 of 14,993", html)
+        self.assertEqual(self.art["metadata"]["n_samples"], 14993)
+
+    def test_cv_report_renders_for_photo_trained_and_untrained_bundles(self) -> None:
+        trained = vt.format_cv_report(self.art, len(WEIGHTS_PATH.read_bytes()), ["provenance line"])
+        self.assertIn("- provenance line", trained)
+        self.assertIn("`image_features_trained: true`", trained)
+        self.assertIn("v2 columns use the photo (`full_image`) stage.", trained)
+        self.assertIn("| + real historical image-quality features | 0.7074 |", trained)
+        self.assertIn(f"{len(WEIGHTS_PATH.read_bytes()):,} bytes", trained)
+        untrained = vt.format_cv_report(json.loads(UNTRAINED_FIXTURE.read_text(encoding="utf-8")), 118983)
+        self.assertIn("`image_features_trained: false`", untrained)
+        self.assertIn("n/a (no local `train_images/`)", untrained)
+        shipped_doc = (COMPETITION_DIR / "docs" / "v2_cv_report.md").read_text(encoding="utf-8")
+        self.assertEqual(shipped_doc.split("\n- `local_train_images_present")[1], trained.split("\n- `local_train_images_present")[1])
+
+    def test_i5_median_imputation_python_js_identical(self) -> None:
+        art = self.art
+        meds = art["image_medians"]
+        rows = []
+        for photos in (0, 1, 4):
+            rows.append(dict(HARNESS_RECORD, PhotoAmt=photos))
+            rows.append(dict(HARNESS_RECORD, PhotoAmt=photos, image_quality=dict(meds)))
+            rows.append(dict(HARNESS_RECORD, PhotoAmt=photos, image_quality=_harness_photo_metrics()))
+        js = _node_eval(
+            "const fs=require('fs');const v2=require('./web/fur_good_v2.js');"
+            "const p=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify(p.rows.map(r=>v2.scoreV2(r,p.art,false).urgency_probability)));",
+            {"rows": rows, "art": art},
+        )
+        py = [vf.score_v2(r, art, False)["urgency_probability"] for r in rows]
+        self.assertLess(max(abs(a - b) for a, b in zip(py, js)), 1e-12)
+        # PhotoAmt > 0 without upload == explicit training medians; PhotoAmt == 0 -> img_present 0.
+        self.assertEqual(py[3], py[4])
+        self.assertEqual(py[6], py[7])
+        self.assertNotEqual(py[0], py[1])
+        self.assertEqual(vf.image_feature_values(rows[0], meds)["img_present"], 0.0)
+
+
+class TestNotebookSourceSync(unittest.TestCase):
+    """The standalone notebook embeds src/ modules; they must match the repo byte for byte."""
+
+    def test_embedded_src_matches_repo(self) -> None:
+        import ast
+        import base64
+        import zlib
+
+        nb = json.loads((COMPETITION_DIR / "notebooks" / "petfinder_ai_fur_good_pipeline.ipynb").read_text(encoding="utf-8"))
+        embedded = None
+        for cell in nb["cells"]:
+            if cell["cell_type"] != "code":
+                continue
+            tree = ast.parse("".join(cell["source"]))
+            for node in tree.body:
+                if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "EMBEDDED_SRC_B64" for t in node.targets):
+                    embedded = ast.literal_eval(node.value)
+        self.assertIsNotNone(embedded)
+        for name in ("model_pipeline.py", "v2_train.py", "v2_features.py", "image_quality.py", "export_weights.py"):
+            self.assertIn(name, embedded)
+        for name, blob in embedded.items():
+            self.assertEqual(zlib.decompress(base64.b64decode(blob)), (COMPETITION_DIR / "src" / name).read_bytes(), name)
 
 
 class TestGoldenImagePipeline(unittest.TestCase):

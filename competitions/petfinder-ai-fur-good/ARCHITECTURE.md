@@ -20,9 +20,10 @@ pure-digital fundraising workflow:
    features only when pre-extracted training image metrics exist).
 2. **Generates an Actionable Listing Checklist** (deterministic linear
    attributions -> concrete shelter tips such as adding vaccination details,
-   expanding brief bios, or uploading more photos; plus an optional local
-   browser `<canvas>` photo analyzer acting strictly as an advisory checklist
-   when `image_features_trained: false`).
+   expanding brief bios, or uploading more photos; plus a local browser
+   `<canvas>` photo analyzer whose quality metrics feed the photo-trained v2
+   model, or act strictly as an advisory checklist when
+   `image_features_trained: false`).
 3. **Publishes a Pure-Digital Care-Goal Micro-Page** where donors fund digital
    care milestones (vaccination micro-grant, spay/neuter digital voucher,
    30-day senior shelter care pool) with transparent progress tracking and
@@ -58,7 +59,7 @@ scraping of `petfinder.my`.
 |  [4] Regularized Classical Model + Baseline + Honest Error Audit  |
 |          |                                                        |
 |          v                                                        |
-|  Compact Export: web/data/model_weights.json (v2, ~119 KB)        |
+|  Compact Export: web/data/model_weights.json (v2, ~134 KB)        |
 |                + web/data/cost_summary.json                       |
 +------------------------------+------------------------------------+
                                |
@@ -71,8 +72,8 @@ scraping of `petfinder.my`.
 |  - Hosted on static CDN (Cloudflare Pages / GitHub Pages)         |
 |  - Browser-side JS linear scoring using model_weights.json        |
 |    => $0 per-request inference cost; immune to token-bill spikes  |
-|  - Optional local browser <canvas> photo check (advisory-only     |
-|    when model is tabular-trained, never distorting ML logit)      |
+|  - Optional local browser <canvas> photo check (feeds the photo-  |
+|    trained model; advisory-only if trained without photos)        |
 |  - Shelter Listing Optimizer -> Urgency Score + Feature Bars      |
 |  - Shareable Digital Care-Goal Micro-Page                         |
 |    * Clearly labeled [SIMULATED PAYMENT HOOK -- Demo Mode]        |
@@ -95,7 +96,7 @@ scraping of `petfinder.my`.
 | **Data Science & Modeling (30%)** | Leak-guarded Plain & `RescuerID`-Grouped Stratified K-Fold CV, Majority Prior baseline comparison, ROC-AUC + Macro-F1 + Brier + ECE + subgroup error analysis | Honest, reproducible modeling embedded directly in the user product |
 | **Impact & Viability (30%)** | Pure-digital care milestones with shelter-directed allocation + edge-enforced sliding-window/Turnstile anti-abuse architecture | Clear value proposition for donors & sponsors without logistics overhead |
 | **Functionality & UX (20%)** | Instant (<50 ms) client-side scoring verified for Python-vs-JS parity across ASCII/CJK/Malay/emoji inputs, strict CSP, fail-closed synthetic banner | Reliable interactive demo with zero cold-start latency |
-| **Operating Cost & Margin (10%)** | Static CDN + compact v2 JSON (~119 KB, budget 350 KB) + free-tier edge webhook/guard (`src/cost_model.py`) | **$1.50/mo** at 1,000 MAU (**94.10%** donor-only margin; 85.5% cheaper than Low-Cost LLM, 98.5% cheaper than Premium LLM) |
+| **Operating Cost & Margin (10%)** | Static CDN + compact v2 JSON (~134 KB, budget 350 KB) + free-tier edge webhook/guard (`src/cost_model.py`) | **$1.50/mo** at 1,000 MAU (**94.10%** donor-only margin; 85.5% cheaper than Low-Cost LLM, 98.5% cheaper than Premium LLM) |
 | **Writeup & Demo Video (10%)** | Deterministic reports generated directly from `model_pipeline.py` and `cost_model.py` | Every number in the <=1,500-word Writeup and <=3-min video is reproducible |
 
 ## 4. Target Definition & Feature Groups
@@ -156,7 +157,7 @@ Full numbers: `docs/v2_cv_report.md`. Modules:
 | `web/fur_good_v2.js` | Line-for-line JS mirror of the two stdlib modules + Canvas downsampling | none |
 
 - **Nested leakage control**: the TF-IDF vocabulary, IDF, top-K pruning and text model are fit per training fold; training-fold text logits come from an inner K-fold using the same scheme (RescuerID-grouped inside GroupCV). Inner K-fold cross-fitting picks the GBDT tree count (mean staged-loss curve), the blend weight and Platt calibration (kept only if it lowers inner log-loss). Zero RescuerID overlap is asserted on every outer and inner group split.
-- **Export**: compact JSON (~119 KB; budget 350 KB) holds the text vocabulary `[idf, coef]` (terms used by >= 25 distinct rescuers only, a privacy floor), the scaler and logistic weights, 141 depth-3 trees (`float32(x) <= threshold`, matching sklearn), the blend (logistic weight >= 0.25) and Platt parameters (identity unless inner CV improves), training-median photo metrics, and counterfactual templates. Inference costs $0 per request, so the static target stays at **$1.50 / 1,000 MAU**.
+- **Export**: compact JSON (~134 KB; budget 350 KB) holds the text vocabulary `[idf, coef]` (terms used by >= 25 distinct rescuers only, a privacy floor), the scaler and logistic weights, 189 depth-3 trees (`float32(x) <= threshold`, matching sklearn), the blend (logistic weight >= 0.25) and Platt parameters (identity unless inner CV improves), training-median photo metrics, and counterfactual templates. Inference costs $0 per request, so the static target stays at **$1.50 / 1,000 MAU**.
 - **Parity**: tests assert Python-vs-JS `max_abs_diff < 1e-6` on text logits, tree sums, calibrated probabilities, counterfactual deltas, tokens/cues and image metrics (observed ~1e-16).
-- **Photos**: `image_features_trained` is `true` only when real `train_images/` are loaded during training (the Kaggle notebook does this automatically). Otherwise the browser photo meters are labelled heuristic coaching and never change the probability.
+- **Photos**: `image_features_trained` is `true` only when real `train_images/` are loaded during training (the Kaggle notebook does this automatically). The shipped bundle is photo-trained: public Kaggle Notebook Version 2 (3,847 s CPU) loaded 14,652 of 14,993 primary photos, and the 133,685-byte export ships unchanged. An uploaded photo re-scores the listing; without an upload, Photo Count > 0 uses training-median photo metrics. Uploading never edits Photo Count. With a bundle trained without photos, the meters are heuristic coaching and never change the probability.
 - **Environments**: `python3 -m unittest discover -s competitions/petfinder-ai-fur-good/tests` runs the stdlib tests, including JS parity on the committed artifact; ML training tests are skipped there. `.venv/bin/python -m unittest ...` runs everything.

@@ -2,9 +2,11 @@
 /**
  * Minimal stubbed DOM for regression tests of web/app.js + web/fur_good_v2.js.
  *
- * Usage: node dom_harness.js <web_dir> <fetch_mode: ok|fail> [weights_override.json]
+ * Usage: node dom_harness.js <web_dir> <fetch_mode: ok|fail> [weights_override.json|""] [fallback_override.js]
+ *   env FG_PHOTOS sets the initial Photo Count field (default "0").
  * Prints JSON with the displayed probability before/after a simulated local
- * photo upload, the Photo Count field, status text and fallback-injection info.
+ * photo upload, the Photo Count field, status text, photo-notice visibility
+ * and fallback-injection info.
  */
 const fs = require("fs");
 const path = require("path");
@@ -13,6 +15,7 @@ const vm = require("vm");
 const webDir = process.argv[2];
 const fetchMode = process.argv[3] || "ok";
 const weightsOverride = process.argv[4] ? fs.readFileSync(process.argv[4], "utf8") : null;
+const fallbackOverride = process.argv[5] || null;
 
 const els = {};
 const listeners = {};
@@ -20,7 +23,7 @@ const injectedScripts = [];
 const defaults = {
   "pet-type": "1", "pet-age": "24", "pet-breed": "mixed", "pet-gender": "1", "pet-size": "2",
   "pet-vaccinated": "2", "pet-dewormed": "2", "pet-sterilized": "2", "pet-health": "1",
-  "pet-fee": "0", "pet-quantity": "1", "pet-photos": "0", "pet-video": "0", "pet-fur": "2",
+  "pet-fee": "0", "pet-quantity": "1", "pet-photos": process.env.FG_PHOTOS || "0", "pet-video": "0", "pet-fur": "2",
   "pet-colors": "2", "pet-desc": "Friendly dog looking for a home.", "pet-label": "Dog",
   "sponsor-match": "0.15", "pledge-amount": "12",
 };
@@ -29,14 +32,15 @@ let ctx;
 function mkEl(id, tag) {
   const el = {
     id, tagName: tag || "div", value: "", textContent: "", innerHTML: "", style: {}, dataset: {}, children: [],
-    classList: { add() {}, remove() {} },
+    classes: new Set(["hidden"]),
     options: [{ text: "Vaccination", dataset: { goal: "60", amount: "12" } }], selectedIndex: 0,
     appendChild(c) {
       this.children.push(c);
       if (c.tagName === "script" && c.src) {
         injectedScripts.push(c.src);
         setTimeout(() => {
-          vm.runInContext(fs.readFileSync(path.join(webDir, c.src), "utf8"), ctx, { filename: c.src });
+          const src = c.src === "data/fallback_bundle.js" && fallbackOverride ? fallbackOverride : path.join(webDir, c.src);
+          vm.runInContext(fs.readFileSync(src, "utf8"), ctx, { filename: c.src });
           if (c.onload) c.onload();
         }, 0);
       }
@@ -57,6 +61,16 @@ function mkEl(id, tag) {
         },
       };
     },
+  };
+  el.classList = {
+    add(c) { el.classes.add(c); },
+    remove(c) { el.classes.delete(c); },
+    toggle(c, force) {
+      const on = force === undefined ? !el.classes.has(c) : Boolean(force);
+      if (on) el.classes.add(c); else el.classes.delete(c);
+      return on;
+    },
+    contains(c) { return el.classes.has(c); },
   };
   return el;
 }
@@ -111,6 +125,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     photosAfter: els["pet-photos"].value,
     status: els["local-photo-status"].textContent,
     meters: els["photo-meters"].children.length,
+    advisoryHidden: els["img-advisory-note"].classes.has("hidden"),
+    trainedNoteHidden: els["img-trained-note"].classes.has("hidden"),
+    scoreMeta: els["score-meta"].textContent,
     injectedScripts,
   }));
 })();
