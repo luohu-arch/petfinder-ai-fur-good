@@ -344,6 +344,65 @@ class TestNotebookAndDocs(unittest.TestCase):
                 for p in fake_input.rglob("*"):
                     os.chmod(p, stat.S_IRWXU if p.is_dir() else stat.S_IRUSR | stat.S_IWUSR)
 
+    def test_notebook_standalone_offline_without_repo_src(self) -> None:
+        """Runs notebook in isolated temp dir with NO repo src/ and ONLY mock Kaggle train.csv."""
+        nb_path = COMPETITION_DIR / "notebooks" / "petfinder_ai_fur_good_pipeline.ipynb"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            fake_input = tmp / "kaggle_input"
+            fake_working = tmp / "kaggle_working"
+            fake_working.mkdir(parents=True)
+
+            # ONLY mock /kaggle/input/petfinder-adoption-prediction/train/train.csv (NO src/ anywhere!)
+            train_dir = fake_input / "petfinder-adoption-prediction" / "train"
+            train_dir.mkdir(parents=True)
+            rows = mp.generate_synthetic_dataset(n_samples=60, seed=29)
+            for r in rows:
+                for col in ("ImageBrightness", "ImageSharpness", "ImageAspectRatio"):
+                    r.pop(col, None)
+            with (train_dir / "train.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(rows)
+
+            for p in sorted(fake_input.rglob("*"), reverse=True):
+                os.chmod(p, stat.S_IRUSR | stat.S_IXUSR if p.is_dir() else stat.S_IRUSR)
+            os.chmod(fake_input, stat.S_IRUSR | stat.S_IXUSR)
+
+            try:
+                runner = (
+                    "import json, sys; from pathlib import Path; "
+                    "nb = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); "
+                    "ns = {}; "
+                    "[exec(''.join(c['source']), ns) for c in nb['cells'] if c['cell_type'] == 'code']"
+                )
+                env = dict(os.environ)
+                env["KAGGLE_INPUT_ROOT"] = str(fake_input)
+                env["KAGGLE_WORKING_ROOT"] = str(fake_working)
+                env["PYTHONDONTWRITEBYTECODE"] = "1"
+                proc = subprocess.run(
+                    [sys.executable, "-c", runner, str(nb_path)],
+                    cwd=str(fake_working),
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+                self.assertIn("mode=standalone_materialized", proc.stdout)
+                self.assertIn("[REAL DATA MODE]", proc.stdout)
+                self.assertIsNone(FORBIDDEN_PATH_PATTERN.search(proc.stdout))
+                self.assertTrue((fake_working / "petfinder_src" / "src" / "model_pipeline.py").exists())
+                exported = fake_working / "web_data" / "model_weights.json"
+                self.assertTrue(exported.exists())
+                parsed = json.loads(exported.read_text(encoding="utf-8"))
+                self.assertEqual(parsed["data_source"], "kaggle_historical_csv")
+                self.assertFalse(parsed["is_synthetic"])
+                self.assertFalse(parsed["image_features_trained"])
+            finally:
+                os.chmod(fake_input, stat.S_IRWXU)
+                for p in fake_input.rglob("*"):
+                    os.chmod(p, stat.S_IRWXU if p.is_dir() else stat.S_IRUSR | stat.S_IWUSR)
+
     def test_writeup_word_count_and_compliance_markers(self) -> None:
         writeup_path = COMPETITION_DIR / "docs" / "writeup_draft.md"
         self.assertTrue(writeup_path.exists())
