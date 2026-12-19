@@ -1,0 +1,1345 @@
+#!/usr/bin/env python3
+"""Offline classical ML pipeline for PetFinder.my - AI Fur Good.
+
+Stdlib-first implementation (Python 3.9+) with optional numpy and scikit-learn
+acceleration when installed. Designed for strict anti-leakage validation,
+deterministic Stratified K-Fold CV, honest error analysis, and compact JSON
+weight export for static-hosted low-cost deployment.
+
+When `data/raw/train.csv` is not yet present locally, the CLI falls back to a
+clearly tagged synthetic verification fixture strictly for offline pipeline
+testing (never to be reported as real competition results).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import random
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+try:
+    import numpy as _np  # type: ignore
+
+    NUMPY_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional dependency
+    _np = None
+    NUMPY_AVAILABLE = False
+
+try:
+    from sklearn.linear_model import LogisticRegression as _SklearnLR  # type: ignore
+
+    SKLEARN_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional dependency
+    _SklearnLR = None
+    SKLEARN_AVAILABLE = False
+
+
+SYNTHETIC_DISCLAIMER = (
+    "SYNTHETIC FIXTURE DATA -- FOR OFFLINE PIPELINE VERIFICATION ONLY. "
+    "DO NOT REPORT AS REAL COMPETITION RESULTS."
+)
+
+TARGET_COLUMN = "AdoptionSpeed"
+VALID_ADOPTION_SPEEDS = frozenset({0, 1, 2, 3, 4})
+
+CORE_REQUIRED_COLUMNS: Tuple[str, ...] = (
+    "Type",
+    "Age",
+    "Breed1",
+    "Breed2",
+    "Gender",
+    "MaturitySize",
+    "FurLength",
+    "Vaccinated",
+    "Dewormed",
+    "Sterilized",
+    "Health",
+    "Quantity",
+    "Fee",
+    "VideoAmt",
+    "PhotoAmt",
+    "Description",
+)
+
+REQUIRED_NUMERIC_COLUMNS: Tuple[str, ...] = (
+    "Type",
+    "Age",
+    "Breed1",
+    "Breed2",
+    "Gender",
+    "MaturitySize",
+    "FurLength",
+    "Vaccinated",
+    "Dewormed",
+    "Sterilized",
+    "Health",
+    "Quantity",
+    "Fee",
+    "VideoAmt",
+    "PhotoAmt",
+)
+
+FEATURE_NAMES: Tuple[str, ...] = (
+    # Tabular pet signals
+    "is_dog",
+    "age_months_log",
+    "is_puppy_kitten",
+    "is_senior",
+    "is_mixed_breed",
+    "is_male",
+    "size_large",
+    "medical_ready_score",
+    "health_needs_care",
+    "fee_log",
+    "is_free",
+    "quantity_log",
+    "has_video",
+    "photo_count_log",
+    "has_no_photo",
+    # Text readability & listing quality signals
+    "desc_char_len_log",
+    "desc_word_count_log",
+    "desc_sentence_count",
+    "desc_avg_word_len",
+    "desc_avg_sentence_len",
+    "desc_readability_score",
+    "desc_has_cta",
+    "desc_has_medical_detail",
+    "desc_upper_ratio",
+    "desc_is_missing",
+    # Cheap image-quality signals (optional sidecar metrics with graceful fallback)
+    "img_brightness_dev",
+    "img_sharpness_norm",
+    "img_aspect_penalty",
+    "has_image_metrics",
+)
+
+CTA_PATTERN = re.compile(
+    r"\b(adopt|foster|sponsor|help|home|rescue|care|forever|shelter|donate|family)\b",
+    re.IGNORECASE,
+)
+MEDICAL_PATTERN = re.compile(
+    r"\b(vaccin\w*|deworm\w*|steriliz\w*|spay\w*|neuter\w*|vet\w*|healthy|microchip\w*)\b",
+    re.IGNORECASE,
+)
+WORD_PATTERN = re.compile(r"[A-Za-z0-9']+")
+SENTENCE_SPLIT_PATTERN = re.compile(r"[.!?]+")
+
+DEFAULT_RAW_TRAIN_PATH = (
+    Path(__file__).resolve().parent.parent / "data" / "raw" / "train.csv"
+)
+
+
+class SchemaValidationError(ValueError):
+    """Raised when input dataset rows violate expected PetFinder schema rules."""
+
+
+class LeakageError(ValueError):
+    """Raised when identifier, target, or post-outcome columns enter features."""
+
+
+class AntiLeakageGuard:
+    """Blocks IDs, target columns, and post-outcome fields from entering modeling."""
+
+    FORBIDDEN_EXACT = frozenset(
+        {
+            "petid",
+            "name",
+            "rescuerid",
+            "adoptionspeed",
+            "urgencytarget",
+            "high_urgency",
+            "donationoutcome",
+            "postadoptionstatus",
+            "actualfundsraised",
+            "matcheddonorid",
+        }
+    )
+
+    FORBIDDEN_PREFIXES: Tuple[str, ...] = (
+        "target_",
+        "label_",
+        "leak_",
+        "post_",
+        "future_",
+        "actual_",
+        "outcome_",
+    )
+
+    FORBIDDEN_SUBSTRINGS: Tuple[str, ...] = (
+        "leakage",
+        "ground_truth",
+        "payout",
+    )
+
+    @classmethod
+    def is_forbidden(cls, column_name: str) -> bool:
+        normalized = column_name.strip().lower()
+        if normalized in cls.FORBIDDEN_EXACT:
+            return True
+        if any(normalized.startswith(prefix) for prefix in cls.FORBIDDEN_PREFIXES):
+            return True
+        if any(sub in normalized for sub in cls.FORBIDDEN_SUBSTRINGS):
+            return True
+        return False
+
+    @classmethod
+    def assert_no_leakage(cls, feature_names: Sequence[str]) -> None:
+        offending = [col for col in feature_names if cls.is_forbidden(col)]
+        if offending:
+            raise LeakageError(
+                f"Blocked forbidden/leaky feature columns: {', '.join(offending)}"
+            )
+
+    @classmethod
+    def strip_leaky_columns(cls, row: Mapping[str, Any]) -> Dict[str, Any]:
+        return {
+            key: value for key, value in row.items() if not cls.is_forbidden(str(key))
+        }
+
+
+def _parse_float(value: Any, default: float = 0.0, strict: bool = False) -> float:
+    if value is None or value == "":
+        if strict:
+            raise SchemaValidationError("Missing required numeric value")
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        if strict:
+            raise SchemaValidationError(f"Non-numeric value: {value!r}") from exc
+        return default
+    if not math.isfinite(parsed):
+        if strict:
+            raise SchemaValidationError(f"Non-finite numeric value: {value!r}")
+        return default
+    return parsed
+
+
+def _parse_optional_float(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def adoption_speed_to_urgency(adoption_speed: Any) -> int:
+    """Maps PetFinder AdoptionSpeed (0..4) to binary high-urgency target.
+
+    AdoptionSpeed 3 (31-90 days) and 4 (unadopted at 100 days) represent slow-
+    adoption pets with the highest need for listing optimization and digital
+    care sponsorship (`1`). AdoptionSpeed 0-2 map to `0`.
+    """
+    try:
+        speed_float = float(adoption_speed)
+    except (TypeError, ValueError) as exc:
+        raise SchemaValidationError(
+            f"Invalid AdoptionSpeed value: {adoption_speed!r}"
+        ) from exc
+    if not math.isfinite(speed_float) or int(speed_float) != speed_float:
+        raise SchemaValidationError(
+            f"AdoptionSpeed must be an integer in 0..4, got {adoption_speed!r}"
+        )
+    speed = int(speed_float)
+    if speed not in VALID_ADOPTION_SPEEDS:
+        raise SchemaValidationError(
+            f"AdoptionSpeed must be in 0..4, got {speed!r}"
+        )
+    return 1 if speed >= 3 else 0
+
+
+def validate_schema(
+    records: Sequence[Mapping[str, Any]], require_target: bool = True
+) -> None:
+    """Validates core PetFinder schema integrity before feature extraction."""
+    if not records:
+        raise SchemaValidationError("Dataset must contain at least one record.")
+
+    required = list(CORE_REQUIRED_COLUMNS)
+    if require_target:
+        required.append(TARGET_COLUMN)
+
+    for idx, row in enumerate(records):
+        missing = [col for col in required if col not in row]
+        if missing:
+            raise SchemaValidationError(
+                f"Row {idx} missing required columns: {', '.join(missing)}"
+            )
+        for num_col in REQUIRED_NUMERIC_COLUMNS:
+            try:
+                _parse_float(row.get(num_col), strict=True)
+            except SchemaValidationError as exc:
+                raise SchemaValidationError(
+                    f"Row {idx} invalid numeric column '{num_col}': {exc}"
+                ) from exc
+        if require_target:
+            try:
+                adoption_speed_to_urgency(row.get(TARGET_COLUMN))
+            except SchemaValidationError as exc:
+                raise SchemaValidationError(f"Row {idx}: {exc}") from exc
+
+
+def stratified_kfold_indices(
+    labels: Sequence[int], n_splits: int = 5, seed: int = 42
+) -> List[Tuple[List[int], List[int]]]:
+    """Deterministic Stratified K-Fold splitter with zero train/val overlap."""
+    if n_splits < 2:
+        raise ValueError(f"n_splits must be >= 2, got {n_splits}")
+    if len(labels) < n_splits:
+        raise ValueError(
+            f"Number of samples ({len(labels)}) must be >= n_splits ({n_splits})"
+        )
+
+    by_class: Dict[int, List[int]] = defaultdict(list)
+    for idx, label in enumerate(labels):
+        by_class[int(label)].append(idx)
+
+    for cls_label, indices in sorted(by_class.items()):
+        if len(indices) < n_splits:
+            raise ValueError(
+                f"Class {cls_label} has {len(indices)} samples, fewer than n_splits={n_splits}"
+            )
+
+    rng = random.Random(seed)
+    folds: List[List[int]] = [[] for _ in range(n_splits)]
+    for cls_label in sorted(by_class.keys()):
+        cls_indices = list(by_class[cls_label])
+        rng.shuffle(cls_indices)
+        for pos, sample_idx in enumerate(cls_indices):
+            folds[pos % n_splits].append(sample_idx)
+
+    splits: List[Tuple[List[int], List[int]]] = []
+    for val_fold_idx in range(n_splits):
+        val_indices = sorted(folds[val_fold_idx])
+        val_set = set(val_indices)
+        train_indices = [i for i in range(len(labels)) if i not in val_set]
+        splits.append((train_indices, val_indices))
+    return splits
+
+
+def extract_raw_features(row: Mapping[str, Any]) -> Dict[str, float]:
+    """Extracts tabular, text readability, and cheap image-quality features.
+
+    Strictly strips all forbidden/leaky columns before touching any values.
+    """
+    safe_row = AntiLeakageGuard.strip_leaky_columns(row)
+
+    pet_type = _parse_float(safe_row.get("Type"), default=1.0)
+    age = max(0.0, _parse_float(safe_row.get("Age"), default=12.0))
+    breed1 = _parse_float(safe_row.get("Breed1"), default=0.0)
+    breed2 = _parse_float(safe_row.get("Breed2"), default=0.0)
+    gender = _parse_float(safe_row.get("Gender"), default=1.0)
+    maturity_size = _parse_float(safe_row.get("MaturitySize"), default=2.0)
+    vaccinated = _parse_float(safe_row.get("Vaccinated"), default=3.0)
+    dewormed = _parse_float(safe_row.get("Dewormed"), default=3.0)
+    sterilized = _parse_float(safe_row.get("Sterilized"), default=3.0)
+    health = _parse_float(safe_row.get("Health"), default=1.0)
+    quantity = max(1.0, _parse_float(safe_row.get("Quantity"), default=1.0))
+    fee = max(0.0, _parse_float(safe_row.get("Fee"), default=0.0))
+    video_amt = max(0.0, _parse_float(safe_row.get("VideoAmt"), default=0.0))
+    photo_amt = max(0.0, _parse_float(safe_row.get("PhotoAmt"), default=0.0))
+
+    medical_ready = (
+        (1.0 if int(vaccinated) == 1 else 0.0)
+        + (1.0 if int(dewormed) == 1 else 0.0)
+        + (1.0 if int(sterilized) == 1 else 0.0)
+    ) / 3.0
+
+    # Text readability & listing quality
+    description = str(safe_row.get("Description") or "").strip()
+    char_len = len(description)
+    words = WORD_PATTERN.findall(description)
+    word_count = len(words)
+    sentences = [s.strip() for s in SENTENCE_SPLIT_PATTERN.split(description) if s.strip()]
+    sentence_count = max(1, len(sentences)) if word_count > 0 else 0
+    avg_word_len = (
+        sum(len(w) for w in words) / word_count if word_count > 0 else 0.0
+    )
+    avg_sentence_len = (
+        word_count / sentence_count if sentence_count > 0 else 0.0
+    )
+    # Lightweight readability proxy bounded in [0, 1] (penalizes walls of text & jargon)
+    if word_count == 0:
+        readability = 0.0
+    else:
+        raw_readability = 1.0 - 0.02 * max(0.0, avg_sentence_len - 12.0) - 0.08 * max(
+            0.0, avg_word_len - 4.5
+        )
+        readability = max(0.0, min(1.0, raw_readability))
+
+    alpha_chars = [c for c in description if c.isalpha()]
+    upper_ratio = (
+        sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars)
+        if alpha_chars
+        else 0.0
+    )
+
+    # Cheap image-quality signals (optional columns if pre-computed from train_images)
+    brightness = _parse_optional_float(safe_row.get("ImageBrightness"))
+    sharpness = _parse_optional_float(safe_row.get("ImageSharpness"))
+    aspect_ratio = _parse_optional_float(safe_row.get("ImageAspectRatio"))
+    has_img_metrics = (
+        brightness is not None and sharpness is not None and aspect_ratio is not None
+    )
+    if has_img_metrics:
+        img_brightness_dev = abs(max(0.0, min(1.0, brightness)) - 0.55)
+        img_sharpness_norm = max(0.0, min(1.0, sharpness))
+        img_aspect_penalty = min(2.0, abs(max(0.2, aspect_ratio) - 1.0))
+    else:
+        img_brightness_dev = 0.25 if photo_amt == 0 else 0.15
+        img_sharpness_norm = 0.0 if photo_amt == 0 else 0.5
+        img_aspect_penalty = 0.5 if photo_amt == 0 else 0.2
+
+    features: Dict[str, float] = {
+        "is_dog": 1.0 if int(pet_type) == 1 else 0.0,
+        "age_months_log": math.log1p(age),
+        "is_puppy_kitten": 1.0 if age <= 6.0 else 0.0,
+        "is_senior": 1.0 if age >= 60.0 else 0.0,
+        "is_mixed_breed": 1.0 if (int(breed2) > 0 or int(breed1) == 307) else 0.0,
+        "is_male": 1.0 if int(gender) == 1 else 0.0,
+        "size_large": 1.0 if int(maturity_size) >= 3 else 0.0,
+        "medical_ready_score": medical_ready,
+        "health_needs_care": 1.0 if int(health) >= 2 else 0.0,
+        "fee_log": math.log1p(fee),
+        "is_free": 1.0 if fee == 0.0 else 0.0,
+        "quantity_log": math.log1p(quantity),
+        "has_video": 1.0 if video_amt > 0 else 0.0,
+        "photo_count_log": math.log1p(photo_amt),
+        "has_no_photo": 1.0 if photo_amt == 0 else 0.0,
+        "desc_char_len_log": math.log1p(char_len),
+        "desc_word_count_log": math.log1p(word_count),
+        "desc_sentence_count": float(min(sentence_count, 20)),
+        "desc_avg_word_len": min(avg_word_len, 15.0),
+        "desc_avg_sentence_len": min(avg_sentence_len, 60.0),
+        "desc_readability_score": readability,
+        "desc_has_cta": 1.0 if CTA_PATTERN.search(description) else 0.0,
+        "desc_has_medical_detail": 1.0 if MEDICAL_PATTERN.search(description) else 0.0,
+        "desc_upper_ratio": upper_ratio,
+        "desc_is_missing": 1.0 if char_len < 15 else 0.0,
+        "img_brightness_dev": img_brightness_dev,
+        "img_sharpness_norm": img_sharpness_norm,
+        "img_aspect_penalty": img_aspect_penalty,
+        "has_image_metrics": 1.0 if has_img_metrics else 0.0,
+    }
+    return features
+
+
+class FeaturePreprocessor:
+    """Fits standardization statistics strictly inside each CV training fold."""
+
+    def __init__(self, feature_names: Sequence[str] = FEATURE_NAMES) -> None:
+        AntiLeakageGuard.assert_no_leakage(feature_names)
+        self.feature_names: Tuple[str, ...] = tuple(feature_names)
+        self.means: List[float] = [0.0] * len(self.feature_names)
+        self.stds: List[float] = [1.0] * len(self.feature_names)
+        self._fitted = False
+
+    def fit(self, rows: Sequence[Mapping[str, Any]]) -> "FeaturePreprocessor":
+        if not rows:
+            raise ValueError("Cannot fit FeaturePreprocessor on empty rows.")
+        extracted = [extract_raw_features(r) for r in rows]
+        n = len(extracted)
+        means: List[float] = []
+        stds: List[float] = []
+        for name in self.feature_names:
+            vals = [item[name] for item in extracted]
+            mean = sum(vals) / n
+            var = sum((v - mean) ** 2 for v in vals) / n
+            std = math.sqrt(var) if var > 1e-12 else 1.0
+            means.append(mean)
+            stds.append(std)
+        self.means = means
+        self.stds = stds
+        self._fitted = True
+        return self
+
+    def transform(self, rows: Sequence[Mapping[str, Any]]) -> List[List[float]]:
+        if not self._fitted:
+            raise RuntimeError("FeaturePreprocessor must be fit before transform.")
+        matrix: List[List[float]] = []
+        for row in rows:
+            raw = extract_raw_features(row)
+            vec = [
+                max(-8.0, min(8.0, (raw[name] - mean) / std))
+                for name, mean, std in zip(self.feature_names, self.means, self.stds)
+            ]
+            matrix.append(vec)
+        return matrix
+
+    def fit_transform(self, rows: Sequence[Mapping[str, Any]]) -> List[List[float]]:
+        return self.fit(rows).transform(rows)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "feature_names": list(self.feature_names),
+            "means": list(self.means),
+            "stds": list(self.stds),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "FeaturePreprocessor":
+        proc = cls(feature_names=payload["feature_names"])
+        proc.means = [float(x) for x in payload["means"]]
+        proc.stds = [float(x) for x in payload["stds"]]
+        proc._fitted = True
+        return proc
+
+
+def _sigmoid(z: float) -> float:
+    if z >= 0.0:
+        exp_neg = math.exp(-min(z, 60.0))
+        return 1.0 / (1.0 + exp_neg)
+    exp_pos = math.exp(max(z, -60.0))
+    return exp_pos / (1.0 + exp_pos)
+
+
+class MajorityPriorBaseline:
+    """Transparent naive baseline predicting training-fold positive class prior."""
+
+    def __init__(self) -> None:
+        self.prior: float = 0.5
+
+    def fit(self, X: Sequence[Sequence[float]], y: Sequence[int]) -> "MajorityPriorBaseline":
+        if not y:
+            raise ValueError("Cannot fit MajorityPriorBaseline on empty labels.")
+        raw_prior = sum(int(v) for v in y) / len(y)
+        self.prior = max(1e-6, min(1.0 - 1e-6, raw_prior))
+        return self
+
+    def predict_proba(self, X: Sequence[Sequence[float]]) -> List[float]:
+        return [self.prior for _ in X]
+
+
+class RegularizedLogisticModel:
+    """L2-regularized binary logistic regression (stdlib-first, optional numpy/sklearn)."""
+
+    def __init__(
+        self,
+        l2: float = 1.0,
+        learning_rate: float = 0.25,
+        max_iter: int = 350,
+        tol: float = 1e-6,
+        backend: str = "auto",
+    ) -> None:
+        if backend not in ("auto", "stdlib", "sklearn"):
+            raise ValueError(f"Unsupported backend: {backend!r}")
+        if backend == "sklearn" and not SKLEARN_AVAILABLE:
+            raise ImportError("scikit-learn requested but not installed.")
+        self.l2 = l2
+        self.learning_rate = learning_rate
+        self.max_iter = max_iter
+        self.tol = tol
+        self.backend = backend
+        self.resolved_backend: str = "stdlib"
+        self.weights: List[float] = []
+        self.bias: float = 0.0
+
+    def fit(self, X: Sequence[Sequence[float]], y: Sequence[int]) -> "RegularizedLogisticModel":
+        if not X or not y or len(X) != len(y):
+            raise ValueError("X and y must be non-empty and have equal length.")
+        n_samples = len(X)
+        n_features = len(X[0])
+
+        use_sklearn = (
+            self.backend == "sklearn" or (self.backend == "auto" and SKLEARN_AVAILABLE)
+        )
+        if use_sklearn and _SklearnLR is not None:
+            clf = _SklearnLR(
+                C=1.0 / max(self.l2, 1e-6),
+                max_iter=max(self.max_iter, 500),
+                solver="lbfgs",
+                random_state=42,
+            )
+            clf.fit(X, y)
+            self.weights = [float(w) for w in clf.coef_[0]]
+            self.bias = float(clf.intercept_[0])
+            self.resolved_backend = "sklearn"
+            return self
+
+        if self.backend == "auto" and NUMPY_AVAILABLE and _np is not None:
+            self._fit_numpy(X, y)
+            self.resolved_backend = "numpy"
+            return self
+
+        self._fit_stdlib(X, y, n_samples, n_features)
+        self.resolved_backend = "stdlib"
+        return self
+
+    def _fit_numpy(self, X: Sequence[Sequence[float]], y: Sequence[int]) -> None:
+        X_arr = _np.asarray(X, dtype=_np.float64)
+        y_arr = _np.asarray(y, dtype=_np.float64)
+        n_samples, n_features = X_arr.shape
+        w = _np.zeros(n_features, dtype=_np.float64)
+        pos_rate = float(_np.clip(y_arr.mean(), 1e-4, 1.0 - 1e-4))
+        b = math.log(pos_rate / (1.0 - pos_rate))
+        reg_scale = self.l2 / n_samples
+
+        for _ in range(self.max_iter):
+            logits = _np.clip(_np.sum(X_arr * w, axis=1) + b, -40.0, 40.0)
+            preds = 1.0 / (1.0 + _np.exp(-logits))
+            diff = preds - y_arr
+            grad_w = _np.sum(X_arr * diff[:, None], axis=0) / n_samples + reg_scale * w
+            grad_b = float(diff.mean())
+            step_w = self.learning_rate * grad_w
+            step_b = self.learning_rate * grad_b
+            w -= step_w
+            b -= step_b
+            if float(_np.max(_np.abs(step_w))) < self.tol and abs(step_b) < self.tol:
+                break
+
+        self.weights = [float(v) for v in w.tolist()]
+        self.bias = float(b)
+
+    def _fit_stdlib(
+        self,
+        X: Sequence[Sequence[float]],
+        y: Sequence[int],
+        n_samples: int,
+        n_features: int,
+    ) -> None:
+        w = [0.0] * n_features
+        pos_rate = max(1e-4, min(1.0 - 1e-4, sum(y) / n_samples))
+        b = math.log(pos_rate / (1.0 - pos_rate))
+        inv_n = 1.0 / n_samples
+        reg_scale = self.l2 * inv_n
+
+        for _ in range(self.max_iter):
+            grad_w = [0.0] * n_features
+            grad_b = 0.0
+            for row, target in zip(X, y):
+                z = b
+                for wj, xj in zip(w, row):
+                    z += wj * xj
+                err = _sigmoid(z) - target
+                grad_b += err
+                for j in range(n_features):
+                    grad_w[j] += err * row[j]
+
+            max_step = abs(self.learning_rate * grad_b * inv_n)
+            b -= self.learning_rate * grad_b * inv_n
+            for j in range(n_features):
+                step = self.learning_rate * (grad_w[j] * inv_n + reg_scale * w[j])
+                w[j] -= step
+                if abs(step) > max_step:
+                    max_step = abs(step)
+            if max_step < self.tol:
+                break
+
+        self.weights = w
+        self.bias = b
+
+    def predict_proba(self, X: Sequence[Sequence[float]]) -> List[float]:
+        probs: List[float] = []
+        for row in X:
+            z = self.bias
+            for wj, xj in zip(self.weights, row):
+                z += wj * xj
+            probs.append(_sigmoid(z))
+        return probs
+
+    def export_artifact(
+        self,
+        preprocessor: FeaturePreprocessor,
+        metadata: Optional[Mapping[str, Any]] = None,
+        threshold: float = 0.5,
+    ) -> Dict[str, Any]:
+        """Exports compact JSON weights for static client-side / edge inference."""
+        return {
+            "model_type": "l2_regularized_logistic",
+            "resolved_backend": self.resolved_backend,
+            "threshold": threshold,
+            "bias": round(self.bias, 8),
+            "weights": [round(w, 8) for w in self.weights],
+            "preprocessor": preprocessor.to_dict(),
+            "metadata": dict(metadata or {}),
+        }
+
+
+def score_single_record(
+    record: Mapping[str, Any], artifact: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Scores one unseen pet listing using an exported static model artifact."""
+    proc = FeaturePreprocessor.from_dict(artifact["preprocessor"])
+    vec = proc.transform([record])[0]
+    weights = [float(w) for w in artifact["weights"]]
+    bias = float(artifact["bias"])
+    z = bias + sum(w * x for w, x in zip(weights, vec))
+    prob = _sigmoid(z)
+
+    if prob >= 0.65:
+        tier = "high"
+    elif prob >= 0.40:
+        tier = "medium"
+    else:
+        tier = "low"
+
+    raw = extract_raw_features(record)
+    tips: List[str] = []
+    if raw["has_no_photo"] >= 1.0 or raw["photo_count_log"] < math.log1p(2):
+        tips.append("Add at least 3 bright, sharp photos showing the pet clearly.")
+    if raw["desc_is_missing"] >= 1.0 or raw["desc_word_count_log"] < math.log1p(25):
+        tips.append("Write a 40-100 word bio covering temperament and daily routine.")
+    if raw["desc_has_medical_detail"] < 1.0:
+        tips.append("State vaccination, deworming, and sterilization status explicitly.")
+    if raw["desc_has_cta"] < 1.0:
+        tips.append("Close with a clear digital sponsorship or adoption call to action.")
+    if raw["img_brightness_dev"] > 0.22 or raw["img_sharpness_norm"] < 0.45:
+        tips.append("Replace dark or blurry photos with a well-lit natural-light shot.")
+    if not tips:
+        tips.append("Listing fundamentals look strong; highlight a specific digital care goal.")
+
+    return {
+        "urgency_probability": round(prob, 4),
+        "urgency_tier": tier,
+        "actionable_tips": tips[:3],
+    }
+
+
+def _compute_roc_auc(y_true: Sequence[int], y_prob: Sequence[float]) -> float:
+    """Exact tie-aware Wilcoxon-Mann-Whitney ROC-AUC in pure Python."""
+    n_pos = sum(1 for y in y_true if y == 1)
+    n_neg = len(y_true) - n_pos
+    if n_pos == 0 or n_neg == 0:
+        return 0.5
+
+    paired = sorted(zip(y_prob, y_true), key=lambda item: item[0])
+    rank_sum_pos = 0.0
+    idx = 0
+    n = len(paired)
+    while idx < n:
+        end = idx
+        while end + 1 < n and paired[end + 1][0] == paired[idx][0]:
+            end += 1
+        avg_rank = 0.5 * (idx + 1 + end + 1)
+        pos_in_tie = sum(1 for k in range(idx, end + 1) if paired[k][1] == 1)
+        rank_sum_pos += pos_in_tie * avg_rank
+        idx = end + 1
+
+    u_stat = rank_sum_pos - (n_pos * (n_pos + 1)) / 2.0
+    return u_stat / (n_pos * n_neg)
+
+
+def compute_binary_metrics(
+    y_true: Sequence[int],
+    y_prob: Sequence[float],
+    threshold: float = 0.5,
+    n_bins: int = 5,
+) -> Dict[str, Any]:
+    """Computes accuracy, macro-F1, ROC-AUC, Brier, log-loss, and calibration."""
+    if not y_true or len(y_true) != len(y_prob):
+        raise ValueError("y_true and y_prob must be non-empty and equal length.")
+
+    n = len(y_true)
+    tp = fp = tn = fn = 0
+    brier_sum = 0.0
+    logloss_sum = 0.0
+
+    for truth, prob in zip(y_true, y_prob):
+        p = max(1e-7, min(1.0 - 1e-7, float(prob)))
+        pred = 1 if p >= threshold else 0
+        if truth == 1 and pred == 1:
+            tp += 1
+        elif truth == 0 and pred == 1:
+            fp += 1
+        elif truth == 0 and pred == 0:
+            tn += 1
+        else:
+            fn += 1
+        brier_sum += (p - truth) ** 2
+        logloss_sum += -(truth * math.log(p) + (1 - truth) * math.log(1.0 - p))
+
+    accuracy = (tp + tn) / n
+    pos_prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    pos_rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    pos_f1 = (
+        2.0 * pos_prec * pos_rec / (pos_prec + pos_rec)
+        if (pos_prec + pos_rec) > 0
+        else 0.0
+    )
+
+    neg_prec = tn / (tn + fn) if (tn + fn) > 0 else 0.0
+    neg_rec = tn / (tn + fp) if (tn + fp) > 0 else 0.0
+    neg_f1 = (
+        2.0 * neg_prec * neg_rec / (neg_prec + neg_rec)
+        if (neg_prec + neg_rec) > 0
+        else 0.0
+    )
+    macro_f1 = 0.5 * (pos_f1 + neg_f1)
+    roc_auc = _compute_roc_auc(y_true, y_prob)
+    brier = brier_sum / n
+    log_loss = logloss_sum / n
+
+    # Calibration bins & Expected Calibration Error (ECE)
+    bins: List[Dict[str, Any]] = []
+    ece = 0.0
+    for b_idx in range(n_bins):
+        low = b_idx / n_bins
+        high = (b_idx + 1) / n_bins
+        members = [
+            (truth, prob)
+            for truth, prob in zip(y_true, y_prob)
+            if (low <= prob < high) or (b_idx == n_bins - 1 and prob == high)
+        ]
+        if members:
+            mean_prob = sum(p for _, p in members) / len(members)
+            emp_rate = sum(t for t, _ in members) / len(members)
+            ece += (len(members) / n) * abs(mean_prob - emp_rate)
+            bins.append(
+                {
+                    "bin": f"[{low:.2f}, {high:.2f}]",
+                    "count": len(members),
+                    "mean_pred_prob": round(mean_prob, 4),
+                    "empirical_positive_rate": round(emp_rate, 4),
+                }
+            )
+        else:
+            bins.append(
+                {
+                    "bin": f"[{low:.2f}, {high:.2f}]",
+                    "count": 0,
+                    "mean_pred_prob": None,
+                    "empirical_positive_rate": None,
+                }
+            )
+
+    return {
+        "n_samples": n,
+        "positive_rate": round(sum(y_true) / n, 4),
+        "threshold": threshold,
+        "accuracy": round(accuracy, 4),
+        "macro_f1": round(macro_f1, 4),
+        "positive_f1": round(pos_f1, 4),
+        "precision": round(pos_prec, 4),
+        "recall": round(pos_rec, 4),
+        "roc_auc": round(roc_auc, 4),
+        "brier_score": round(brier, 4),
+        "log_loss": round(log_loss, 4),
+        "calibration_ece": round(ece, 4),
+        "calibration_bins": bins,
+        "confusion_matrix": {"tp": tp, "fp": fp, "tn": tn, "fn": fn},
+    }
+
+
+def _summarize_subgroups(
+    group_keys: Sequence[str],
+    y_true: Sequence[int],
+    y_prob: Sequence[float],
+    threshold: float,
+) -> Dict[str, Dict[str, Any]]:
+    grouped: Dict[str, List[Tuple[int, float]]] = defaultdict(list)
+    for key, truth, prob in zip(group_keys, y_true, y_prob):
+        grouped[key].append((truth, prob))
+
+    summary: Dict[str, Dict[str, Any]] = {}
+    for key in sorted(grouped.keys()):
+        items = grouped[key]
+        count = len(items)
+        errors = sum(1 for t, p in items if (1 if p >= threshold else 0) != t)
+        pos = sum(t for t, _ in items)
+        mean_p = sum(p for _, p in items) / count
+        summary[key] = {
+            "count": count,
+            "error_rate": round(errors / count, 4),
+            "positive_rate": round(pos / count, 4),
+            "mean_pred_prob": round(mean_p, 4),
+        }
+    return summary
+
+
+def build_error_analysis(
+    rows: Sequence[Mapping[str, Any]],
+    y_true: Sequence[int],
+    y_prob: Sequence[float],
+    threshold: float = 0.5,
+    top_k: int = 5,
+) -> Dict[str, Any]:
+    """Generates honest subgroup error breakdowns and worst misclassifications."""
+    photo_groups: List[str] = []
+    desc_groups: List[str] = []
+    age_groups: List[str] = []
+    species_groups: List[str] = []
+    speed_groups: List[str] = []
+
+    false_positives: List[Dict[str, Any]] = []
+    false_negatives: List[Dict[str, Any]] = []
+
+    for idx, (row, truth, prob) in enumerate(zip(rows, y_true, y_prob)):
+        photo_amt = _parse_float(row.get("PhotoAmt"), default=0.0)
+        desc = str(row.get("Description") or "").strip()
+        age = _parse_float(row.get("Age"), default=12.0)
+        pet_type = int(_parse_float(row.get("Type"), default=1.0))
+        speed = str(row.get(TARGET_COLUMN, "unknown"))
+
+        photo_groups.append("no_photo" if photo_amt == 0 else "has_photo")
+        desc_groups.append("short_or_missing_desc" if len(desc) < 30 else "detailed_desc")
+        if age <= 6:
+            age_groups.append("puppy_or_kitten")
+        elif age >= 60:
+            age_groups.append("senior")
+        else:
+            age_groups.append("adult")
+        species_groups.append("dog" if pet_type == 1 else "cat")
+        speed_groups.append(f"speed_{speed}")
+
+        pred = 1 if prob >= threshold else 0
+        if pred != truth:
+            flags: List[str] = []
+            if photo_amt == 0:
+                flags.append("no_photo")
+            if len(desc) < 30:
+                flags.append("short_description")
+            if age >= 60:
+                flags.append("senior_pet")
+            if _parse_float(row.get("Health"), default=1.0) >= 2:
+                flags.append("health_needs_care")
+
+            item = {
+                "row_index": idx,
+                "pet_id": str(row.get("PetID", f"row_{idx}")),
+                "adoption_speed": int(_parse_float(row.get(TARGET_COLUMN), default=-1)),
+                "true_label": int(truth),
+                "pred_prob": round(float(prob), 4),
+                "diagnostic_flags": flags or ["residual_unobserved_factors"],
+            }
+            if pred == 1 and truth == 0:
+                false_positives.append(item)
+            else:
+                false_negatives.append(item)
+
+    false_positives.sort(key=lambda item: item["pred_prob"], reverse=True)
+    false_negatives.sort(key=lambda item: item["pred_prob"])
+
+    return {
+        "subgroups": {
+            "photo_presence": _summarize_subgroups(photo_groups, y_true, y_prob, threshold),
+            "description_quality": _summarize_subgroups(desc_groups, y_true, y_prob, threshold),
+            "age_group": _summarize_subgroups(age_groups, y_true, y_prob, threshold),
+            "species": _summarize_subgroups(species_groups, y_true, y_prob, threshold),
+            "adoption_speed_bucket": _summarize_subgroups(speed_groups, y_true, y_prob, threshold),
+        },
+        "top_confident_false_positives": false_positives[:top_k],
+        "top_confident_false_negatives": false_negatives[:top_k],
+    }
+
+
+def generate_synthetic_dataset(
+    n_samples: int = 240, seed: int = 42
+) -> List[Dict[str, Any]]:
+    """Generates schema-compatible synthetic PetFinder rows for offline testing ONLY.
+
+    Includes realistic tabular, description readability, and image-quality
+    signals plus stochastic noise. Strictly for offline pipeline verification
+    before the real historical dataset is placed in `data/raw/train.csv`.
+    """
+    if n_samples < 20:
+        raise ValueError("n_samples must be >= 20 for stratified CV verification.")
+
+    rng = random.Random(seed)
+    good_bios = [
+        "Friendly vaccinated and dewormed companion looking for a loving forever home. Please adopt or sponsor daily care today.",
+        "Gentle sterilized shelter pet who enjoys calm walks and family time. Healthy, microchipped, and ready to adopt.",
+        "Playful rescued youngster, fully vaccinated and healthy. Help support shelter care or foster this sweet companion.",
+    ]
+    mediocre_bios = [
+        "Found near a park last week. Eats well and sleeps indoors.",
+        "Calm pet staying at local shelter. Likes quiet spaces and treats.",
+        "Needs patient owner who can spend time each evening.",
+    ]
+    poor_bios = [
+        "",
+        "CALL NOW!!",
+        "FREE PET URGENT",
+        "Nice.",
+    ]
+
+    rows: List[Dict[str, Any]] = []
+    for idx in range(n_samples):
+        pet_type = 1 if rng.random() < 0.55 else 2
+        age_bucket = rng.random()
+        if age_bucket < 0.30:
+            age = rng.randint(1, 6)
+        elif age_bucket < 0.80:
+            age = rng.randint(7, 48)
+        else:
+            age = rng.randint(60, 120)
+
+        is_mixed = rng.random() < 0.60
+        breed1 = 307 if is_mixed else rng.choice([103, 109, 265, 266, 299])
+        breed2 = rng.choice([0, 307]) if is_mixed else 0
+        gender = rng.choice([1, 2, 3])
+        maturity_size = rng.choice([1, 2, 2, 3, 4])
+        fur_length = rng.choice([1, 2, 3])
+        vaccinated = rng.choice([1, 1, 2, 3])
+        dewormed = rng.choice([1, 1, 2, 3])
+        sterilized = rng.choice([1, 2, 2, 3])
+        health = 1 if rng.random() < 0.82 else rng.choice([2, 3])
+        quantity = 1 if rng.random() < 0.80 else rng.randint(2, 5)
+        fee = 0 if rng.random() < 0.72 else rng.choice([20, 50, 100, 200, 300])
+        video_amt = 1 if rng.random() < 0.12 else 0
+        photo_amt = 0 if rng.random() < 0.14 else rng.randint(1, 7)
+
+        bio_roll = rng.random()
+        if bio_roll < 0.42:
+            description = rng.choice(good_bios)
+        elif bio_roll < 0.78:
+            description = rng.choice(mediocre_bios)
+        else:
+            description = rng.choice(poor_bios)
+
+        brightness = round(rng.uniform(0.18, 0.88), 3) if photo_amt > 0 else 0.15
+        sharpness = round(rng.uniform(0.25, 0.95), 3) if photo_amt > 0 else 0.10
+        aspect_ratio = round(rng.uniform(0.65, 1.65), 3) if photo_amt > 0 else 1.50
+
+        # Latent urgency logit with realistic signal + irreducible noise
+        med_count = sum(1 for x in (vaccinated, dewormed, sterilized) if x == 1)
+        logit = (
+            -0.35
+            + 0.022 * min(age, 96)
+            - 0.75 * (1.0 if age <= 6 else 0.0)
+            + 1.15 * (1.0 if photo_amt == 0 else 0.0)
+            - 0.22 * math.log1p(photo_amt)
+            - 0.40 * med_count
+            + 0.85 * (1.0 if health >= 2 else 0.0)
+            + 0.28 * math.log1p(fee)
+            + 0.80 * (1.0 if len(description) < 15 else 0.0)
+            - 0.65 * (1.0 if CTA_PATTERN.search(description) else 0.0)
+            - 0.55 * (sharpness - 0.5)
+            + 1.20 * abs(brightness - 0.55)
+            + rng.gauss(0.0, 1.05)
+        )
+        prob_urgent = _sigmoid(logit)
+        is_urgent = rng.random() < prob_urgent
+        if is_urgent:
+            adoption_speed = 4 if rng.random() < 0.55 else 3
+        else:
+            adoption_speed = rng.choices([0, 1, 2], weights=[0.12, 0.42, 0.46])[0]
+
+        rows.append(
+            {
+                "PetID": f"SYN_{idx + 1:05d}",
+                "Name": f"SyntheticPet_{idx + 1:04d}",
+                "Type": pet_type,
+                "Age": age,
+                "Breed1": breed1,
+                "Breed2": breed2,
+                "Gender": gender,
+                "Color1": rng.randint(1, 7),
+                "Color2": rng.randint(0, 7),
+                "Color3": rng.randint(0, 7),
+                "MaturitySize": maturity_size,
+                "FurLength": fur_length,
+                "Vaccinated": vaccinated,
+                "Dewormed": dewormed,
+                "Sterilized": sterilized,
+                "Health": health,
+                "Quantity": quantity,
+                "Fee": fee,
+                "State": rng.choice([41326, 41327, 41330, 41401]),
+                "RescuerID": f"SYN_RESC_{(idx % 35) + 1:03d}",
+                "VideoAmt": video_amt,
+                "PhotoAmt": photo_amt,
+                "Description": description,
+                "ImageBrightness": brightness,
+                "ImageSharpness": sharpness,
+                "ImageAspectRatio": aspect_ratio,
+                "AdoptionSpeed": adoption_speed,
+            }
+        )
+    return rows
+
+
+def load_csv_dataset(csv_path: Path) -> List[Dict[str, Any]]:
+    """Loads a real PetFinder.my CSV file into row dictionaries."""
+    if not csv_path.exists():
+        raise FileNotFoundError(f"Dataset CSV not found: {csv_path}")
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        rows = [dict(row) for row in reader]
+    return rows
+
+
+def run_pipeline(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    is_synthetic: bool,
+    data_source: str,
+    n_splits: int = 5,
+    seed: int = 42,
+    l2: float = 1.0,
+    backend: str = "auto",
+    threshold: float = 0.5,
+) -> Dict[str, Any]:
+    """Runs schema validation, leak-guarded Stratified K-Fold CV, and error analysis."""
+    validate_schema(records, require_target=True)
+    AntiLeakageGuard.assert_no_leakage(FEATURE_NAMES)
+
+    labels = [adoption_speed_to_urgency(row[TARGET_COLUMN]) for row in records]
+    splits = stratified_kfold_indices(labels, n_splits=n_splits, seed=seed)
+
+    oof_baseline: List[float] = [0.0] * len(records)
+    oof_model: List[float] = [0.0] * len(records)
+    fold_summaries: List[Dict[str, Any]] = []
+    resolved_backend = backend
+
+    for fold_idx, (train_idx, val_idx) in enumerate(splits):
+        train_rows = [records[i] for i in train_idx]
+        val_rows = [records[i] for i in val_idx]
+        y_train = [labels[i] for i in train_idx]
+        y_val = [labels[i] for i in val_idx]
+
+        # Strict per-fold preprocessing fit (no fold leakage)
+        preprocessor = FeaturePreprocessor(FEATURE_NAMES)
+        X_train = preprocessor.fit_transform(train_rows)
+        X_val = preprocessor.transform(val_rows)
+
+        baseline = MajorityPriorBaseline().fit(X_train, y_train)
+        base_probs = baseline.predict_proba(X_val)
+
+        model = RegularizedLogisticModel(l2=l2, backend=backend).fit(X_train, y_train)
+        resolved_backend = model.resolved_backend
+        model_probs = model.predict_proba(X_val)
+
+        for local_i, global_i in enumerate(val_idx):
+            oof_baseline[global_i] = base_probs[local_i]
+            oof_model[global_i] = model_probs[local_i]
+
+        fold_metrics = compute_binary_metrics(y_val, model_probs, threshold=threshold)
+        fold_summaries.append(
+            {
+                "fold": fold_idx + 1,
+                "n_val": len(val_idx),
+                "accuracy": fold_metrics["accuracy"],
+                "macro_f1": fold_metrics["macro_f1"],
+                "roc_auc": fold_metrics["roc_auc"],
+                "brier_score": fold_metrics["brier_score"],
+            }
+        )
+
+    baseline_metrics = compute_binary_metrics(labels, oof_baseline, threshold=threshold)
+    model_metrics = compute_binary_metrics(labels, oof_model, threshold=threshold)
+    error_analysis = build_error_analysis(
+        records, labels, oof_model, threshold=threshold, top_k=5
+    )
+
+    # Fit final exportable artifact on full dataset for deployment export
+    full_preprocessor = FeaturePreprocessor(FEATURE_NAMES)
+    X_full = full_preprocessor.fit_transform(records)
+    full_model = RegularizedLogisticModel(l2=l2, backend=backend).fit(X_full, labels)
+
+    top_weights = sorted(
+        zip(FEATURE_NAMES, full_model.weights),
+        key=lambda item: abs(item[1]),
+        reverse=True,
+    )[:8]
+
+    artifact = full_model.export_artifact(
+        full_preprocessor,
+        metadata={
+            "is_synthetic": is_synthetic,
+            "data_source": data_source,
+            "n_samples": len(records),
+            "n_splits": n_splits,
+            "seed": seed,
+            "oof_roc_auc": model_metrics["roc_auc"],
+            "oof_macro_f1": model_metrics["macro_f1"],
+        },
+        threshold=threshold,
+    )
+
+    return {
+        "is_synthetic": is_synthetic,
+        "disclaimer": SYNTHETIC_DISCLAIMER if is_synthetic else None,
+        "data_source": data_source,
+        "n_samples": len(records),
+        "n_features": len(FEATURE_NAMES),
+        "n_splits": n_splits,
+        "seed": seed,
+        "resolved_backend": resolved_backend,
+        "baseline_oof_metrics": baseline_metrics,
+        "model_oof_metrics": model_metrics,
+        "lift_vs_baseline": {
+            "accuracy_lift": round(
+                model_metrics["accuracy"] - baseline_metrics["accuracy"], 4
+            ),
+            "macro_f1_lift": round(
+                model_metrics["macro_f1"] - baseline_metrics["macro_f1"], 4
+            ),
+            "roc_auc_lift": round(
+                model_metrics["roc_auc"] - baseline_metrics["roc_auc"], 4
+            ),
+            "brier_reduction": round(
+                baseline_metrics["brier_score"] - model_metrics["brier_score"], 4
+            ),
+        },
+        "fold_metrics": fold_summaries,
+        "top_feature_weights": [
+            {"feature": name, "weight": round(weight, 4)}
+            for name, weight in top_weights
+        ],
+        "error_analysis": error_analysis,
+        "exportable_artifact": artifact,
+    }
+
+
+def format_report_markdown(report: Mapping[str, Any]) -> str:
+    """Renders pipeline CV results & error analysis into Writeup-ready Markdown."""
+    lines: List[str] = []
+    lines.append("# PetFinder.my - AI Fur Good: Offline ML Pipeline Report")
+    lines.append("")
+    if report["is_synthetic"]:
+        lines.append(f"> **WARNING**: {report['disclaimer']}")
+        lines.append("")
+
+    lines.append(f"- **Data Source**: `{report['data_source']}` (`is_synthetic={report['is_synthetic']}`)")
+    lines.append(
+        f"- **Samples / Features / CV**: {report['n_samples']} rows, "
+        f"{report['n_features']} leak-guarded features, "
+        f"{report['n_splits']}-fold Stratified CV (seed={report['seed']}, backend=`{report['resolved_backend']}`)"
+    )
+    lines.append("")
+    lines.append("## Out-of-Fold Evaluation vs Majority Prior Baseline")
+    lines.append("")
+    lines.append("| Metric | Majority Prior Baseline | L2 Classical Logistic | Delta |")
+    lines.append("|---|---:|---:|---:|")
+
+    base = report["baseline_oof_metrics"]
+    mod = report["model_oof_metrics"]
+    lift = report["lift_vs_baseline"]
+    lines.append(
+        f"| Accuracy | {base['accuracy']:.4f} | {mod['accuracy']:.4f} | {lift['accuracy_lift']:+.4f} |"
+    )
+    lines.append(
+        f"| Macro-F1 | {base['macro_f1']:.4f} | {mod['macro_f1']:.4f} | {lift['macro_f1_lift']:+.4f} |"
+    )
+    lines.append(
+        f"| ROC-AUC | {base['roc_auc']:.4f} | {mod['roc_auc']:.4f} | {lift['roc_auc_lift']:+.4f} |"
+    )
+    lines.append(
+        f"| Brier Score (lower is better) | {base['brier_score']:.4f} | {mod['brier_score']:.4f} | {-lift['brier_reduction']:+.4f} |"
+    )
+    lines.append(
+        f"| Calibration ECE (lower is better) | {base['calibration_ece']:.4f} | {mod['calibration_ece']:.4f} | {mod['calibration_ece'] - base['calibration_ece']:+.4f} |"
+    )
+    lines.append("")
+    lines.append("## Top Interpretable Feature Weights (Standardized)")
+    lines.append("")
+    lines.append("| Feature | Weight (+ increases urgency risk) |")
+    lines.append("|---|---:|")
+    for item in report["top_feature_weights"]:
+        lines.append(f"| `{item['feature']}` | {item['weight']:+.4f} |")
+
+    lines.append("")
+    lines.append("## Subgroup Error Analysis (OOF)")
+    lines.append("")
+    lines.append("| Dimension | Subgroup | Count | Error Rate | Positive Rate | Mean Pred Prob |")
+    lines.append("|---|---|---:|---:|---:|---:|")
+    for dim, groups in report["error_analysis"]["subgroups"].items():
+        for name, stats in groups.items():
+            lines.append(
+                f"| `{dim}` | `{name}` | {stats['count']} | "
+                f"{stats['error_rate']:.4f} | {stats['positive_rate']:.4f} | "
+                f"{stats['mean_pred_prob']:.4f} |"
+            )
+
+    return "\n".join(lines)
+
+
+def format_report_json(report: Mapping[str, Any], include_artifact: bool = False) -> str:
+    payload = dict(report)
+    if not include_artifact:
+        payload.pop("exportable_artifact", None)
+    return json.dumps(payload, indent=2, sort_keys=False)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Run PetFinder.my - AI Fur Good offline classical ML pipeline."
+    )
+    parser.add_argument(
+        "--data",
+        type=Path,
+        default=None,
+        help=f"Path to historical train.csv (auto-checks {DEFAULT_RAW_TRAIN_PATH.name} if omitted).",
+    )
+    parser.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="Force synthetic verification fixture even if real data/raw/train.csv exists.",
+    )
+    parser.add_argument("--n-samples", type=int, default=240, help="Synthetic fixture row count.")
+    parser.add_argument("--folds", type=int, default=5, help="Number of Stratified K-Fold splits.")
+    parser.add_argument("--seed", type=int, default=42, help="Deterministic random seed.")
+    parser.add_argument("--l2", type=float, default=1.0, help="L2 regularization strength.")
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "stdlib", "sklearn"),
+        default="auto",
+        help="Training backend (default: auto).",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Output report format.",
+    )
+    parser.add_argument(
+        "--export-weights",
+        type=Path,
+        default=None,
+        help="Optional path to save compact JSON model weights.",
+    )
+    args = parser.parse_args(argv)
+
+    if args.synthetic:
+        records = generate_synthetic_dataset(n_samples=args.n_samples, seed=args.seed)
+        is_synthetic = True
+        data_source = f"synthetic_fixture(n={args.n_samples},seed={args.seed})"
+    elif args.data is not None:
+        records = load_csv_dataset(args.data)
+        is_synthetic = False
+        data_source = str(args.data)
+    elif DEFAULT_RAW_TRAIN_PATH.exists():
+        records = load_csv_dataset(DEFAULT_RAW_TRAIN_PATH)
+        is_synthetic = False
+        data_source = "data/raw/train.csv"
+    else:
+        records = generate_synthetic_dataset(n_samples=args.n_samples, seed=args.seed)
+        is_synthetic = True
+        data_source = f"synthetic_fixture_fallback(n={args.n_samples},seed={args.seed})"
+
+    report = run_pipeline(
+        records,
+        is_synthetic=is_synthetic,
+        data_source=data_source,
+        n_splits=args.folds,
+        seed=args.seed,
+        l2=args.l2,
+        backend=args.backend,
+    )
+
+    if args.export_weights is not None:
+        args.export_weights.parent.mkdir(parents=True, exist_ok=True)
+        args.export_weights.write_text(
+            json.dumps(report["exportable_artifact"], indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    if args.format == "json":
+        print(format_report_json(report))
+    else:
+        print(format_report_markdown(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

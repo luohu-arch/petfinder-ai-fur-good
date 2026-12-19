@@ -1,0 +1,37 @@
+# kaggle-ops
+
+Clean, reproducible, compliance-first workspace for Kaggle prize competitions.
+
+## Active Competition
+
+- **[PetFinder.my - AI Fur Good](competitions/petfinder-ai-fur-good/)**:
+  - [Verified Rules Checklist](competitions/petfinder-ai-fur-good/rules-check.md)
+  - [System & Cost Architecture](competitions/petfinder-ai-fur-good/ARCHITECTURE.md)
+  - [Historical Dataset Setup Guide](competitions/petfinder-ai-fur-good/scripts/DATA_SETUP.md)
+  - [Offline ML Pipeline (`src/model_pipeline.py`)](competitions/petfinder-ai-fur-good/src/model_pipeline.py)
+  - [1,000-MAU Cost & Margin Calculator (`src/cost_model.py`)](competitions/petfinder-ai-fur-good/src/cost_model.py)
+
+## Quickstart
+
+All Week-1 code runs offline using Python 3.9+ standard library (with optional
+`numpy`/`scikit-learn` acceleration if installed).
+
+```sh
+# 1. Run the full offline test suite
+python3 -m unittest discover -s competitions/petfinder-ai-fur-good/tests -v
+
+# 2. Smoke-test the ML pipeline (automatically uses data/raw/train.csv when
+#    present, or falls back to a clearly tagged synthetic verification fixture)
+python3 competitions/petfinder-ai-fur-good/src/model_pipeline.py
+
+# 3. Generate the 1,000-MAU operating cost vs fundraising margin breakdown
+python3 competitions/petfinder-ai-fur-good/src/cost_model.py
+```
+
+## Compliance & Licensing
+
+- Read [AGENTS.md](AGENTS.md) before making any changes.
+- Zero live scraping, zero automated logins/submissions, zero secrets or PII in
+  version control.
+- Code is licensed under the [MIT License](LICENSE). Competition Writeups and
+  documentation are intended for **CC BY 4.0**.

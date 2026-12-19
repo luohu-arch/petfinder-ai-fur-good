@@ -1,0 +1,32 @@
+# Secrets & credentials
+.env
+.env.*
+kaggle.json
+.kaggle/
+.secrets/
+*.pem
+*.key
+
+# Raw competition datasets (never commit)
+data/raw/
+*.csv.gz
+*.parquet
+*.zip
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Web / build artifacts
+dist/
+build/
+node_modules/
+
+# OS files
+.DS_Store
+Thumbs.db
