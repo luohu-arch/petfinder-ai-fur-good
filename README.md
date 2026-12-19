@@ -10,6 +10,11 @@ Clean, reproducible, compliance-first workspace for Kaggle prize competitions.
   - [Historical Dataset Setup Guide](competitions/petfinder-ai-fur-good/scripts/DATA_SETUP.md)
   - [Offline ML Pipeline (`src/model_pipeline.py`)](competitions/petfinder-ai-fur-good/src/model_pipeline.py)
   - [1,000-MAU Cost & Margin Calculator (`src/cost_model.py`)](competitions/petfinder-ai-fur-good/src/cost_model.py)
+  - [Static Weight & Cost Exporter (`src/export_weights.py`)](competitions/petfinder-ai-fur-good/src/export_weights.py)
+  - [Static Web Prototype (`web/`)](competitions/petfinder-ai-fur-good/web/README.md)
+  - [Runnable Kaggle Notebook (`notebooks/petfinder_ai_fur_good_pipeline.ipynb`)](competitions/petfinder-ai-fur-good/notebooks/petfinder_ai_fur_good_pipeline.ipynb)
+  - [Writeup Draft (<=1,500 words)](competitions/petfinder-ai-fur-good/docs/writeup_draft.md)
+  - [Demo Video Script (<=3 min)](competitions/petfinder-ai-fur-good/docs/demo_video_script.md)
 
 ## Quickstart
 

@@ -42,8 +42,15 @@ except ImportError:  # pragma: no cover - optional dependency
 
 
 SYNTHETIC_DISCLAIMER = (
-    "SYNTHETIC FIXTURE DATA -- FOR OFFLINE PIPELINE VERIFICATION ONLY. "
-    "DO NOT REPORT AS REAL COMPETITION RESULTS."
+    "SYNTHETIC_VERIFICATION_ONLY -- replace after downloading official Kaggle "
+    "historical train.csv. FOR OFFLINE PIPELINE VERIFICATION ONLY; DO NOT "
+    "REPORT AS REAL COMPETITION RESULTS."
+)
+
+SYNTHETIC_WEB_BANNER = (
+    "Demo weights trained on synthetic verification fixture "
+    "(SYNTHETIC_VERIFICATION_ONLY); run local pipeline on official Kaggle "
+    "historical train.csv to export final competition weights."
 )
 
 TARGET_COLUMN = "AdoptionSpeed"
@@ -654,14 +661,49 @@ class RegularizedLogisticModel:
         threshold: float = 0.5,
     ) -> Dict[str, Any]:
         """Exports compact JSON weights for static client-side / edge inference."""
+        meta = dict(metadata or {})
+        is_synthetic = bool(meta.get("is_synthetic", True))
+        canonical_source = (
+            "synthetic_fixture" if is_synthetic else "kaggle_historical_csv"
+        )
+        verification_tag = (
+            "SYNTHETIC_VERIFICATION_ONLY — replace after downloading official Kaggle historical train.csv"
+            if is_synthetic
+            else "KAGGLE_HISTORICAL_CSV_TRAINED"
+        )
+        feature_groups: List[Dict[str, str]] = []
+        for fname in preprocessor.feature_names:
+            if fname.startswith("desc_"):
+                group = "text_readability"
+            elif fname.startswith("img_") or fname == "has_image_metrics":
+                group = "image_quality"
+            else:
+                group = "tabular"
+            feature_groups.append({"name": fname, "group": group})
+
         return {
+            "schema_version": "1.0",
             "model_type": "l2_regularized_logistic",
             "resolved_backend": self.resolved_backend,
+            "data_source": canonical_source,
+            "is_synthetic": is_synthetic,
+            "verification_tag": verification_tag,
+            "banner_message": SYNTHETIC_WEB_BANNER if is_synthetic else None,
             "threshold": threshold,
-            "bias": round(self.bias, 8),
-            "weights": [round(w, 8) for w in self.weights],
-            "preprocessor": preprocessor.to_dict(),
-            "metadata": dict(metadata or {}),
+            "thresholds": {
+                "high": 0.65,
+                "medium": 0.40,
+                "binary": threshold,
+            },
+            "feature_schema": feature_groups,
+            "bias": round(self.bias, 10),
+            "weights": [round(w, 10) for w in self.weights],
+            "preprocessor": {
+                "feature_names": list(preprocessor.feature_names),
+                "means": [round(m, 10) for m in preprocessor.means],
+                "stds": [round(s, 10) for s in preprocessor.stds],
+            },
+            "metadata": meta,
         }
 
 
@@ -673,15 +715,34 @@ def score_single_record(
     vec = proc.transform([record])[0]
     weights = [float(w) for w in artifact["weights"]]
     bias = float(artifact["bias"])
-    z = bias + sum(w * x for w, x in zip(weights, vec))
+    contributions: List[Dict[str, Any]] = []
+    z = bias
+    for name, w, x in zip(proc.feature_names, weights, vec):
+        contrib = w * x
+        z += contrib
+        contributions.append(
+            {
+                "feature": name,
+                "standardized_value": round(x, 6),
+                "weight": round(w, 6),
+                "contribution": round(contrib, 6),
+            }
+        )
     prob = _sigmoid(z)
 
-    if prob >= 0.65:
+    thresholds = artifact.get("thresholds") or {}
+    high_thr = float(thresholds.get("high", 0.65))
+    med_thr = float(thresholds.get("medium", 0.40))
+    if prob >= high_thr:
         tier = "high"
-    elif prob >= 0.40:
+    elif prob >= med_thr:
         tier = "medium"
     else:
         tier = "low"
+
+    contributions.sort(key=lambda item: abs(item["contribution"]), reverse=True)
+    top_risk = [c for c in contributions if c["contribution"] > 0][:4]
+    top_protective = [c for c in contributions if c["contribution"] < 0][:4]
 
     raw = extract_raw_features(record)
     tips: List[str] = []
@@ -699,9 +760,15 @@ def score_single_record(
         tips.append("Listing fundamentals look strong; highlight a specific digital care goal.")
 
     return {
-        "urgency_probability": round(prob, 4),
+        "raw_logit": round(z, 8),
+        "urgency_probability": round(prob, 6),
         "urgency_tier": tier,
-        "actionable_tips": tips[:3],
+        "data_source": artifact.get("data_source", "unknown"),
+        "is_synthetic": bool(artifact.get("is_synthetic", True)),
+        "feature_contributions": contributions[:8],
+        "top_risk_drivers": top_risk,
+        "top_protective_drivers": top_protective,
+        "actionable_tips": tips[:4],
     }
 
 
@@ -1146,12 +1213,16 @@ def run_pipeline(
         full_preprocessor,
         metadata={
             "is_synthetic": is_synthetic,
-            "data_source": data_source,
+            "raw_data_source": data_source,
             "n_samples": len(records),
             "n_splits": n_splits,
             "seed": seed,
             "oof_roc_auc": model_metrics["roc_auc"],
             "oof_macro_f1": model_metrics["macro_f1"],
+            "oof_accuracy": model_metrics["accuracy"],
+            "oof_brier_score": model_metrics["brier_score"],
+            "baseline_roc_auc": baseline_metrics["roc_auc"],
+            "baseline_brier_score": baseline_metrics["brier_score"],
         },
         threshold=threshold,
     )
@@ -1298,6 +1369,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=None,
         help="Optional path to save compact JSON model weights.",
     )
+    parser.add_argument(
+        "--export-web-bundle",
+        action="store_true",
+        help="Export model_weights.json to competitions/petfinder-ai-fur-good/web/data/model_weights.json.",
+    )
     args = parser.parse_args(argv)
 
     if args.synthetic:
@@ -1327,9 +1403,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         backend=args.backend,
     )
 
+    export_targets: List[Path] = []
     if args.export_weights is not None:
-        args.export_weights.parent.mkdir(parents=True, exist_ok=True)
-        args.export_weights.write_text(
+        export_targets.append(args.export_weights)
+    if args.export_web_bundle:
+        export_targets.append(
+            Path(__file__).resolve().parent.parent / "web" / "data" / "model_weights.json"
+        )
+    for target_path in export_targets:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(
             json.dumps(report["exportable_artifact"], indent=2) + "\n",
             encoding="utf-8",
         )
