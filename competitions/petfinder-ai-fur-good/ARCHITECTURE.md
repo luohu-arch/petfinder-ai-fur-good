@@ -9,26 +9,29 @@ Rescue shelters on PetFinder.my face an asymmetric adoption bottleneck: pets
 that remain unadopted past 30 days (`AdoptionSpeed` 3 or 4 in historical
 PetFinder.my data) absorb disproportionate shelter food, boarding, and medical
 costs, yet often suffer from fixable listing gaps (sparse descriptions, missing
-medical-readiness details, zero or low-clarity photos).
+medical-readiness details, or missing photos).
 
 **AI Fur Good — Shelter Urgency & Digital Micro-Sponsorship Optimizer** embeds
 a lightweight, interpretable classical ML model directly into an ultra-low-cost
 pure-digital fundraising workflow:
 
-1. **Predicts High-Urgency / Slow-Adoption Risk** from tabular attributes, text
-   readability signals, and cheap photo-quality metrics.
-2. **Generates an Actionable Listing Checklist** (deterministic feature-weight
-   attributions -> concrete shelter tips such as adding vaccination status,
-   shortening dense paragraphs, or uploading a brighter primary photo).
+1. **Predicts High-Urgency / Slow-Adoption Risk** from tabular attributes and
+   ASCII-normalized text readability signals (plus optional image-quality
+   features only when pre-extracted training image metrics exist).
+2. **Generates an Actionable Listing Checklist** (deterministic linear
+   attributions -> concrete shelter tips such as adding vaccination details,
+   expanding brief bios, or uploading more photos; plus an optional local
+   browser `<canvas>` photo analyzer acting strictly as an advisory checklist
+   when `image_features_trained: false`).
 3. **Publishes a Pure-Digital Care-Goal Micro-Page** where donors fund digital
-   care milestones (vaccination voucher, spay/neuter fund, 30-day shelter care
-   pool) with transparent progress tracking and clearly labeled **simulated**
-   donation and sponsor-matching hooks.
+   care milestones (vaccination micro-grant, spay/neuter digital voucher,
+   30-day senior shelter care pool) with transparent progress tracking and
+   clearly labeled `[SIMULATED PAYMENT HOOK -- Demo Mode]` hooks.
 
 Zero physical merchandise, zero warehousing, zero shipping, and zero live
 scraping of `petfinder.my`.
 
-## 2. System Topology (Decoupled Offline ML + Static-Cached Web)
+## 2. System Topology (Decoupled Offline ML + Static Client-Side Web + Edge Guard)
 
 ```text
 +-------------------------------------------------------------------+
@@ -37,111 +40,106 @@ scraping of `petfinder.my`.
 |  data/raw/train.csv (Official Historical PetFinder.my Dataset)    |
 |          |                                                        |
 |          v                                                        |
-|  [1] Schema Validator + Anti-Leakage Guard (strips IDs/targets)   |
+|  [1] BOM-Safe Schema Validator + Anti-Leakage Guard               |
 |          |                                                        |
 |          v                                                        |
-|  [2] Deterministic Stratified K-Fold CV (fit scalers per fold)    |
+|  [2] Dual Deterministic CV (fit scalers strictly per fold)        |
+|      - Plain 5-Fold Stratified K-Fold                             |
+|      - RescuerID-Grouped 5-Fold Stratified K-Fold (zero overlap)  |
 |          |                                                        |
 |          v                                                        |
-|  [3] Lightweight Feature Engineering                              |
-|      - Tabular (age, species, medical readiness, fee, photos)     |
-|      - Text readability & CTA/medical cues (pure Python/regex)    |
-|      - Cheap image quality (brightness, sharpness, aspect ratio)  |
+|  [3] Lightweight Feature Engineering (Python <-> JS ASCII parity) |
+|      - Tabular (15 features: age, species, medical, fee, photos)  |
+|      - Text readability & CTA/medical cues (10 ASCII features)    |
+|      - Optional image quality (4 features; auto-excluded when     |
+|        absent in tabular-only train.csv so no OOD proxy forms)    |
 |          |                                                        |
 |          v                                                        |
 |  [4] Regularized Classical Model + Baseline + Honest Error Audit  |
 |          |                                                        |
 |          v                                                        |
-|  Compact Export: model_weights.json (<50 KB) + cached_scores.json |
+|  Compact Export: web/data/model_weights.json (<50 KB)             |
+|                + web/data/cost_summary.json                       |
 +------------------------------+------------------------------------+
                                |
                       Static Build Artifact
                                |
                                v
 +-------------------------------------------------------------------+
-|  ONLINE PURE-DIGITAL WEB PROTOTYPE (Static CDN + Thin Guardrails) |
+|  ONLINE PURE-DIGITAL WEB PROTOTYPE (Static CDN + Edge Guardrails) |
 |                                                                   |
-|  - Hosted on static CDN (e.g., Cloudflare Pages / GitHub Pages)   |
+|  - Hosted on static CDN (Cloudflare Pages / GitHub Pages)         |
 |  - Browser-side JS linear scoring using model_weights.json        |
-|    + browser Canvas photo brightness/sharpness check              |
-|    => $0 per-request LLM API cost; immune to token-bill attacks   |
-|  - Pre-cached JSON cohort benchmarks served from edge cache       |
-|  - Shelter Listing Optimizer -> Urgency Score + Top-3 Fix Tips    |
+|    => $0 per-request inference cost; immune to token-bill spikes  |
+|  - Optional local browser <canvas> photo check (advisory-only     |
+|    when model is tabular-trained, never distorting ML logit)      |
+|  - Shelter Listing Optimizer -> Urgency Score + Feature Bars      |
 |  - Shareable Digital Care-Goal Micro-Page                         |
-|    * Clearly labeled [SIMULATED] donation & sponsor-match hooks   |
-|    * Transparent shelter payout breakdown (no physical goods)     |
-|  - Anti-Abuse Layer (Edge / Client):                              |
-|    * Per-IP / session token-bucket rate limiting                  |
-|    * Strict input schema & payload size limits + honeypot field   |
-|    * Simulated pledge velocity / duplicate-submission risk flags  |
+|    * Clearly labeled [SIMULATED PAYMENT HOOK -- Demo Mode]        |
+|    * Transparent shelter payout breakdown (gateway fees on both   |
+|      donor pledges and sponsor match; zero physical goods)        |
+|  - Production Anti-Abuse & Payment Webhook Layer (Edge):          |
+|    * Browser UI demonstrates the sliding-window rate limiter,     |
+|      honeypot, duplicate fingerprint, and XSS sanitizer rules     |
+|    * In production, this rule set runs on a free-tier edge worker |
+|      (e.g., Cloudflare Workers + Turnstile per-IP protection)     |
+|      alongside verified payment webhooks ($0 at 1k MAU, paid      |
+|      plan budgeted above 5k MAU in src/cost_model.py)             |
 +-------------------------------------------------------------------+
 ```
 
-## 3. Why Classical + Static-Cached Wins Both Main Track & Budget Award
+## 3. Why Classical + Static Client-Side Wins Both Main Track & Budget Award
 
 | Rubric Dimension | Design Choice | Direct Impact |
 |---|---|---|
-| **Data Science & Modeling (30%)** | Leak-guarded Stratified K-Fold CV, Majority Prior baseline comparison, ROC-AUC + Macro-F1 + Brier + ECE calibration + subgroup error analysis | Honest, reproducible modeling embedded directly in the user product |
-| **Impact & Viability (30%)** | Digital care-goal micro-sponsorships (vaccination, sterilization, senior care) with shelter-directed allocation + anti-abuse controls | Clear value proposition for donors & sponsors without logistics overhead |
-| **Functionality & UX (20%)** | Instant (<50 ms) client-side scoring on unseen shelter inputs, graceful handling of missing descriptions/photos, plain-language tips | Reliable interactive demo with zero cold-start latency |
-| **Operating Cost & Margin (10%)** | Static CDN + <50 KB exported classical weights + pre-cached JSON cohort stats (`src/cost_model.py`) | ~$1.00–$2.50/month at 1,000 MAU (>95% net shelter margin vs expensive live LLM API chains) |
+| **Data Science & Modeling (30%)** | Leak-guarded Plain & `RescuerID`-Grouped Stratified K-Fold CV, Majority Prior baseline comparison, ROC-AUC + Macro-F1 + Brier + ECE + subgroup error analysis | Honest, reproducible modeling embedded directly in the user product |
+| **Impact & Viability (30%)** | Pure-digital care milestones with shelter-directed allocation + edge-enforced sliding-window/Turnstile anti-abuse architecture | Clear value proposition for donors & sponsors without logistics overhead |
+| **Functionality & UX (20%)** | Instant (<50 ms) client-side scoring verified for Python-vs-JS parity across ASCII/CJK/Malay/emoji inputs, strict CSP, fail-closed synthetic banner | Reliable interactive demo with zero cold-start latency |
+| **Operating Cost & Margin (10%)** | Static CDN + `<50 KB` exported weights + free-tier edge webhook/guard (`src/cost_model.py`) | **$1.50/mo** at 1,000 MAU (**94.10%** donor-only margin; 85.5% cheaper than Low-Cost LLM, 98.5% cheaper than Premium LLM) |
 | **Writeup & Demo Video (10%)** | Deterministic reports generated directly from `model_pipeline.py` and `cost_model.py` | Every number in the <=1,500-word Writeup and <=3-min video is reproducible |
 
 ## 4. Target Definition & Feature Groups
 
 - **Target (`high_urgency`)**:
-  - `1` when historical `AdoptionSpeed in {3, 4}` (adopted after 31–90 days or unadopted after 100 days — highest need for listing improvement & digital care sponsorship).
+  - `1` when historical `AdoptionSpeed in {3, 4}` (adopted after 31–90 days or unadopted after 100 days).
   - `0` when historical `AdoptionSpeed in {0, 1, 2}` (adopted within 30 days).
 - **Anti-Leakage Boundary**:
-  - Identifiers (`PetID`, `Name`, `RescuerID`) and any target/outcome/post-adoption columns are blocked by `AntiLeakageGuard` before feature extraction.
+  - Identifiers (`PetID`, `Name`, `RescuerID`) and any target/outcome/post-adoption columns are blocked by `AntiLeakageGuard` before feature extraction. `RescuerID` is used exclusively as the CV group key in `stratified_group_kfold_indices`.
   - All feature means/standard deviations are fit exclusively inside each CV training fold.
-- **Interpretable Feature Families**:
-  1. *Tabular Pet Signals*: species, log age, puppy/senior flags, mixed-breed indicator, adoption fee, group size, medical readiness composite (vaccinated + dewormed + sterilized), health needs flag, maturity size, video flag, photo count.
-  2. *Text Readability & Content Signals*: character/word/sentence counts, average word & sentence lengths, readability heuristic, call-to-action cue, medical-detail cue, ALL-CAPS ratio, missing-description flag.
-  3. *Cheap Image-Quality Signals*: brightness deviation from neutral exposure, sharpness score, aspect-ratio distortion, plus an explicit availability indicator so tabular-only rows degrade gracefully.
+  - When training data contains no image-quality columns (`image_features_trained: false`), `img_*` and `has_image_metrics` are excluded from both training and export so UI photo sliders/canvas never act as an out-of-distribution `has_no_photo` proxy.
 
-## 5. Anti-Abuse & Simulated Fundraising Guardrails
+## 5. Anti-Abuse: Browser Rule Demo vs Production Edge Enforcement
 
-Because real fundraising platforms attract spam listings, automated bots, and
-fraudulent donation loops, the Week-3 web prototype enforces:
+Client-side JavaScript memory resets on page reload and is **not** server-side
+security enforcement. Our design clearly separates the two layers:
 
-1. **Zero Unbounded Compute**: Because inference runs client-side from static
-   weights or against pre-cached JSON, bots cannot trigger paid LLM API bills.
-2. **Rate Limiting & Payload Hygiene**: Token-bucket throttling per session/IP,
-   strict field bounds (e.g., max bio length, finite numeric ranges), and
-   invisible honeypot inputs to reject naive form bots.
-3. **Simulated Pledge Anomaly Checks**: Rules flagging rapid repeated pledges,
-   unrealistic single-pledge spikes, or duplicate listing text hashes for manual
-   shelter review.
-4. **Clear Simulation Banner**: Every payment button, receipt preview, and
-   sponsor-match counter displays a visible `SIMULATED DEMO — NO REAL PAYMENT`
-   badge.
+1. **Hackathon Static Prototype (`web/app.js`)**: Demonstrates the exact
+   **sliding-window** rate limiter, hidden honeypot trap, duplicate pledge
+   fingerprint cooldown, high-amount anomaly flag, and HTML/script sanitization
+   rules interactively so judges can stress-test abuse cases directly in the UI.
+2. **Production Deployment (Edge Layer)**: Moves the same sliding-window
+   counters, duplicate checks, Turnstile challenge verification, and signed
+   payment webhook handlers onto a free-tier edge worker (e.g., Cloudflare
+   Workers + KV/Durable Objects + Turnstile) so abusers cannot bypass checks
+   via devtools or direct `POST` requests.
+3. **Zero Unbounded Compute**: Because ML scoring executes strictly in the
+   browser from static weights, bot floods cannot trigger paid inference bills.
 
-## 6. 1,000-MAU Unit Economics Summary
+## 6. Like-for-Like 1,000-MAU Unit Economics Summary
 
-Run `python3 competitions/petfinder-ai-fur-good/src/cost_model.py` to generate
-exact Markdown or JSON tables comparing:
+Synced directly with `python3 competitions/petfinder-ai-fur-good/src/cost_model.py`
+(including an explicit **Edge Guard + Payment Webhook** line and charging
+payment gateway fees on both donor pledges and sponsor-matched funds):
 
-- **Static-Cached Classical ML (Target)**: static CDN + optional domain/KV cache
-  + client-side linear inference (~$1–$2.50/month at 1,000 MAU).
-- **Serverless Classical API (Mid-Tier Baseline)**: small managed container +
-  storage (~$10–$15/month at 1,000 MAU).
-- **Live Per-Request Multimodal LLM API Chain (Anti-Pattern)**: per-request
-  vision + text token fees + managed rate-limit backend (~$45–$85+/month at
-  1,000 MAU, scaling linearly with traffic and bot spikes).
+| Architecture | 1,000 MAU / mo | 10,000 MAU / mo | 50,000 MAU / mo | Donor-Only Net Margin (1k MAU) |
+|---|---:|---:|---:|---:|
+| **Static-Cached Classical ML (Target)** | **$1.50** | **$12.00** | **$40.00** | **94.10%** |
+| Low-Cost Multimodal LLM API (Sensitivity) | $10.36 | $64.58 | $286.88 | 91.15% |
+| Serverless Classical API (Mid-Tier) | $12.19 | $55.88 | $231.38 | 90.54% |
+| Premium Multimodal LLM API Chain | $100.88 | $873.75 | $4,308.75 | 60.98% |
 
 ## 7. Four-Week Delivery Roadmap
 
-- **Week 1 (Complete in this foundation)**: Compliance guardrails, rules
-  checklist, architecture, leak-guarded offline ML pipeline with synthetic
-  verification fixture, 1,000-MAU cost-margin calculator, and full unit tests.
-- **Week 2 (Once owner drops real `data/raw/train.csv`)**: Real historical EDA,
-  RescuerID group-leakage check (`GroupKFold` sensitivity check vs Stratified
-  K-Fold), lightweight image-quality extraction on historical training photos,
-  feature ablation, and Kaggle public Notebook build.
-- **Week 3**: Static web prototype (Shelter Listing Optimizer + Digital
-  Care-Goal Micro-Pages + simulated donation/sponsor hooks + anti-abuse checks)
-  using exported JSON weights from the Week-2 Kaggle Notebook.
-- **Week 4**: Final <=1,500-word Writeup, <=3-minute YouTube demo video,
-  cross-review audit (`prompts/cross-review.md`), secret/PII scan, and human
-  submission before **2027-02-28 23:59 UTC**.
+- **Week 1 (Complete)**: Compliance guardrails, rules checklist, architecture, leak-guarded offline ML pipeline, cost-margin calculator, and unit tests.
+- **Weeks 2–3 (Complete)**: Dual Stratified + `RescuerID`-Group CV, image-feature OOD exclusion, Unicode-verified Python-vs-JS parity, static web prototype, runnable `nbformat` v4 Kaggle Notebook, Writeup & demo video script drafts, and independent cross-review remediation.
+- **Week 4 (Once owner drops real `data/raw/train.csv`)**: Run `src/export_weights.py` on official historical data, fill `[FILL_AFTER_REAL_CV]` and URL placeholders in `docs/writeup_draft.md`, deploy `web/` to a free static host, record <=3-minute YouTube demo video, run final secret/PII scan, and submit on Kaggle before **2027-02-28 23:59 UTC**.

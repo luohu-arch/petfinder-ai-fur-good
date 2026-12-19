@@ -41,10 +41,10 @@
 
 - [ ] **Kaggle Writeup**: <= **1,500 words** (covering problem, embedded ML validation/error analysis, money flow, simulated vs real hooks, anti-abuse, limitations, and 1,000-MAU cost table)
 - [ ] **Public Kaggle Notebook**: runnable end-to-end without errors on official historical PetFinder.my data, clearly embedding the trained model & validation workflow
-- [ ] **Live Testable Web Link + Public GitHub Repo**: accessible prototype handling new inputs cleanly (restricted/judge-only access link is permitted if needed to protect paid API quotas, though our static-cached architecture avoids runaway API billing)
+- [ ] **Live Testable Web Link + Public GitHub Repo**: accessible prototype handling new inputs cleanly (restricted/judge-only access link is permitted if needed to protect paid API quotas, though our static client-side architecture avoids runaway API billing)
 - [ ] **Cover Image & Screenshots**: clear UI and model-output visuals
 - [ ] **Demo Video**: <= **3 minutes** on YouTube demonstrating real unseen inputs, Notebook reproducibility, and cost-vs-margin table
-- [ ] **1,000-MAU Monthly Cost Estimate**: transparent hosting + inference cost vs expected fundraising margin (`src/cost_model.py`)
+- [ ] **1,000-MAU Monthly Cost Estimate**: transparent hosting + edge webhook/guard + inference cost vs expected fundraising margin (`src/cost_model.py`)
 - [ ] **Open-Source Licenses**: **MIT** (or Apache 2.0) for code; **CC BY 4.0** for Writeup & documentation
 
 ## 5. Hard Compliance Red Lines
@@ -66,11 +66,10 @@ Before making any Notebook, GitHub repo, or live web demo public:
 - [ ] Zero personal PII (real names, personal emails, street addresses, local home directory paths, school/employer names) in source, notebooks, screenshots, or demo data
 - [ ] Zero synthetic-mode numbers mislabeled as real competition CV metrics
 
-## 7. Eligibility, Payout & Tax Reference Notes (Mainland China & Hong Kong)
+## 7. General International Eligibility, Payout & Tax Compliance Notes
 
-> Informational summary of public Kaggle rules only — not formal legal or tax advice.
+> General summary of standard Kaggle prize-administration rules only; not legal or tax advice. Consult official competition Rules and qualified tax counsel if selected as a winner.
 
-- **Eligibility**: Official competition rules exclude only sanctioned regions (Crimea, DNR/LNR, Cuba, Iran, North Korea) and OFAC-sanctioned entities/individuals. Mainland China and Hong Kong residents are eligible to compete and claim prizes, subject to identity verification (`requiresIdentityVerification: true`) and strict one-account compliance.
-- **Payout Channel**: Kaggle cash awards are disbursed via **Payoneer**. Winners must respond within 1 week of the official winner email and complete identity, tax-form, and OFAC compliance verification with exact name/document consistency.
-- **Host Jurisdiction Note**: PetFinder.my is hosted in **Malaysia** (non-US host); applicable host-country tax compliance and withholding instructions are provided in the post-award notification package (unlike US-hosted competitions where IRS Form W-8BEN applies and Hong Kong has no US double-taxation treaty, which can trigger up to 30% US withholding).
-- **FX & Tax Reporting**: Inbound Payoneer FX settlement into Mainland China personal bank accounts counts toward the annual USD $50,000 individual convenience FX quota and must be declared in accordance with local individual income tax law.
+- **Eligibility & Identity Verification**: Standard Kaggle eligibility rules apply (excluding sanctioned jurisdictions and OFAC-sanctioned entities/individuals). Winners must satisfy identity verification (`requiresIdentityVerification: true`) and strict single-account compliance.
+- **Payout Channel**: Kaggle cash awards are typically administered via **Payoneer** following the official winner-notification instructions and response window. Account holder details and submitted tax forms must match verified identity documents and pass standard compliance screening.
+- **Tax & Reporting**: Applicable host-country withholding rules and required tax documentation are specified in the post-award notification package; recipients are responsible for local tax reporting in their jurisdiction of residence.

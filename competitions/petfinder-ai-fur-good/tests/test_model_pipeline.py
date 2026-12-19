@@ -107,6 +107,29 @@ class TestStratifiedKFold(unittest.TestCase):
         with self.assertRaises(ValueError):
             mp.stratified_kfold_indices(labels, n_splits=5, seed=42)
 
+    def test_stratified_group_kfold_zero_group_overlap(self) -> None:
+        rows = mp.generate_synthetic_dataset(n_samples=150, seed=31)
+        labels = [mp.adoption_speed_to_urgency(r["AdoptionSpeed"]) for r in rows]
+        groups = [r["RescuerID"] for r in rows]
+        splits = mp.stratified_group_kfold_indices(labels, groups, n_splits=5, seed=31)
+        self.assertEqual(len(splits), 5)
+
+        seen_val = []
+        for train_idx, val_idx in splits:
+            self.assertGreater(len(val_idx), 0)
+            self.assertEqual(len(set(train_idx) & set(val_idx)), 0)
+            train_groups = {groups[i] for i in train_idx}
+            val_groups = {groups[i] for i in val_idx}
+            self.assertEqual(len(train_groups & val_groups), 0)
+            seen_val.extend(val_idx)
+        self.assertEqual(sorted(seen_val), list(range(len(rows))))
+
+        # Deterministic for same seed
+        splits_again = mp.stratified_group_kfold_indices(
+            labels, groups, n_splits=5, seed=31
+        )
+        self.assertEqual(splits, splits_again)
+
 
 class TestEndToEndPipeline(unittest.TestCase):
     def test_synthetic_end_to_end_stdlib_beats_baseline(self) -> None:
@@ -239,7 +262,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         r_stdlib = mp.run_pipeline(
             rows,
             is_synthetic=True,
-            data_source="synthetic_parity",
+            data_source="synthetic_fixture",
             n_splits=4,
             seed=21,
             backend="stdlib",
@@ -247,11 +270,13 @@ class TestEndToEndPipeline(unittest.TestCase):
         r_auto = mp.run_pipeline(
             rows,
             is_synthetic=True,
-            data_source="synthetic_parity",
+            data_source="synthetic_fixture",
             n_splits=4,
             seed=21,
             backend="auto",
         )
+        self.assertIsNotNone(r_auto["group_cv"])
+        self.assertEqual(r_auto["group_cv"]["group_column"], "RescuerID")
         self.assertAlmostEqual(
             r_stdlib["model_oof_metrics"]["roc_auc"],
             r_auto["model_oof_metrics"]["roc_auc"],
@@ -262,6 +287,49 @@ class TestEndToEndPipeline(unittest.TestCase):
             r_auto["model_oof_metrics"]["brier_score"],
             places=3,
         )
+
+    def test_tabular_only_training_excludes_image_features_zero_drift(self) -> None:
+        rows = mp.generate_synthetic_dataset(n_samples=180, seed=55)
+        for row in rows:
+            for col in ("ImageBrightness", "ImageSharpness", "ImageAspectRatio"):
+                row.pop(col, None)
+
+        report = mp.run_pipeline(
+            rows,
+            is_synthetic=True,
+            data_source="synthetic_fixture",
+            n_splits=4,
+            seed=55,
+            backend="stdlib",
+        )
+        self.assertFalse(report["image_features_trained"])
+        artifact = report["exportable_artifact"]
+        self.assertFalse(artifact["image_features_trained"])
+        for img_feat in mp.IMAGE_FEATURE_NAMES:
+            self.assertNotIn(img_feat, artifact["preprocessor"]["feature_names"])
+
+        base_record = dict(rows[0])
+        p_none = mp.score_single_record(base_record, artifact)["urgency_probability"]
+        for b, s, a in [(0.55, 0.90, 1.0), (0.22, 0.25, 1.5), (0.90, 0.05, 2.0)]:
+            probe = dict(base_record)
+            probe["ImageBrightness"] = b
+            probe["ImageSharpness"] = s
+            probe["ImageAspectRatio"] = a
+            p_img = mp.score_single_record(probe, artifact)["urgency_probability"]
+            self.assertEqual(p_none, p_img)
+
+    def test_load_csv_dataset_handles_utf8_bom(self) -> None:
+        rows = mp.generate_synthetic_dataset(n_samples=20, seed=6)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_path = Path(tmpdir) / "train_bom.csv"
+            with csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(rows)
+            loaded = mp.load_csv_dataset(csv_path)
+            self.assertIn("PetID", loaded[0])
+            self.assertNotIn("\ufeffPetID", loaded[0])
+            mp.validate_schema(loaded, require_target=True)
 
 
 if __name__ == "__main__":

@@ -2,16 +2,29 @@
 
 /**
  * PetFinder.my - AI Fur Good: Client-Side Classical ML Scoring,
- * Pure-Digital Micro-Sponsorship Simulator, Anti-Abuse Guard,
+ * Pure-Digital Micro-Sponsorship Simulator, Edge-Rule Anti-Abuse Demo,
  * and 1,000-MAU Cost Dashboard.
  *
- * Zero server inference calls; numerical parity with src/model_pipeline.py.
+ * Zero server inference calls; ASCII-normalized numerical parity with
+ * src/model_pipeline.py across ASCII, CJK, Malay, accented, and emoji text.
  */
 
+const TRIM_PATTERN = /^[ \t\n\r\f\v\u00A0\uFEFF]+|[ \t\n\r\f\v\u00A0\uFEFF]+$/g;
 const CTA_PATTERN = /\b(adopt|foster|sponsor|help|home|rescue|care|forever|shelter|donate|family)\b/i;
 const MEDICAL_PATTERN = /\b(vaccin\w*|deworm\w*|steriliz\w*|spay\w*|neuter\w*|vet\w*|healthy|microchip\w*)\b/i;
 const WORD_PATTERN = /[A-Za-z0-9']+/g;
 const SENTENCE_SPLIT_PATTERN = /[.!?]+/;
+
+const IMAGE_FEATURE_SET = new Set([
+  "img_brightness_dev",
+  "img_sharpness_norm",
+  "img_aspect_penalty",
+  "has_image_metrics",
+]);
+
+function trimText(value) {
+  return String(value === null || value === undefined ? "" : value).replace(TRIM_PATTERN, "");
+}
 
 function parseFloatDefault(value, fallback) {
   if (value === null || value === undefined || value === "") {
@@ -39,7 +52,7 @@ function sigmoid(z) {
 }
 
 /**
- * Extracts the exact same 29 leak-guarded features as src/model_pipeline.py.
+ * Extracts the exact same leak-guarded features as src/model_pipeline.py.
  */
 function extractRawFeatures(row) {
   const petType = parseFloatDefault(row.Type, 1.0);
@@ -63,13 +76,14 @@ function extractRawFeatures(row) {
       (Math.trunc(sterilized) === 1 ? 1.0 : 0.0)) /
     3.0;
 
-  const description = String(row.Description || "").trim();
-  const charLen = description.length;
+  const description = trimText(row.Description);
+  // Count Unicode code points (matches Python len(description) for emoji/CJK)
+  const charLen = Array.from(description).length;
   const words = description.match(WORD_PATTERN) || [];
   const wordCount = words.length;
   const sentences = description
     .split(SENTENCE_SPLIT_PATTERN)
-    .map((s) => s.trim())
+    .map((s) => trimText(s))
     .filter((s) => s.length > 0);
   const sentenceCount = wordCount > 0 ? Math.max(1, sentences.length) : 0;
   const avgWordLen =
@@ -87,13 +101,14 @@ function extractRawFeatures(row) {
     readability = Math.max(0.0, Math.min(1.0, rawReadability));
   }
 
+  // Count strictly ASCII [A-Za-z] letters to guarantee Python-vs-JS parity
   let alphaCount = 0;
   let upperCount = 0;
   for (let i = 0; i < description.length; i += 1) {
-    const ch = description[i];
-    if (/[A-Za-z]/.test(ch)) {
+    const code = description.charCodeAt(i);
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
       alphaCount += 1;
-      if (ch === ch.toUpperCase() && ch !== ch.toLowerCase()) {
+      if (code >= 65 && code <= 90) {
         upperCount += 1;
       }
     }
@@ -156,9 +171,20 @@ function extractRawFeatures(row) {
 /**
  * Scores one unseen pet listing using exported model_weights.json.
  * Exact numerical parity with score_single_record() in src/model_pipeline.py.
+ * When artifact.image_features_trained === false, image inputs are never fed
+ * into the logit (advisory checklist only).
  */
 function scoreListing(record, artifact) {
-  const raw = extractRawFeatures(record);
+  const imageTrained = artifact.image_features_trained === true;
+  const effectiveRecord = Object.assign({}, record);
+  if (!imageTrained) {
+    delete effectiveRecord.ImageBrightness;
+    delete effectiveRecord.ImageSharpness;
+    delete effectiveRecord.ImageAspectRatio;
+  }
+
+  const rawForModel = extractRawFeatures(effectiveRecord);
+  const rawForTips = extractRawFeatures(record);
   const proc = artifact.preprocessor;
   const featureNames = proc.feature_names;
   const means = proc.means;
@@ -170,9 +196,12 @@ function scoreListing(record, artifact) {
 
   for (let i = 0; i < featureNames.length; i += 1) {
     const name = featureNames[i];
+    if (!imageTrained && IMAGE_FEATURE_SET.has(name)) {
+      continue;
+    }
     const standardized = Math.max(
       -8.0,
-      Math.min(8.0, (raw[name] - Number(means[i])) / Number(stds[i]))
+      Math.min(8.0, (rawForModel[name] - Number(means[i])) / Number(stds[i]))
     );
     const w = Number(weights[i]);
     const contrib = w * standardized;
@@ -200,31 +229,39 @@ function scoreListing(record, artifact) {
   contributions.sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution));
 
   const tips = [];
-  if (raw.has_no_photo >= 1.0 || raw.photo_count_log < Math.log1p(2)) {
+  if (rawForTips.has_no_photo >= 1.0 || rawForTips.photo_count_log < Math.log1p(2)) {
     tips.push("Add at least 3 bright, sharp photos showing the pet clearly.");
   }
-  if (raw.desc_is_missing >= 1.0 || raw.desc_word_count_log < Math.log1p(25)) {
+  if (rawForTips.desc_is_missing >= 1.0 || rawForTips.desc_word_count_log < Math.log1p(25)) {
     tips.push("Write a 40-100 word bio covering temperament and daily routine.");
   }
-  if (raw.desc_has_medical_detail < 1.0) {
+  if (rawForTips.desc_has_medical_detail < 1.0) {
     tips.push("State vaccination, deworming, and sterilization status explicitly.");
   }
-  if (raw.desc_has_cta < 1.0) {
+  if (rawForTips.desc_has_cta < 1.0) {
     tips.push("Close with a clear digital sponsorship or adoption call to action.");
   }
-  if (raw.img_brightness_dev > 0.22 || raw.img_sharpness_norm < 0.45) {
-    tips.push("Replace dark or blurry photos with a well-lit natural-light shot.");
+  if (
+    rawForTips.has_image_metrics >= 1.0 &&
+    (rawForTips.img_brightness_dev > 0.22 || rawForTips.img_sharpness_norm < 0.45)
+  ) {
+    const prefix = imageTrained ? "" : "[Photo advisory] ";
+    tips.push(`${prefix}Replace dark or blurry photos with a well-lit natural-light shot.`);
   }
   if (tips.length === 0) {
     tips.push("Listing fundamentals look strong; highlight a specific digital care goal.");
   }
+
+  const isSynthetic =
+    artifact.is_synthetic !== false || artifact.data_source !== "kaggle_historical_csv";
 
   return {
     raw_logit: Number(z.toFixed(8)),
     urgency_probability: Number(prob.toFixed(6)),
     urgency_tier: tier,
     data_source: artifact.data_source || "unknown",
-    is_synthetic: Boolean(artifact.is_synthetic),
+    is_synthetic: isSynthetic,
+    image_features_trained: imageTrained,
     feature_contributions: contributions.slice(0, 8),
     actionable_tips: tips.slice(0, 4),
   };
@@ -234,7 +271,7 @@ function scoreListing(record, artifact) {
  * Strict text sanitization for user-supplied labels and encouragement notes.
  */
 function sanitizeText(input, maxLen = 120) {
-  const raw = String(input || "");
+  const raw = String(input === null || input === undefined ? "" : input);
   const stripped = raw
     .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
     .replace(/<[^>]*>/g, "")
@@ -245,16 +282,16 @@ function sanitizeText(input, maxLen = 120) {
 }
 
 /**
- * Client/edge-compatible Anti-Abuse & Bot Protection Guard.
- * Combines honeypot detection, sliding-window rate limiting,
- * duplicate pledge fingerprint blocking, and spike anomaly flagging.
+ * Interactive browser demonstration of the sliding-window & anomaly rule set
+ * designed to execute at the edge (e.g., Cloudflare Workers + Turnstile) in
+ * production. Uses nullish coalescing (??) so explicit 0 options are honored.
  */
 class AntiAbuseGuard {
   constructor(options = {}) {
-    this.maxRequestsPerWindow = options.maxRequestsPerWindow || 4;
-    this.windowMs = options.windowMs || 30_000;
-    this.duplicateWindowMs = options.duplicateWindowMs || 60_000;
-    this.highAmountThresholdUsd = options.highAmountThresholdUsd || 250;
+    this.maxRequestsPerWindow = options.maxRequestsPerWindow ?? 4;
+    this.windowMs = options.windowMs ?? 30_000;
+    this.duplicateWindowMs = options.duplicateWindowMs ?? 60_000;
+    this.highAmountThresholdUsd = options.highAmountThresholdUsd ?? 250;
     this.timestamps = [];
     this.recentFingerprints = new Map();
     this.blockedCount = 0;
@@ -280,7 +317,7 @@ class AntiAbuseGuard {
   evaluatePledge(payload, nowMs = Date.now()) {
     this._prune(nowMs);
 
-    const honeypot = String(payload.honeypot || "").trim();
+    const honeypot = trimText(payload.honeypot);
     if (honeypot.length > 0) {
       this.blockedCount += 1;
       return {
@@ -292,11 +329,10 @@ class AntiAbuseGuard {
 
     if (this.timestamps.length >= this.maxRequestsPerWindow) {
       this.blockedCount += 1;
+      const windowSec = Math.max(1, Math.round(this.windowMs / 1000));
       return {
         status: "blocked",
-        reason: `Rate limit exceeded (${this.maxRequestsPerWindow} pledges per ${Math.round(
-          this.windowMs / 1000
-        )}s window).`,
+        reason: `Sliding-window rate limit exceeded (${this.maxRequestsPerWindow} pledges per ${windowSec}s window).`,
         sanitizedNote: "",
       };
     }
@@ -311,12 +347,13 @@ class AntiAbuseGuard {
       };
     }
 
-    const rawNote = String(payload.note || "");
+    const rawNote = String(payload.note === null || payload.note === undefined ? "" : payload.note);
     const sanitizedNote = sanitizeText(rawNote, 120);
-    const xssDetected = rawNote.trim() !== sanitizedNote && /<|script|javascript:/i.test(rawNote);
+    // Narrow XSS/markup check: only flag actual HTML tags or javascript: URIs, not normal words like "script"
+    const xssDetected = /<[^>]*>|javascript:/i.test(rawNote);
 
     const fingerprint = `${payload.careTier}|${amount.toFixed(2)}|${sanitizedNote.toLowerCase()}`;
-    if (this.recentFingerprints.has(fingerprint)) {
+    if (this.duplicateWindowMs > 0 && this.recentFingerprints.has(fingerprint)) {
       this.blockedCount += 1;
       return {
         status: "blocked",
@@ -326,11 +363,13 @@ class AntiAbuseGuard {
     }
 
     this.timestamps.push(nowMs);
-    this.recentFingerprints.set(fingerprint, nowMs);
+    if (this.duplicateWindowMs > 0) {
+      this.recentFingerprints.set(fingerprint, nowMs);
+    }
 
     const flags = [];
     if (xssDetected) {
-      flags.push("HTML/script tags stripped from donor note");
+      flags.push("HTML/script markup stripped from donor note");
     }
     if (amount >= this.highAmountThresholdUsd) {
       flags.push("High single-pledge amount flagged for shelter review");
@@ -347,7 +386,7 @@ class AntiAbuseGuard {
 
     return {
       status: "allowed",
-      reason: "Passed honeypot, rate-limit, duplicate, and input-sanitization checks.",
+      reason: "Passed honeypot, sliding-window rate-limit, duplicate, and sanitization checks.",
       sanitizedNote,
     };
   }
@@ -365,13 +404,34 @@ if (typeof document !== "undefined") {
     lastPledgeBreakdown: {
       donorUsd: 12,
       matchUsd: 1.8,
-      gatewayFeeUsd: 0.65,
+      donorFeeUsd: 0.65,
+      matchFeeUsd: 0.35,
       infraUsd: 0.06,
     },
   };
 
   function byId(id) {
     return document.getElementById(id);
+  }
+
+  function readNumberField(id, fallback, minVal, maxVal) {
+    const el = byId(id);
+    if (!el) return fallback;
+    const raw = trimText(el.value);
+    if (raw === "") {
+      return fallback;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      return fallback;
+    }
+    return Math.max(minVal, Math.min(maxVal, parsed));
+  }
+
+  function updateAbuseStatusLine() {
+    const statusLine = byId("abuse-status-line");
+    const windowSec = Math.max(1, Math.round(state.abuseGuard.windowMs / 1000));
+    statusLine.textContent = `Sliding window: ${state.abuseGuard.timestamps.length} / ${state.abuseGuard.maxRequestsPerWindow} requests in ${windowSec}s | Blocked attempts: ${state.abuseGuard.blockedCount} | Flagged anomalies: ${state.abuseGuard.flaggedCount}`;
   }
 
   function appendAbuseLog(status, message) {
@@ -387,42 +447,40 @@ if (typeof document !== "undefined") {
     const stamp = new Date().toTimeString().slice(0, 8);
     row.textContent = `[${stamp}] [${status.toUpperCase()}] ${message}`;
     log.prepend(row);
-
-    const statusLine = byId("abuse-status-line");
-    statusLine.textContent = `Rate window: ${state.abuseGuard.timestamps.length} / ${state.abuseGuard.maxRequestsPerWindow} requests in 30s | Blocked attempts: ${state.abuseGuard.blockedCount} | Flagged anomalies: ${state.abuseGuard.flaggedCount}`;
+    updateAbuseStatusLine();
   }
 
   function collectFormRecord() {
     const breedMode = byId("pet-breed").value;
     const includeImg = byId("img-check-enabled").value === "1";
     const record = {
-      Type: Number(byId("pet-type").value),
-      Age: Number(byId("pet-age").value),
+      Type: readNumberField("pet-type", 1, 1, 2),
+      Age: readNumberField("pet-age", 12, 0, 300),
       Breed1: breedMode === "mixed" ? 307 : 103,
       Breed2: breedMode === "mixed" ? 307 : 0,
-      Gender: Number(byId("pet-gender").value),
-      MaturitySize: Number(byId("pet-size").value),
+      Gender: readNumberField("pet-gender", 1, 1, 3),
+      MaturitySize: readNumberField("pet-size", 2, 1, 4),
       FurLength: 2,
-      Vaccinated: Number(byId("pet-vaccinated").value),
-      Dewormed: Number(byId("pet-dewormed").value),
-      Sterilized: Number(byId("pet-sterilized").value),
-      Health: Number(byId("pet-health").value),
-      Quantity: Number(byId("pet-quantity").value),
-      Fee: Number(byId("pet-fee").value),
-      VideoAmt: Number(byId("pet-video").value),
-      PhotoAmt: Number(byId("pet-photos").value),
+      Vaccinated: readNumberField("pet-vaccinated", 3, 1, 3),
+      Dewormed: readNumberField("pet-dewormed", 3, 1, 3),
+      Sterilized: readNumberField("pet-sterilized", 3, 1, 3),
+      Health: readNumberField("pet-health", 1, 1, 3),
+      Quantity: readNumberField("pet-quantity", 1, 1, 20),
+      Fee: readNumberField("pet-fee", 0, 0, 5000),
+      VideoAmt: readNumberField("pet-video", 0, 0, 1),
+      PhotoAmt: readNumberField("pet-photos", 0, 0, 30),
       Description: byId("pet-desc").value,
     };
     if (includeImg) {
-      record.ImageBrightness = Number(byId("img-brightness").value);
-      record.ImageSharpness = Number(byId("img-sharpness").value);
-      record.ImageAspectRatio = Number(byId("img-aspect").value);
+      record.ImageBrightness = readNumberField("img-brightness", 0.55, 0.1, 0.95);
+      record.ImageSharpness = readNumberField("img-sharpness", 0.5, 0.05, 1.0);
+      record.ImageAspectRatio = readNumberField("img-aspect", 1.0, 0.5, 2.0);
     }
     return record;
   }
 
   function updateDescriptionCount() {
-    const text = byId("pet-desc").value.trim();
+    const text = trimText(byId("pet-desc").value);
     const words = text.match(WORD_PATTERN) || [];
     byId("desc-word-count").textContent = String(words.length);
   }
@@ -437,9 +495,9 @@ if (typeof document !== "undefined") {
     const dt = Math.max(0.1, performance.now() - t0);
 
     byId("score-prob").textContent = `${(res.urgency_probability * 100).toFixed(1)}%`;
-    byId("score-meta").textContent = `Source: ${res.data_source} | Logit: ${res.raw_logit.toFixed(
-      3
-    )} | Backend: client-side JS`;
+    byId("score-meta").textContent = `Source: ${res.data_source} | Image ML: ${
+      res.image_features_trained ? "active" : "advisory-only"
+    } | Logit: ${res.raw_logit.toFixed(3)} | Client-side JS`;
     byId("inference-timing").textContent = `Scored in ${dt.toFixed(1)} ms locally ($0.00 server cost)`;
 
     const badge = byId("score-tier");
@@ -505,11 +563,12 @@ if (typeof document !== "undefined") {
 
     const b = state.lastPledgeBreakdown;
     const gross = b.donorUsd + b.matchUsd;
-    const net = Math.max(0, gross - b.gatewayFeeUsd - b.infraUsd);
+    const totalFees = b.donorFeeUsd + b.matchFeeUsd;
+    const net = Math.max(0, gross - totalFees - b.infraUsd);
     const rows = [
       ["Donor Digital Pledge [SIMULATED]", b.donorUsd, gross > 0 ? (b.donorUsd / gross) * 100 : 0],
       ["Community Sponsor Match [SIMULATED]", b.matchUsd, gross > 0 ? (b.matchUsd / gross) * 100 : 0],
-      ["Simulated Gateway Fee (2.9% + $0.30)", -b.gatewayFeeUsd, gross > 0 ? (-b.gatewayFeeUsd / gross) * 100 : 0],
+      ["Gateway Fees (Donor + Match Rails)", -totalFees, gross > 0 ? (-totalFees / gross) * 100 : 0],
       ["Amortized Static Infra ($1.50 / 1k MAU)", -b.infraUsd, gross > 0 ? (-b.infraUsd / gross) * 100 : 0],
       ["Net Direct to Shelter Care Fund", net, gross > 0 ? (net / gross) * 100 : 0],
     ];
@@ -540,13 +599,28 @@ if (typeof document !== "undefined") {
     }
     byId("cost-notice").textContent = cost.simulated_economics_notice;
 
-    const target = cost.architectures.find((a) => a.key === "static_cached_classical") || cost.architectures[0];
+    const target =
+      cost.architectures.find((a) => a.key === "static_cached_classical") ||
+      cost.architectures[0];
     const summary = cost.target_vs_llm_summary;
     const kpis = [
-      ["Static Infra / 1k MAU", `$${target.infra_cost_per_1k_mau_usd.toFixed(2)} / mo`],
-      ["Savings vs Live LLM", `${summary.monthly_savings_pct.toFixed(1)}%`],
-      ["Simulated Net Margin", `${target.net_margin_pct !== null ? target.net_margin_pct.toFixed(1) + "%" : "N/A"}`],
-      ["Break-Even Donors", `${target.break_even_donors !== null ? target.break_even_donors : "N/A"} / mo`],
+      ["Static + Edge / 1k MAU", `$${target.infra_cost_per_1k_mau_usd.toFixed(2)} / mo`],
+      [
+        "vs Low-Cost / Premium LLM",
+        `${
+          summary.monthly_savings_vs_low_cost_llm_pct !== undefined
+            ? summary.monthly_savings_vs_low_cost_llm_pct.toFixed(1) + "% / "
+            : ""
+        }${summary.monthly_savings_pct.toFixed(1)}%`,
+      ],
+      [
+        "Donor-Only Net Margin",
+        `${target.net_margin_donor_only_pct !== null ? target.net_margin_donor_only_pct.toFixed(2) + "%" : "N/A"}`,
+      ],
+      [
+        "Break-Even (No Match)",
+        `${target.break_even_donors_no_match !== null ? target.break_even_donors_no_match : "N/A"} donor/mo`,
+      ],
     ];
 
     const kpiGrid = byId("cost-kpis");
@@ -572,13 +646,27 @@ if (typeof document !== "undefined") {
       const cells = [
         [row.name, ""],
         [`$${row.monthly_hosting_usd.toFixed(2)}`, "num"],
+        [`$${row.monthly_edge_guard_webhook_usd.toFixed(2)}`, "num"],
         [`$${row.monthly_inference_usd.toFixed(2)}`, "num"],
         [`$${row.monthly_infra_total_usd.toFixed(2)}`, "num"],
-        [`$${row.infra_cost_per_1k_mau_usd.toFixed(2)}`, "num"],
-        [`$${row.gross_fundraising_usd.toFixed(2)}`, "num"],
-        [`$${row.net_to_shelters_usd.toFixed(2)}`, "num"],
-        [row.net_margin_pct !== null ? `${row.net_margin_pct.toFixed(2)}%` : "N/A", "num"],
-        [row.break_even_donors !== null ? String(row.break_even_donors) : "Unreachable", "num"],
+        [
+          row.net_margin_donor_only_pct !== null
+            ? `${row.net_margin_donor_only_pct.toFixed(2)}%`
+            : "N/A",
+          "num",
+        ],
+        [
+          row.net_margin_with_match_pct !== null
+            ? `${row.net_margin_with_match_pct.toFixed(2)}%`
+            : "N/A",
+          "num",
+        ],
+        [
+          row.break_even_donors_no_match !== null
+            ? String(row.break_even_donors_no_match)
+            : "Unreachable",
+          "num",
+        ],
       ];
       for (const [text, cls] of cells) {
         const td = document.createElement("td");
@@ -598,6 +686,9 @@ if (typeof document !== "undefined") {
         tier.mau.toLocaleString(),
         `$${a.static_cached_classical.monthly_infra_total_usd.toFixed(2)}`,
         `$${a.serverless_classical_api.monthly_infra_total_usd.toFixed(2)}`,
+        a.low_cost_llm_api
+          ? `$${a.low_cost_llm_api.monthly_infra_total_usd.toFixed(2)}`
+          : "N/A",
         `$${a.live_llm_api_chain.monthly_infra_total_usd.toFixed(2)}`,
       ];
       for (const text of cells) {
@@ -724,7 +815,6 @@ if (typeof document !== "undefined") {
           lumSum += y;
         }
         const brightness = Math.max(0.1, Math.min(0.95, lumSum / nPixels));
-        // Cheap local edge-contrast proxy for sharpness
         let gradSum = 0;
         let gradCount = 0;
         for (let r = 1; r < canvas.height - 1; r += 1) {
@@ -746,10 +836,14 @@ if (typeof document !== "undefined") {
         byId("img-brightness-val").textContent = brightness.toFixed(2);
         byId("img-sharpness-val").textContent = sharpness.toFixed(2);
         byId("img-aspect-val").textContent = aspect.toFixed(2);
-        if (Number(byId("pet-photos").value) === 0) {
+        if (readNumberField("pet-photos", 0, 0, 30) === 0) {
           byId("pet-photos").value = "1";
         }
-        statusEl.textContent = `Analyzed locally on canvas (${img.width}x${img.height}): brightness=${brightness.toFixed(
+        const modeNote =
+          state.weights && state.weights.image_features_trained === false
+            ? " (advisory checklist only)"
+            : "";
+        statusEl.textContent = `Analyzed locally on canvas (${img.width}x${img.height})${modeNote}: brightness=${brightness.toFixed(
           2
         )}, sharpness=${sharpness.toFixed(2)}, aspect=${aspect.toFixed(2)}.`;
         renderPrediction();
@@ -762,16 +856,23 @@ if (typeof document !== "undefined") {
   function processSimulatedPledge(customOverride) {
     const tierEl = byId("care-tier");
     const opt = tierEl.options[tierEl.selectedIndex];
+    const rawMatch = Number(byId("sponsor-match").value);
+    const validMatch = Number.isFinite(rawMatch) && rawMatch >= 0 && rawMatch <= 2 ? rawMatch : 0;
+
     const payload = Object.assign(
       {
         careTier: tierEl.value,
-        amountUsd: Number(byId("pledge-amount").value),
-        matchRatio: Number(byId("sponsor-match").value),
+        amountUsd: readNumberField("pledge-amount", 12, 0, 10000),
+        matchRatio: validMatch,
         note: byId("donor-note").value,
         honeypot: byId("hp-website").value,
       },
       customOverride || {}
     );
+    const matchRatio =
+      Number.isFinite(Number(payload.matchRatio)) && Number(payload.matchRatio) >= 0
+        ? Math.min(2, Number(payload.matchRatio))
+        : 0;
 
     const verdict = state.abuseGuard.evaluatePledge(payload);
     appendAbuseLog(verdict.status, verdict.reason);
@@ -781,13 +882,14 @@ if (typeof document !== "undefined") {
     }
 
     const donorUsd = Number(payload.amountUsd);
-    const matchUsd = donorUsd * Number(payload.matchRatio || 0);
-    const gatewayFeeUsd = donorUsd * 0.029 + 0.3;
-    const infraUsd = 0.06; // ~$1.50 / 25 monthly donors at 1,000 MAU
+    const matchUsd = donorUsd * matchRatio;
+    const donorFeeUsd = donorUsd * 0.029 + 0.3;
+    const matchFeeUsd = matchUsd > 0 ? matchUsd * 0.029 + 0.3 : 0;
+    const infraUsd = 0.06;
 
     state.simulatedGoalUsd = Number(opt.dataset.goal || 60);
     state.simulatedRaisedUsd += donorUsd + matchUsd;
-    state.lastPledgeBreakdown = { donorUsd, matchUsd, gatewayFeeUsd, infraUsd };
+    state.lastPledgeBreakdown = { donorUsd, matchUsd, donorFeeUsd, matchFeeUsd, infraUsd };
     updateCareCard();
   }
 
@@ -819,14 +921,34 @@ if (typeof document !== "undefined") {
       byId("file-fallback-banner").classList.remove("hidden");
     }
 
-    if (state.weights.is_synthetic || state.weights.data_source === "synthetic_fixture") {
-      const banner = byId("synthetic-banner");
-      byId("synthetic-banner-text").textContent =
-        state.weights.banner_message ||
-        "Demo weights trained on synthetic verification fixture; run local pipeline on official Kaggle historical CSV to export final competition weights.";
+    // Fail-closed synthetic banner: hide ONLY when strictly verified real historical CSV weights
+    const isVerifiedReal =
+      Boolean(state.weights) &&
+      state.weights.is_synthetic === false &&
+      state.weights.data_source === "kaggle_historical_csv";
+
+    const banner = byId("synthetic-banner");
+    const scorePill = byId("score-synthetic-pill");
+    if (isVerifiedReal) {
+      banner.classList.add("hidden");
+      scorePill.classList.add("hidden");
+    } else {
       banner.classList.remove("hidden");
+      scorePill.classList.remove("hidden");
+      if (state.weights && state.weights.banner_message) {
+        byId("synthetic-banner-text").textContent = state.weights.banner_message;
+      }
     }
 
+    // Show advisory-only notice when model was trained without image columns
+    const imgAdvisory = byId("img-advisory-note");
+    if (state.weights && state.weights.image_features_trained === false) {
+      imgAdvisory.classList.remove("hidden");
+    } else {
+      imgAdvisory.classList.add("hidden");
+    }
+
+    updateAbuseStatusLine();
     renderCostDashboard();
     updateDescriptionCount();
     renderPrediction();
@@ -895,7 +1017,7 @@ if (typeof document !== "undefined") {
     });
     byId("reset-abuse").addEventListener("click", () => {
       state.abuseGuard.reset();
-      appendAbuseLog("allowed", "Anti-abuse rate window and duplicate cache reset for demo.");
+      appendAbuseLog("allowed", "Sliding-window rate log and duplicate cache reset for demo.");
     });
 
     loadBundles();
@@ -909,5 +1031,6 @@ if (typeof module !== "undefined" && module.exports) {
     AntiAbuseGuard,
     sanitizeText,
     sigmoid,
+    trimText,
   };
 }

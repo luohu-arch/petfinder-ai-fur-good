@@ -3,15 +3,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
+  />
   <title>PetFinder.my - AI Fur Good | Shelter Urgency &amp; Digital Micro-Sponsorship Optimizer</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="container">
-    <!-- Synthetic verification banner (shown automatically whenever model_weights.json is synthetic) -->
-    <div id="synthetic-banner" class="banner banner-warning hidden" role="alert">
+    <!-- Fail-closed synthetic banner: visible by default; hidden ONLY when verified real kaggle_historical_csv weights load -->
+    <div id="synthetic-banner" class="banner banner-warning" role="alert">
       <strong>Synthetic Verification Mode:</strong>
-      <span id="synthetic-banner-text"></span>
+      <span id="synthetic-banner-text">
+        Demo weights trained on synthetic verification fixture (SYNTHETIC_VERIFICATION_ONLY) or model bundle not yet loaded; run local pipeline on official Kaggle historical train.csv to export final competition weights.
+      </span>
     </div>
 
     <!-- Optional local file:// fallback notice -->
@@ -25,10 +31,10 @@
       <h1>AI Fur Good: Shelter Listing Optimizer &amp; Pure-Digital Care Micro-Sponsorship</h1>
       <p>
         Client-side classical ML scoring (&lt;50 KB exported weights, $0 per-request inference cost) paired with
-        transparent, pure-digital shelter care goals and built-in anti-abuse guardrails.
+        transparent, pure-digital shelter care goals and an interactive demo of our edge anti-abuse rule set.
       </p>
       <div class="hero-badges">
-        <span class="pill">Static CDN Target: $1.50 / 1,000 MAU</span>
+        <span class="pill">Static CDN + Edge Target: $1.50 / 1,000 MAU</span>
         <span class="pill">Zero Server Inference Calls</span>
         <span class="pill">Pure Digital Only (No Physical Merch/Shipping)</span>
         <span class="pill pill-sim">[SIMULATED PAYMENT HOOK -- Demo Mode]</span>
@@ -153,6 +159,10 @@
               </select>
             </div>
 
+            <div id="img-advisory-note" class="field full banner banner-info hidden" style="margin: 0; padding: 8px 12px; font-size: 0.82rem;">
+              <strong>Advisory Photo Check Only:</strong> Loaded model was trained on tabular+text historical CSV without image columns (`image_features_trained: false`). Sliders and local Canvas photo metrics provide shelter checklist advice only and do <strong>not</strong> alter the ML urgency probability.
+            </div>
+
             <div class="field">
               <label for="img-brightness">Photo Brightness (<span id="img-brightness-val">0.25</span>)</label>
               <input id="img-brightness" type="range" min="0.10" max="0.95" step="0.01" value="0.25" />
@@ -195,7 +205,10 @@
         <div class="score-box">
           <div>
             <div class="small-note">Predicted High-Urgency Probability</div>
-            <div class="score-number" id="score-prob">--%</div>
+            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
+              <div class="score-number" id="score-prob">--%</div>
+              <span id="score-synthetic-pill" class="pill pill-sim">SYNTHETIC DEMO WEIGHTS</span>
+            </div>
             <div class="small-note" id="score-meta">Model source: loading...</div>
           </div>
           <span class="tier-badge tier-medium" id="score-tier">Pending</span>
@@ -283,9 +296,9 @@
 
       <!-- Feature 3: Anti-Abuse & Bot Protection Module -->
       <div class="card">
-        <h2>3. Built-In Anti-Abuse &amp; Bot Protection</h2>
+        <h2>3. Anti-Abuse &amp; Bot Protection Rule Demo</h2>
         <p class="subtitle">
-          Client/edge-compatible guardrails preventing bot floods, duplicate pledges, honeypot spam, and XSS payloads without paid WAF bills.
+          Interactive browser demonstration of the sliding-window &amp; anomaly rule set designed to execute at the edge in production (e.g., free-tier edge worker + Turnstile per-IP control); client state alone is not server enforcement.
         </p>
 
         <div class="preset-row">
@@ -297,11 +310,11 @@
         </div>
 
         <div class="small-note" id="abuse-status-line">
-          Rate window: 0 / 4 requests in 30s | Blocked attempts: 0 | Flagged anomalies: 0
+          Sliding window: 0 / 4 requests in 30s | Blocked attempts: 0 | Flagged anomalies: 0
         </div>
 
         <div class="log-box" id="abuse-log" aria-live="polite">
-          <div class="log-entry log-ok">[READY] Anti-abuse guard active (token bucket + honeypot + duplicate/velocity detector + HTML sanitizer).</div>
+          <div class="log-entry log-ok">[READY] Edge-compatible rule demo active (sliding-window limiter + honeypot + duplicate/velocity detector + HTML sanitizer).</div>
         </div>
       </div>
     </section>
@@ -321,12 +334,11 @@
             <tr>
               <th>Architecture</th>
               <th class="num">Hosting / mo</th>
+              <th class="num">Edge Guard + Webhook</th>
               <th class="num">Inference / mo</th>
               <th class="num">Total Infra / mo</th>
-              <th class="num">Cost / 1k MAU</th>
-              <th class="num">Gross Raised</th>
-              <th class="num">Net to Shelters</th>
-              <th class="num">Net Margin</th>
+              <th class="num">Donor-Only Margin</th>
+              <th class="num">With-Match Margin</th>
               <th class="num">Break-Even Donors</th>
             </tr>
           </thead>
@@ -334,7 +346,7 @@
         </table>
       </div>
 
-      <h3 style="font-size: 0.96rem; margin: 18px 0 6px;">Scaling Sensitivity (Monthly Infrastructure Cost)</h3>
+      <h3 style="font-size: 0.96rem; margin: 18px 0 6px;">Scaling Sensitivity (Monthly Infrastructure Cost Incl. Edge Webhook + Anti-Abuse)</h3>
       <div class="table-scroll">
         <table>
           <thead>
@@ -342,7 +354,8 @@
               <th class="num">MAU Tier</th>
               <th class="num">Static-Cached Classical (Target)</th>
               <th class="num">Serverless Classical API</th>
-              <th class="num">Live Multimodal LLM API Chain</th>
+              <th class="num">Low-Cost LLM API</th>
+              <th class="num">Premium LLM API Chain</th>
             </tr>
           </thead>
           <tbody id="cost-scale-tbody"></tbody>
