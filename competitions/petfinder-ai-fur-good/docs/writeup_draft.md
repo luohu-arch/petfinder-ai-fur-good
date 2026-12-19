@@ -82,8 +82,8 @@ Generated reproducibly by `src/cost_model.py` (`web/data/cost_summary.json`) at 
 
 ## 6. Writeup & Demo Video (10%)
 
-- **Live Testable Prototype**: `[FILL_LIVE_URL]`
-- **Public GitHub Repository (MIT)**: `[FILL_REPO_URL]`
+- **Live Testable Prototype**: https://luohu-arch.github.io/petfinder-ai-fur-good/
+- **Public GitHub Repository (MIT)**: https://github.com/luohu-arch/petfinder-ai-fur-good
 - **Public Kaggle Notebook**: `notebooks/petfinder_ai_fur_good_pipeline.ipynb`
 - **Demo Video (<= 3 minutes)**: `[FILL_VIDEO_URL]`
 - **Disclosure & Licensing**: Standard AI coding assistants were used for scaffolding, tests, and auditing under Kaggle's Reasonableness Standard; all training and evaluation run reproducibly on free Kaggle CPU resources. Code is licensed under **MIT**; this Writeup and documentation are licensed under **CC BY 4.0**.
