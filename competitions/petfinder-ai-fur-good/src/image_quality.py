@@ -263,3 +263,145 @@ def extract_dataset_image_quality(
         except Exception:
             out.append(None)
     return out, loaded
+
+
+# --------------------------------------------------------------------------
+# v3: multi-photo album aggregation (`<PetID>-1.jpg` .. `<PetID>-5.jpg`)
+# Mirrored exactly by `albumAggregate` in web/fur_good_v3.js.
+# --------------------------------------------------------------------------
+
+MAX_PHOTOS_PER_PET = 5
+METRIC_KEYS: Tuple[str, ...] = (
+    "img_res_adequacy",
+    "img_aspect_balance",
+    "img_luminance",
+    "img_exposure",
+    "img_contrast",
+    "img_dynamic_range",
+    "img_sharpness",
+    "img_edge_density",
+    "img_center_vibrancy",
+)
+# Composite photo quality = mean of the six metrics that have retake tips.
+QUALITY_COMPOSITE_KEYS: Tuple[str, ...] = tuple(key for key, _ in QUALITY_TIPS)
+
+# Compact, low-variance album aggregates. There is deliberately NO photo-count
+# feature: PhotoAmt already carries the count, and a browser user may upload
+# fewer photos than the listing has, which would push a count feature outside
+# the training distribution.
+ALBUM_FEATURE_NAMES: Tuple[str, ...] = (
+    "alb_sharpness_max",
+    "alb_sharpness_mean",
+    "alb_exposure_mean",
+    "alb_exposure_min",
+    "alb_contrast_mean",
+    "alb_vibrancy_max",
+    "alb_quality_mean",
+    "alb_quality_max",
+    "alb_cover_gap",
+    "alb_aspect_consistency",
+)
+
+
+def quality_composite(metrics: Mapping[str, float]) -> float:
+    """Mean of the six tip metrics (sequential sum, identical order in JS)."""
+    total = 0.0
+    for key in QUALITY_COMPOSITE_KEYS:
+        total += float(metrics[key])
+    return total / len(QUALITY_COMPOSITE_KEYS)
+
+
+def album_aggregate(photos: Sequence[Mapping[str, float]]) -> Optional[Dict[str, float]]:
+    """Album features from the decodable photos, in listing order (first = cover).
+
+    `photos` holds only valid metric dicts (at most MAX_PHOTOS_PER_PET are used).
+    Returns None when the album is empty (the caller imputes or zero-fills).
+    """
+    album = list(photos)[:MAX_PHOTOS_PER_PET]
+    n = len(album)
+    if n == 0:
+        return None
+    sharp_max = sharp_sum = exp_sum = con_sum = vib_max = q_sum = q_max = 0.0
+    exp_min = 1.0e9
+    ab_min = 1.0e9
+    ab_max = -1.0e9
+    q_first = 0.0
+    for i, m in enumerate(album):
+        s = float(m["img_sharpness"])
+        e = float(m["img_exposure"])
+        c = float(m["img_contrast"])
+        v = float(m["img_center_vibrancy"])
+        ab = float(m["img_aspect_balance"])
+        q = quality_composite(m)
+        if i == 0:
+            q_first = q
+            sharp_max = s
+            vib_max = v
+            q_max = q
+        else:
+            if s > sharp_max:
+                sharp_max = s
+            if v > vib_max:
+                vib_max = v
+            if q > q_max:
+                q_max = q
+        if e < exp_min:
+            exp_min = e
+        if ab < ab_min:
+            ab_min = ab
+        if ab > ab_max:
+            ab_max = ab
+        sharp_sum += s
+        exp_sum += e
+        con_sum += c
+        q_sum += q
+    return {
+        "alb_sharpness_max": sharp_max,
+        "alb_sharpness_mean": sharp_sum / n,
+        "alb_exposure_mean": exp_sum / n,
+        "alb_exposure_min": exp_min,
+        "alb_contrast_mean": con_sum / n,
+        "alb_vibrancy_max": vib_max,
+        "alb_quality_mean": q_sum / n,
+        "alb_quality_max": q_max,
+        "alb_cover_gap": q_max - q_first,
+        "alb_aspect_consistency": 1.0 - (ab_max - ab_min),
+    }
+
+
+def extract_dataset_album_quality(
+    records: Sequence[Mapping[str, Any]],
+    images_dir: Path,
+    max_photos: int = MAX_PHOTOS_PER_PET,
+    max_dim: int = DOWNSAMPLE_MAX_DIM,
+) -> Tuple[List[List[Optional[Dict[str, float]]]], Dict[str, int]]:
+    """Per-row metrics for `<PetID>-1.jpg` .. `<PetID>-<max_photos>.jpg` (None if missing).
+
+    PetID is used ONLY as a file key; it never becomes a feature. Index 0 of each
+    row is the cover photo (`-1.jpg`), identical to the v2 cover extraction.
+    Returns (per-row photo lists, counters).
+    """
+    cap = max(1, min(int(max_photos), MAX_PHOTOS_PER_PET))
+    out: List[List[Optional[Dict[str, float]]]] = []
+    stats = {"rows_with_any_photo": 0, "photos_loaded": 0, "photos_failed": 0, "covers_loaded": 0}
+    for row in records:
+        pet_id = str(row.get("PetID") or "").strip()
+        photos: List[Optional[Dict[str, float]]] = []
+        for k in range(1, cap + 1):
+            path = images_dir / f"{pet_id}-{k}.jpg" if pet_id else None
+            if path is None or not path.exists():
+                photos.append(None)
+                continue
+            try:
+                buf, w, h, ow, oh = load_downsampled_rgb(path, max_dim=max_dim)
+                photos.append(compute_quality_from_rgb(buf, w, h, ow, oh))
+                stats["photos_loaded"] += 1
+            except Exception:
+                photos.append(None)
+                stats["photos_failed"] += 1
+        if any(p is not None for p in photos):
+            stats["rows_with_any_photo"] += 1
+        if photos and photos[0] is not None:
+            stats["covers_loaded"] += 1
+        out.append(photos)
+    return out, stats

@@ -254,10 +254,12 @@ class LinearModel:
     def __init__(self, C: float = LINEAR_C) -> None:
         self.C = C
 
-    def fit(self, X, y) -> "LinearModel":
-        self.means, self.stds = _standardize_fit(X)
+    def fit(self, X, y, sample_weight=None, stats_X=None) -> "LinearModel":
+        # stats_X: rows used for the scaler (the un-duplicated design when
+        # fitting soft labels through `soft_label_design`).
+        self.means, self.stds = _standardize_fit(X if stats_X is None else stats_X)
         clf = LogisticRegression(C=self.C, solver="lbfgs", max_iter=5000, random_state=SEED)
-        clf.fit(_standardize_apply(X, self.means, self.stds), y)
+        clf.fit(_standardize_apply(X, self.means, self.stds), y, sample_weight=sample_weight)
         self.coef = clf.coef_[0].astype(np.float64)
         self.intercept = float(clf.intercept_[0])
         return self
@@ -279,6 +281,30 @@ class LinearModel:
 
 def _new_gb(n_estimators: int) -> "GradientBoostingClassifier":
     return GradientBoostingClassifier(n_estimators=max(1, n_estimators), random_state=SEED, **GB_PARAMS)
+
+
+def soft_label_design(X, soft):
+    """Soft-label (distillation) fit via weighted duplication.
+
+    Each row appears once with label 1 (weight t) and once with label 0
+    (weight 1 - t), so log-loss estimators minimize cross-entropy against the
+    soft target t. Zero-weight copies are dropped.
+    """
+    t = np.clip(np.asarray(soft, dtype=np.float64), 0.0, 1.0)
+    n = X.shape[0]
+    X2 = np.vstack([X, X])
+    y2 = np.concatenate([np.ones(n, dtype=np.int64), np.zeros(n, dtype=np.int64)])
+    w2 = np.concatenate([t, 1.0 - t])
+    keep = w2 > 0.0
+    return X2[keep], y2[keep], w2[keep]
+
+
+def _fit_models(X, y, soft, n_trees: int):
+    """(LinearModel, GBDT) fit on hard labels, or on soft targets when given."""
+    if soft is None:
+        return LinearModel().fit(X, y), _new_gb(n_trees).fit(X, y)
+    X2, y2, w2 = soft_label_design(X, soft)
+    return LinearModel().fit(X2, y2, sample_weight=w2, stats_X=X), _new_gb(n_trees).fit(X2, y2, sample_weight=w2)
 
 
 def _logloss(y, z) -> float:
@@ -467,12 +493,37 @@ def _staged_losses(staged, y) -> "np.ndarray":
     return -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p), axis=1)
 
 
-def fit_full_stack(data: PreparedData, names, train_idx, text_train, scheme: str, n_trees: Optional[int] = None):
-    """Fits linear + GBDT + blend + Platt on train_idx only (K-fold cross-fitted selection)."""
+def fit_full_stack(
+    data: PreparedData,
+    names,
+    train_idx,
+    text_train,
+    scheme: str,
+    n_trees: Optional[int] = None,
+    soft_train=None,
+    extra_train: Optional[Mapping[str, Any]] = None,
+):
+    """Fits linear + GBDT + blend + Platt on train_idx only (K-fold cross-fitted selection).
+
+    soft_train (aligned with train_idx): optional distillation targets in [0, 1];
+    models are then fit on soft targets while tree count, blend and Platt are
+    still selected against the HARD labels of the inner holdouts.
+    extra_train: optional {feature_name: values aligned with train_idx} for
+    out-of-fold stacked columns (e.g. `vision_teacher_logit`).
+    """
     pos = {g: k for k, g in enumerate(train_idx)}
 
     def tt(idx):
         return np.asarray([text_train[pos[i]] for i in idx])
+
+    def st(idx):
+        return None if soft_train is None else np.asarray([soft_train[pos[i]] for i in idx])
+
+    def mat(idx, med):
+        X = data.matrix(names, idx, tt(idx), med)
+        for fname, vals in (extra_train or {}).items():
+            X[:, list(names).index(fname)] = np.asarray([vals[pos[i]] for i in idx])
+        return X
 
     has_img = "img_present" in names
     folds = inner_splits(train_idx, data.labels, data.groups, scheme)
@@ -484,13 +535,13 @@ def fit_full_stack(data: PreparedData, names, train_idx, text_train, scheme: str
         if scheme == "group":
             assert_zero_group_overlap(tr, va, data.groups)
         med = data.image_medians(tr) if has_img else None
-        X_r, X_h = data.matrix(names, tr, tt(tr), med), data.matrix(names, va, tt(va), med)
+        X_r, X_h = mat(tr, med), mat(va, med)
         y_r, y_h = data.y[tr], data.y[va]
-        gb = _new_gb(n_max).fit(X_r, y_r)
+        lin_r, gb = _fit_models(X_r, y_r, st(tr), n_max)
         staged = np.vstack([np.ravel(z) for z in gb.staged_decision_function(X_h)])
         curve += _staged_losses(staged, y_h) * len(va)
         n_seen += len(va)
-        z_lr = LinearModel().fit(X_r, y_r).decision_function(X_h)
+        z_lr = lin_r.decision_function(X_h)
         fold_data.append((staged, z_lr, y_h))
     mean_curve = curve / max(1, n_seen)
     best_n = n_trees if n_trees else int(np.argmin(mean_curve)) + 1
@@ -512,10 +563,9 @@ def fit_full_stack(data: PreparedData, names, train_idx, text_train, scheme: str
     a, b = _fit_platt(zb, y_o) if platt_used else (0.0, 1.0)
 
     med_full = data.image_medians(train_idx) if has_img else None
-    X_t = data.matrix(names, train_idx, text_train, med_full)
+    X_t = mat(train_idx, med_full)
     y_t = data.y[np.asarray(train_idx)]
-    lin = LinearModel().fit(X_t, y_t)
-    gb = _new_gb(best_n).fit(X_t, y_t)
+    lin, gb = _fit_models(X_t, y_t, st(train_idx), best_n)
     return {
         "linear": lin, "gbdt": gb, "w": w, "a": a, "b": b, "n_trees": best_n,
         "platt_used": bool(platt_used), "inner_raw_logloss": raw_loss, "inner_platt_logloss": cal_loss,

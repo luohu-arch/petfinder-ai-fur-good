@@ -399,6 +399,8 @@ if (typeof document !== "undefined") {
     weights: null,
     photoMetrics: null,
     photoUrl: null,
+    // v3 album: up to 5 locally analyzed photos ({ metrics, url, name }); album[0] is the cover.
+    album: [],
     costSummary: null,
     abuseGuard: new AntiAbuseGuard(),
     simulatedGoalUsd: 60,
@@ -453,7 +455,14 @@ if (typeof document !== "undefined") {
   }
 
   function isV2Artifact(artifact) {
-    return Boolean(artifact) && String(artifact.schema_version || "").charAt(0) === "2";
+    // v2 and v3 bundles share the ensemble format; v3 adds optional feature families.
+    const major = String((artifact && artifact.schema_version) || "").charAt(0);
+    return Boolean(artifact) && (major === "2" || major === "3");
+  }
+
+  function engine() {
+    if (typeof window.FurGoodV3 !== "undefined") return { score: window.FurGoodV3.scoreV3, v3: true };
+    return { score: window.FurGoodV2.scoreV2, v3: false };
   }
 
   function collectFormRecord() {
@@ -483,6 +492,9 @@ if (typeof document !== "undefined") {
     if (state.photoMetrics) {
       record.image_quality = Object.assign({}, state.photoMetrics);
     }
+    if (state.album.length > 0) {
+      record.photo_album = state.album.map((p) => Object.assign({}, p.metrics));
+    }
     return record;
   }
 
@@ -499,12 +511,12 @@ if (typeof document !== "undefined") {
     const t0 = performance.now();
     const record = collectFormRecord();
     const v2 = isV2Artifact(state.weights) && typeof window.FurGoodV2 !== "undefined";
-    const res = v2 ? window.FurGoodV2.scoreV2(record, state.weights, true) : scoreListing(record, state.weights);
+    const res = v2 ? engine().score(record, state.weights, true) : scoreListing(record, state.weights);
     const dt = Math.max(0.1, performance.now() - t0);
 
     byId("score-prob").textContent = `${(res.urgency_probability * 100).toFixed(1)}%`;
     byId("score-meta").textContent = v2
-      ? `v2 ensemble | Source: ${state.weights.data_source} | Photo ML: ${
+      ? `${engine().v3 ? "v3 engine, " : ""}v${String(state.weights.schema_version).charAt(0)} ensemble | Source: ${state.weights.data_source} | Photo ML: ${
           res.image_features_trained ? "trained" : "heuristic coaching only"
         } | Blend: GBDT ${((1 - state.weights.blend.w_linear) * 100).toFixed(0)}% / logistic ${(
           state.weights.blend.w_linear * 100
@@ -579,7 +591,114 @@ if (typeof document !== "undefined") {
       }
     }
 
+    renderRewriteCoach(v2 ? res.rewrite_suggestions || [] : []);
+    renderAlbum(v2 ? res.cover_recommendation || null : null);
     updateCareCard();
+  }
+
+  const LANG_NAMES = { en: "English", ms: "Malay", zh: "Chinese" };
+
+  function renderRewriteCoach(suggestions) {
+    const list = byId("rewrite-list");
+    if (!list) return;
+    list.innerHTML = "";
+    const labels = (state.weights && state.weights.counterfactual_labels) || {};
+    const fallbackLabels = (window.FurGoodV3 && window.FurGoodV3.REWRITE_LABELS) || {};
+    if (suggestions.length === 0) {
+      const li = document.createElement("li");
+      li.textContent = "No rewrite in the listing's language lowers the estimate further.";
+      list.appendChild(li);
+      return;
+    }
+    for (const sug of suggestions) {
+      const li = document.createElement("li");
+      const strong = document.createElement("strong");
+      strong.textContent = `${(sug.delta * 100).toFixed(1)} pts risk (est.) [${LANG_NAMES[sug.lang] || sug.lang}]: `;
+      li.appendChild(strong);
+      li.appendChild(document.createTextNode(labels[sug.key] || fallbackLabels[sug.key] || sug.key));
+      const quote = document.createElement("div");
+      quote.className = "rewrite-text";
+      quote.textContent = sug.text; // textContent only: never parsed as HTML
+      li.appendChild(quote);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-small";
+      btn.textContent = "Append to description (edit to keep it true)";
+      btn.addEventListener("click", () => {
+        const desc = byId("pet-desc");
+        const cur = trimText(desc.value);
+        desc.value = (cur ? cur + " " : "") + sug.text;
+        updateDescriptionCount();
+        renderPrediction();
+      });
+      li.appendChild(btn);
+      list.appendChild(li);
+    }
+  }
+
+  function renderAlbum(reco) {
+    const list = byId("album-list");
+    const recoEl = byId("cover-reco");
+    if (!list || !recoEl) return;
+    list.innerHTML = "";
+    if (!reco || state.album.length === 0) {
+      recoEl.textContent = "Upload 1-5 photos to rank them as the cover (Photo #1).";
+      return;
+    }
+    const pct = (p) => `${(p * 100).toFixed(1)}%`;
+    reco.candidates.forEach((cand, k) => {
+      const li = document.createElement("li");
+      li.className = "album-item";
+      const img = document.createElement("img");
+      img.className = "album-thumb";
+      img.src = state.album[k].url;
+      img.alt = `Photo #${k + 1} (local only)`;
+      li.appendChild(img);
+      const txt = document.createElement("span");
+      txt.className = "small-note";
+      txt.textContent =
+        `#${k + 1}${k === 0 ? " (cover)" : ""} | quality ${(cand.quality * 100).toFixed(0)}/100` +
+        (cand.probability !== null ? ` | estimate as cover ${pct(cand.probability)}` : "") +
+        (k === reco.best_index ? " | recommended cover" : "");
+      li.appendChild(txt);
+      if (k !== 0) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-secondary btn-small";
+        btn.textContent = "Make cover";
+        btn.addEventListener("click", () => promoteCover(k));
+        li.appendChild(btn);
+      }
+      list.appendChild(li);
+    });
+    const best = reco.best_index;
+    const qLift = (reco.quality_lift * 100).toFixed(1);
+    if (best === 0) {
+      recoEl.textContent = reco.scoring_active
+        ? "Photo #1 is already the best cover for this model."
+        : "Photo #1 already has the best heuristic quality.";
+    } else if (reco.scoring_active) {
+      recoEl.textContent =
+        `Promote photo #${best + 1} to Photo #1: estimated slow-adoption risk ${(reco.probability_delta * 100).toFixed(1)} pts ` +
+        `(model re-score), heuristic quality +${qLift} pts.`;
+    } else {
+      recoEl.textContent =
+        `Promote photo #${best + 1} to Photo #1: heuristic quality +${qLift} pts. ` +
+        (state.weights && state.weights.image_features_trained === true
+          ? "Set Photo Count >= 1 to see the model estimate for each cover."
+          : "The loaded model was trained without photos, so the estimate does not change.");
+    }
+  }
+
+  function promoteCover(k) {
+    if (k <= 0 || k >= state.album.length) return;
+    const moved = state.album.splice(k, 1)[0];
+    state.album.unshift(moved);
+    state.photoMetrics = state.album[0].metrics;
+    renderPhotoMeters(state.photoMetrics);
+    const preview = byId("photo-preview");
+    preview.src = state.album[0].url;
+    renderPrediction();
   }
 
   function updateCareCard() {
@@ -814,6 +933,8 @@ if (typeof document !== "undefined") {
     renderPrediction();
   }
 
+  const MAX_ALBUM_PHOTOS = 5;
+
   const METER_LABELS = [
     ["img_res_adequacy", "Resolution"],
     ["img_aspect_balance", "Aspect balance"],
@@ -859,51 +980,72 @@ if (typeof document !== "undefined") {
     }
   }
 
-  function analyzeLocalPhoto(file) {
+  function loadPhotoMetrics(file) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const t0 = performance.now();
+        const buf = window.FurGoodV2.imageElementToRgb(img, 64);
+        const metrics = window.FurGoodV2.computeImageQuality(buf.rgb, buf.width, buf.height, buf.origWidth, buf.origHeight);
+        resolve({ metrics, url, name: String(file.name || "photo"), ms: performance.now() - t0, w: buf.origWidth, h: buf.origHeight });
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      img.src = url;
+    });
+  }
+
+  async function analyzeLocalPhotos(fileList) {
     const statusEl = byId("local-photo-status");
-    if (!file || typeof window.FurGoodV2 === "undefined") return;
-    if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
-    state.photoUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const t0 = performance.now();
-      const buf = window.FurGoodV2.imageElementToRgb(img, 64);
-      const metrics = window.FurGoodV2.computeImageQuality(buf.rgb, buf.width, buf.height, buf.origWidth, buf.origHeight);
-      const dt = performance.now() - t0;
-      const v2Ready = state.weights && isV2Artifact(state.weights);
-      const probBefore = v2Ready ? window.FurGoodV2.scoreV2(collectFormRecord(), state.weights, false).urgency_probability : null;
-      state.photoMetrics = metrics;
-      const probAfter = v2Ready ? window.FurGoodV2.scoreV2(collectFormRecord(), state.weights, false).urgency_probability : null;
-      const preview = byId("photo-preview");
-      preview.src = state.photoUrl;
-      preview.classList.remove("hidden");
-      // Uploading never edits listing fields (Photo Count included). In
-      // heuristic-only mode the estimate stays exactly unchanged; with a
-      // photo-trained model the photo's quality metrics replace the
-      // training-median imputation (or the no-photo default) and re-score.
-      const trained = state.weights && state.weights.image_features_trained === true;
-      const pct = (p) => `${(p * 100).toFixed(1)}%`;
-      const trainedMsg =
-        probBefore !== null && probAfter !== null
-          ? `Photo-quality features feed the photo-trained model: estimate ${pct(probBefore)} -> ${pct(probAfter)}.`
-          : "Photo-quality features feed the photo-trained model.";
-      const photoCount = readNumberField("pet-photos", 0, 0, 30);
-      // Photo Count 0: the model ignores photo metrics (as in training, where
-      // every Photo Count 0 listing had no photo), so the estimate stays put.
-      const countZeroMsg =
-        "Photo quality meters updated; set Photo Count >= 1 to score this photo with the photo-trained model.";
-      const nudge =
-        photoCount === 0 && !trained ? " Want Photo Count to include this photo? Update the Photo Count field yourself." : "";
-      statusEl.textContent = `Analyzed locally in ${dt.toFixed(1)} ms (${buf.origWidth}x${buf.origHeight}, nothing uploaded). ${
-        trained ? (photoCount === 0 ? countZeroMsg : trainedMsg) : "Heuristic coaching only; adoption-risk estimate unchanged."
-      }${nudge}`;
-      renderPhotoMeters(metrics);
-      renderPrediction();
-    };
-    img.onerror = () => {
+    const files = Array.from(fileList || []).slice(0, MAX_ALBUM_PHOTOS);
+    if (files.length === 0 || typeof window.FurGoodV2 === "undefined") return;
+    const loaded = [];
+    for (const f of files) {
+      const res = await loadPhotoMetrics(f);
+      if (res) loaded.push(res);
+    }
+    if (loaded.length === 0) {
       statusEl.textContent = "Could not decode this image locally; try a JPEG or PNG.";
-    };
-    img.src = state.photoUrl;
+      return;
+    }
+    const v2Ready = state.weights && isV2Artifact(state.weights);
+    const probBefore = v2Ready ? engine().score(collectFormRecord(), state.weights, false).urgency_probability : null;
+    for (const p of state.album) URL.revokeObjectURL(p.url);
+    state.album = loaded;
+    state.photoMetrics = loaded[0].metrics;
+    state.photoUrl = loaded[0].url;
+    const probAfter = v2Ready ? engine().score(collectFormRecord(), state.weights, false).urgency_probability : null;
+    const preview = byId("photo-preview");
+    preview.src = state.photoUrl;
+    preview.classList.remove("hidden");
+    // Uploading never edits listing fields (Photo Count included). In
+    // heuristic-only mode the estimate stays exactly unchanged; with a
+    // photo-trained model the cover photo's quality metrics (and, for a v3
+    // album-trained model, the album aggregates) replace the training-median
+    // imputation (or the no-photo default) and re-score.
+    const trained = state.weights && state.weights.image_features_trained === true;
+    const pct = (p) => `${(p * 100).toFixed(1)}%`;
+    const trainedMsg =
+      probBefore !== null && probAfter !== null
+        ? `Photo-quality features feed the photo-trained model: estimate ${pct(probBefore)} -> ${pct(probAfter)}.`
+        : "Photo-quality features feed the photo-trained model.";
+    const photoCount = readNumberField("pet-photos", 0, 0, 30);
+    // Photo Count 0: the model ignores photo metrics (as in training, where
+    // every Photo Count 0 listing had no photo), so the estimate stays put.
+    const countZeroMsg =
+      "Photo quality meters updated; set Photo Count >= 1 to score this photo with the photo-trained model.";
+    const nudge =
+      photoCount === 0 && !trained ? " Want Photo Count to include this photo? Update the Photo Count field yourself." : "";
+    const ms = loaded.reduce((acc, p) => acc + p.ms, 0);
+    const what = loaded.length === 1 ? `${loaded[0].w}x${loaded[0].h}` : `${loaded.length} photos; #1 is the cover`;
+    statusEl.textContent = `Analyzed locally in ${ms.toFixed(1)} ms (${what}, nothing uploaded). ${
+      trained ? (photoCount === 0 ? countZeroMsg : trainedMsg) : "Heuristic coaching only; adoption-risk estimate unchanged."
+    }${nudge}`;
+    renderPhotoMeters(state.photoMetrics);
+    renderPrediction();
   }
 
   function fmt4(v) {
@@ -1101,7 +1243,7 @@ if (typeof document !== "undefined") {
     byId("preset-strong").addEventListener("click", () => applyPreset("strong"));
     byId("preset-senior").addEventListener("click", () => applyPreset("senior"));
     byId("local-photo-input").addEventListener("change", (e) => {
-      analyzeLocalPhoto(e.target.files && e.target.files[0]);
+      analyzeLocalPhotos(e.target.files);
     });
 
     byId("care-tier").addEventListener("change", (e) => {

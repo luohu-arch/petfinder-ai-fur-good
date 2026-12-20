@@ -161,3 +161,19 @@ Full numbers: `docs/v2_cv_report.md`. Modules:
 - **Parity**: tests assert Python-vs-JS `max_abs_diff < 1e-6` on text logits, tree sums, calibrated probabilities, counterfactual deltas, tokens/cues and image metrics (observed ~1e-16).
 - **Photos**: `image_features_trained` is `true` only when real `train_images/` are loaded during training (the Kaggle notebook does this automatically). The shipped bundle is photo-trained: public Kaggle Notebook Version 2 (~64 min; Kaggle banner "1 hour and 4 minutes", final log timestamp 3,845.8 s) loaded 14,652 of 14,993 primary photos, and the 133,685-byte export ships unchanged. With Photo Count >= 1 an uploaded photo re-scores the listing, and without an upload the training-median photo metrics are used; with Photo Count 0 uploads update only the meters. Uploading never edits Photo Count. With a bundle trained without photos, the meters are heuristic coaching and never change the probability.
 - **Environments**: `python3 -m unittest discover -s competitions/petfinder-ai-fur-good/tests` runs the stdlib tests, including JS parity on the committed artifact; ML training tests are skipped there. `.venv/bin/python -m unittest ...` runs everything.
+
+## v3 Upgrade: Multi-Photo Album, Gated Text Families, Optional Vision Distillation
+
+Full numbers and the Kaggle T4 run guide: `docs/v3_cv_report.md`. Every v3 change is gated on paired, nested 5-fold `RescuerID`-grouped CV (ROC-AUC and Brier must hold; ECE may rise by at most 0.002).
+
+| Module | Role | Dependencies |
+|---|---|---|
+| `src/image_quality.py` (v3 part) | `<PetID>-1..-5.jpg` extraction (cap 5) + compact album aggregates (max/mean sharpness, exposure mean/min, contrast, vibrancy, composite quality, cover-vs-best gap, aspect consistency); no photo-count feature (PhotoAmt carries it) | stdlib (+ Pillow) |
+| `src/v3_features.py` | Album gate (`PhotoAmt <= 0` -> all zero), EN/MS/ZH readiness / style / language families, v2+v3 artifact scoring, Cover Photo Recommender, multilingual rewrite coach | stdlib |
+| `src/vision_distill.py` | Frozen MobileNetV3-Small / EfficientNet-B0 from LOCAL weights only, mean+max pooled L2-normalized album embeddings, fold-local `StandardScaler -> PCA(24) -> LogisticRegression` teacher, fail-safe probe | numpy, scikit-learn (+ torch/torchvision or timm when enabled) |
+| `src/v3_train.py` | Nested text-family gate, paired ablation (`v2_full`, `v3_text`, `v3_cover`, `v3_multiphoto`, `v3_vision_teacher`, `v3_distilled`), soft-label distillation, deployable-stage gate, export (< 250 KB) and report | numpy, scipy, scikit-learn |
+| `web/fur_good_v3.js` | Line-for-line JS mirror of `v3_features.py` + album aggregation | none |
+
+- **Real-data outcome (local, CSV only)**: the gate promoted none of the three text families (each lowered inner GroupCV AUC and raised Brier), so the CSV-only v3 candidate equals v2 CSV-only. No `train_images/` or torch exist locally (`local_train_images_present: false`, `vision_distill_enabled: false`), so the photo, album and vision stages have no real numbers yet. The photo-trained v2.1 bundle stays deployed; the v3 engine scores it exactly and powers the new recommender and coach.
+- **Distillation**: training-fold `vision_teacher_logit` values are inner-CV out-of-fold; the student's soft targets `(1 - 0.5) * y + 0.5 * p_teacher` come from an inner-CV out-of-fold linear teacher; tree count, blend and Platt are selected on hard labels. The browser bundle never contains `vision_teacher_logit` or neural weights.
+

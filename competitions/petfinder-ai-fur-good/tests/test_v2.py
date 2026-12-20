@@ -450,18 +450,24 @@ class TestNotebookV2Smoke(unittest.TestCase):
                     "ns = {}; "
                     "[exec(''.join(c['source']), ns) for c in nb['cells'] if c['cell_type'] == 'code']"
                 )
-                env = dict(os.environ, KAGGLE_INPUT_ROOT=str(fake_input), KAGGLE_WORKING_ROOT=str(fake_working), PYTHONDONTWRITEBYTECODE="1")
+                env = dict(
+                    os.environ, KAGGLE_INPUT_ROOT=str(fake_input), KAGGLE_WORKING_ROOT=str(fake_working),
+                    PYTHONDONTWRITEBYTECODE="1", FUR_GOOD_PARALLEL_SCHEMES="0",
+                )
                 proc = subprocess.run(
                     [sys.executable, "-c", runner, str(nb_path)],
                     cwd=str(fake_working), env=env, text=True, capture_output=True, check=True,
                 )
                 self.assertIn("mode=standalone_materialized", proc.stdout)
                 self.assertIn("train_images_present=True", proc.stdout)
-                self.assertIn("[V2] image_features_trained=True", proc.stdout)
+                # Section 7 now runs v3 (it includes the v2 stages); photo features still train from -1.jpg.
+                self.assertIn("[V3] local_train_images_present=True | image_features_trained=", proc.stdout)
                 self.assertIsNone(FORBIDDEN_PATH_PATTERN.search(proc.stdout))
                 parsed = json.loads((fake_working / "web_data" / "model_weights.json").read_text(encoding="utf-8"))
-                self.assertTrue(parsed["schema_version"].startswith("2"))
-                self.assertTrue(parsed["image_features_trained"])
+                self.assertTrue(parsed["schema_version"].startswith("3"))
+                self.assertTrue(parsed["local_train_images_present"])
+                if parsed["deployable_stage"] != "v3_text":
+                    self.assertTrue(parsed["image_features_trained"])
                 self.assertEqual(parsed["data_source"], "kaggle_historical_csv")
             finally:
                 os.chmod(fake_input, stat.S_IRWXU)
@@ -788,7 +794,10 @@ class TestNotebookSourceSync(unittest.TestCase):
                 if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "EMBEDDED_SRC_B64" for t in node.targets):
                     embedded = ast.literal_eval(node.value)
         self.assertIsNotNone(embedded)
-        for name in ("model_pipeline.py", "v2_train.py", "v2_features.py", "image_quality.py", "export_weights.py"):
+        for name in (
+            "model_pipeline.py", "v2_train.py", "v2_features.py", "image_quality.py", "export_weights.py",
+            "v3_features.py", "v3_train.py", "vision_distill.py",
+        ):
             self.assertIn(name, embedded)
         for name, blob in embedded.items():
             self.assertEqual(zlib.decompress(base64.b64decode(blob)), (COMPETITION_DIR / "src" / name).read_bytes(), name)
@@ -899,14 +908,14 @@ class TestWebShell(unittest.TestCase):
         self.assertIn("connect-src 'self'", html)
         self.assertIn('id="synthetic-banner" class="banner banner-warning"', html)
         self.assertNotRegex(html, r"<script[^>]+src=\"https?:")
-        for js_name in ("app.js", "fur_good_v2.js"):
+        for js_name in ("app.js", "fur_good_v2.js", "fur_good_v3.js"):
             js = (WEB_DIR / js_name).read_text(encoding="utf-8")
             self.assertNotRegex(js, r"https?://(?!spam-bot\.invalid)")
             self.assertNotIn("XMLHttpRequest", js)
 
     @unittest.skipUnless(NODE, "Node.js not installed")
     def test_node_check_all_js(self) -> None:
-        for js in (WEB_DIR / "app.js", WEB_DIR / "fur_good_v2.js", WEB_DIR / "data" / "fallback_bundle.js"):
+        for js in (WEB_DIR / "app.js", WEB_DIR / "fur_good_v2.js", WEB_DIR / "fur_good_v3.js", WEB_DIR / "data" / "fallback_bundle.js"):
             subprocess.run([NODE, "--check", str(js)], check=True)
 
 

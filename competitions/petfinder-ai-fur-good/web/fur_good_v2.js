@@ -714,6 +714,14 @@
     heuristicRetakeTips,
     imageElementToRgb,
     IMAGE_METRIC_KEYS,
+    // v3 (web/fur_good_v3.js) reuses these helpers unchanged.
+    counterfactualEdits,
+    appendText,
+    isCjkCp,
+    isWordCp,
+    tier,
+    MALAY_HINTS,
+    CARE_STATUS_FIELDS,
   };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;

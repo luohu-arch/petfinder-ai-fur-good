@@ -30,8 +30,9 @@
     <header class="hero">
       <h1>AI Fur Good: Shelter Listing Optimizer &amp; Pure-Digital Care Micro-Sponsorship</h1>
       <p>
-        Client-side v2 ensemble (multilingual TF-IDF text model + logistic + compact GBDT, calibrated; &lt;350 KB JSON,
-        $0 per-request inference cost) with in-browser photo-quality checks, ranked counterfactual listing tips,
+        Client-side v2/v3 ensemble engine (multilingual TF-IDF text model + logistic + compact GBDT, calibrated; &lt;250 KB JSON,
+        $0 per-request inference cost) with in-browser multi-photo quality checks, a Cover Photo Recommender, a
+        multilingual (English / Malay / Chinese) listing coach, ranked counterfactual listing tips,
         transparent, pure-digital shelter care goals and an interactive demo of our edge anti-abuse rule set.
       </p>
       <div class="hero-badges">
@@ -170,9 +171,9 @@
             </div>
 
             <div class="field full">
-              <label for="local-photo-input">Pet Photo Quality Check (100% in-browser Canvas; the photo is never uploaded)</label>
-              <input id="local-photo-input" type="file" accept="image/*" />
-              <span class="small-note" id="local-photo-status">No photo selected. Choose any local pet photo to see instant quality meters and retake tips.</span>
+              <label for="local-photo-input">Pet Photo Quality Check &amp; Cover Photo Recommender (1-5 photos, 100% in-browser Canvas; photos are never uploaded)</label>
+              <input id="local-photo-input" type="file" accept="image/*" multiple />
+              <span class="small-note" id="local-photo-status">No photo selected. Choose 1-5 local pet photos (the first is the cover) to see instant quality meters, retake tips and which photo to promote to Photo #1.</span>
               <div id="img-advisory-note" class="banner banner-info banner-compact hidden">
                 <strong>Heuristic photo-quality checks:</strong> the loaded model was trained without historical photos
                 (<code>image_features_trained: false</code>), so these meters are coaching only and do <strong>not</strong>
@@ -191,6 +192,9 @@
                 <ul class="meter-list" id="photo-meters"></ul>
               </div>
               <ul class="tips-list" id="photo-tips"></ul>
+              <h3 class="section-h3">Cover Photo Recommender</h3>
+              <p class="small-note" id="cover-reco">Upload 1-5 photos to rank them as the cover (Photo #1).</p>
+              <ol class="album-list" id="album-list"></ol>
             </div>
 
             <div class="field full">
@@ -231,6 +235,10 @@
         <h3 class="section-h3">Ranked Listing Improvements (counterfactual model deltas)</h3>
         <p class="small-note">Each tip re-scores an edited copy of this listing with the same model; the number is the estimated change in slow-adoption risk.</p>
         <ul class="tips-list" id="tips-list"></ul>
+
+        <h3 class="section-h3">Shelter Listing Coach: Multilingual Rewrites (exact model deltas)</h3>
+        <p class="small-note">Suggestions are written in the listing's own language (English, Malay or Chinese). Each one is appended to a copy of the description and re-scored by the loaded model; care-status lines use only fields marked Yes in the form. Edit anything that is not true before publishing.</p>
+        <ul class="tips-list" id="rewrite-list"></ul>
       </div>
     </section>
 
@@ -424,5 +432,6 @@
   <!-- data/fallback_bundle.js is injected by app.js ONLY if fetch() fails (e.g. file://) -->
   <script src="app.js"></script>
   <script src="fur_good_v2.js"></script>
+  <script src="fur_good_v3.js"></script>
 </body>
 </html>

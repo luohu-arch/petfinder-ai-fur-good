@@ -108,7 +108,8 @@ ctx = {
 ctx.window = ctx;
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-for (const f of ["app.js", "fur_good_v2.js"]) {
+for (const f of ["app.js", "fur_good_v2.js", "fur_good_v3.js"]) {
+  if (!fs.existsSync(path.join(webDir, f))) continue;
   vm.runInContext(fs.readFileSync(path.join(webDir, f), "utf8"), ctx, { filename: f });
 }
 listeners["doc:DOMContentLoaded"]();
@@ -137,6 +138,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     photosAfter,
     status,
     meters: els["photo-meters"].children.length,
+    albumItems: els["album-list"] ? els["album-list"].children.length : 0,
+    coverReco: els["cover-reco"] ? els["cover-reco"].textContent : "",
+    rewrites: els["rewrite-list"] ? els["rewrite-list"].children.length : 0,
     advisoryHidden: els["img-advisory-note"].classes.has("hidden"),
     trainedNoteHidden: els["img-trained-note"].classes.has("hidden"),
     scoreMeta: els["score-meta"].textContent,

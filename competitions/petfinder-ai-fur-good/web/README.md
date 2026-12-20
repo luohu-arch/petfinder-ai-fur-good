@@ -20,6 +20,16 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
    Uploading never edits Photo Count. With a bundle trained without photos, the
    meters are heuristic coaching only and do not change the probability. A model card section shows the v1 -> v2 ablation and
    RescuerID GroupCV metrics.
+   **v3 engine (`fur_good_v3.js`, loaded after `fur_good_v2.js`)** scores both
+   v2 and v3 bundles (a v2 bundle scores exactly as before) and adds: 1-5 photo
+   uploads with album aggregation mirrored from `src/image_quality.py` (the
+   first photo is the cover; Photo Count 0 keeps every photo feature at 0); a
+   **Cover Photo Recommender** that re-scores each photo as Photo #1 and shows
+   which one to promote and the expected lift (heuristic quality only when the
+   model cannot use photos); and a **multilingual Shelter Listing Coach** that
+   proposes English / Malay / Chinese rewrite lines (care status only from
+   fields marked Yes) with exact model deltas and an "append" button. Python-vs-JS
+   parity is tested at `<= 1e-12` (observed `7.1e-15`).
 2. **Pure-Digital Care Micro-Sponsorship Card**: Explicitly labeled
    `[SIMULATED PAYMENT HOOK -- Demo Mode]`, zero physical merchandise or
    shipping, with transparent cost-to-shelter allocation math charging gateway

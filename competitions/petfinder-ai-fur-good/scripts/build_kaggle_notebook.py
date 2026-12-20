@@ -8,6 +8,10 @@ image-quality extractor and trainer) inside Cell 1 so the notebook runs:
   2. 100% standalone offline on Kaggle with ZERO internet and ONLY the official
      `petfinder-adoption-prediction` dataset attached (materializing `src/`
      into `/kaggle/working/petfinder_src/src/` automatically).
+
+v3: Section 7 runs the v3 pipeline (`src/v3_train.py`): nested text-family
+gate, multi-photo album features when `train_images/` is attached, and the
+optional frozen-vision teacher only with GPU + torch + LOCAL attached weights.
 """
 
 from __future__ import annotations
@@ -33,6 +37,9 @@ EMBEDDED_FILES = (
     "v2_features.py",
     "image_quality.py",
     "v2_train.py",
+    "v3_features.py",
+    "vision_distill.py",
+    "v3_train.py",
 )
 
 
@@ -154,7 +161,8 @@ print("NumPy available:", mp.NUMPY_AVAILABLE, "| scikit-learn available:", mp.SK
   2. Verifies `CORE_REQUIRED_COLUMNS` + `AdoptionSpeed` before picking any `train.csv` (preventing Pawpularity CSV collisions).
   3. Writes all exported artifacts strictly to writable `/kaggle/working/web_data`, never into read-only `/kaggle/input`.
   4. Falls back gracefully to a clearly tagged `SYNTHETIC_VERIFICATION_ONLY` fixture when run offline without Kaggle data.
-  5. **v2 upgrade (Section 7)**: multilingual description NLP + domain interactions + compact GBDT + calibrated blend, with nested fold-safe CV. When `/kaggle/input/petfinder-adoption-prediction/train_images/` is attached, it trains real photo-quality features automatically and writes `image_features_trained=True`; otherwise it writes `image_features_trained=False`.""",
+  5. **v3 upgrade (Section 7)**: the v2 multilingual NLP + compact GBDT blend, plus nested RescuerID-grouped gating of new EN/MS/ZH text families, multi-photo album aggregation (`<PetID>-1.jpg` .. `-5.jpg`) and an optional frozen-vision teacher distilled into the browser student. When `/kaggle/input/petfinder-adoption-prediction/train_images/` is attached, photo and album features are trained automatically (`image_features_trained=True`, `album_features_trained=True`); otherwise the run is CSV-only.
+  6. **Vision distillation is opt-in by attachment, never by download**: it turns on only when a GPU, `torch` (+ `torchvision` or `timm`) and a LOCAL backbone weights file (MobileNetV3-Small by default, or EfficientNet-B0) attached as a Kaggle input are all present. Otherwise it falls back cleanly with `vision_distill_enabled=False`. The exported browser bundle never contains neural weights.""",
         ),
         _code_cell("cell-02-setup", setup_code),
         _md_cell(
@@ -357,45 +365,81 @@ Compares Static-Cached Classical ML, Serverless Classical API, Low-Cost Multimod
 print(cm.format_cost_report_markdown(cost_report))""",
         ),
         _md_cell(
-            "cell-15-v2-header",
-            """## 7. v2: Multilingual NLP + Domain Interactions + Compact GBDT + Calibrated Blend (+ Photo Quality When Available)
+            "cell-15-v3-header",
+            """## 7. v3: Gated Multilingual Text Families + Multi-Photo Album + Optional Frozen-Vision Distillation
 
-Nested, fold-safe CV: TF-IDF vocabulary/IDF/top-K pruning and the text model, scalers, logistic weights, GBDT trees and tree count, the blend weight and Platt calibration are all fit inside each outer training fold (inner OOF text logits; inner holdout for early stopping + calibration). GroupCV asserts zero shared `RescuerID` values between train and validation. Photo-quality features (Pillow, identical math to the browser Canvas extractor) are trained only if real `train_images/` are attached.""",
+Paired 5-fold ablation (identical outer folds and fold-local text logits for every stage), Plain and `RescuerID`-grouped (GroupCV asserts zero shared `RescuerID` on every outer and inner split):
+
+1. **Text-family gate (nested)**: inside every outer training fold, each new EN/MS/ZH family (readiness cues, style/specificity, language mix) is screened by an inner RescuerID-grouped 5-fold CV and promoted only if inner ROC-AUC holds, Brier holds and ECE rises by at most 0.002.
+2. **Multi-photo album** (`-1.jpg` .. `-5.jpg`): cover-photo metrics (v2.1) + compact album aggregates (max/mean sharpness, exposure balance, contrast, vibrancy, composite quality, cover-vs-best gap, aspect consistency). `PhotoAmt == 0` keeps every photo feature at 0.
+3. **Frozen vision teacher (optional)**: MobileNetV3-Small (default) or EfficientNet-B0 embeddings pooled over the album (mean + max of L2-normalized vectors) -> fold-local `StandardScaler -> PCA(24) -> LogisticRegression` -> out-of-fold `vision_teacher_logit`; the browser student (GBDT + logistic) is distilled from soft teacher targets and keeps NO neural weights.
+
+**To run the GPU vision pass on Kaggle**: Settings -> Accelerator -> GPU T4; Add Input -> attach the competition data AND a dataset/model containing a local `mobilenet_v3_small*.pth` (torchvision `state_dict`) or `efficientnet_b0*.pth`; keep Internet OFF. Optional environment overrides: `FUR_GOOD_VISION_BACKBONE`, `FUR_GOOD_VISION_WEIGHTS` (a file inside `/kaggle/input`), `FUR_GOOD_VISION_REQUIRE_GPU=0` to allow a slow CPU pass.""",
         ),
         _code_cell(
-            "cell-16-v2",
+            "cell-16-v3",
             """from src import image_quality as iq
 try:
-    from src import v2_train as vt
-    V2_READY = bool(vt.ML_STACK_AVAILABLE)
+    from src import v3_train as v3t
+    from src import vision_distill as vd
+    V3_READY = bool(v3t.ML_STACK_AVAILABLE)
 except ImportError:
-    V2_READY = False
+    V3_READY = False
+
+COMPETITION_INPUT_NAME = "petfinder-adoption-prediction"
 
 def locate_train_images(train_csv):
     cands = []
     if KAGGLE_INPUT_ROOT.exists():
-        cands.append(KAGGLE_INPUT_ROOT / "petfinder-adoption-prediction" / "train_images")
+        cands.append(KAGGLE_INPUT_ROOT / COMPETITION_INPUT_NAME / "train_images")
     if train_csv is not None:
         cands.extend([train_csv.parent / "train_images", train_csv.parent.parent / "train_images"])
     return iq.find_train_images_dir(cands)
 
+def vision_search_roots():
+    # Attached inputs other than the competition data (never the 58k-photo folder).
+    if not KAGGLE_INPUT_ROOT.exists():
+        return []
+    return [p for p in sorted(KAGGLE_INPUT_ROOT.iterdir()) if p.is_dir() and p.name != COMPETITION_INPUT_NAME]
+
 TRAIN_IMAGES_DIR = None if IS_SYNTHETIC else locate_train_images(TRAIN_CSV)
 print(f"train_images_present={TRAIN_IMAGES_DIR is not None}")
 
-if V2_READY:
-    v2_out = vt.run_v2(records, is_synthetic=IS_SYNTHETIC, images_dir=TRAIN_IMAGES_DIR)
-    v2_artifact = v2_out["artifact"]
-    print(vt.format_ablation_markdown(v2_out["ablation"]))
-    print(
-        f"[V2] image_features_trained={v2_artifact['image_features_trained']} | "
-        f"images_loaded={v2_out['n_images_loaded']} | json_bytes={v2_out['size_bytes']:,} | "
-        f"native_vs_export_max_abs_prob_diff={v2_artifact['metadata']['native_vs_export_max_abs_prob_diff']}"
+if V3_READY:
+    VISION_BACKBONE = os.environ.get("FUR_GOOD_VISION_BACKBONE", vd.DEFAULT_BACKBONE)
+    VISION_WEIGHTS = os.environ.get("FUR_GOOD_VISION_WEIGHTS") or None
+    VISION_REQUIRE_GPU = os.environ.get("FUR_GOOD_VISION_REQUIRE_GPU", "1") == "1"
+    PARALLEL = (not IS_SYNTHETIC) and os.environ.get("FUR_GOOD_PARALLEL_SCHEMES", "1") == "1" and (os.cpu_count() or 1) >= 4
+    v3_out = v3t.run_v3(
+        records,
+        is_synthetic=IS_SYNTHETIC,
+        images_dir=TRAIN_IMAGES_DIR,
+        vision_backbone=VISION_BACKBONE,
+        vision_weights=Path(VISION_WEIGHTS) if VISION_WEIGHTS else None,
+        vision_search_roots=vision_search_roots(),
+        vision_require_gpu=VISION_REQUIRE_GPU,
+        parallel_schemes=PARALLEL,
     )
+    v3_artifact = v3_out["artifact"]
+    print(v3t.format_ablation_markdown_v3(v3_out["ablation"]))
+    print(
+        f"[V3] local_train_images_present={v3_artifact['local_train_images_present']} | "
+        f"image_features_trained={v3_artifact['image_features_trained']} | "
+        f"album_features_trained={v3_artifact['album_features_trained']} | "
+        f"vision_distill_enabled={v3_artifact['vision_distill_enabled']} | "
+        f"deployable_stage={v3_artifact['deployable_stage']} | text_families={v3_artifact['text_families']} | "
+        f"json_bytes={v3_out['size_bytes']:,} | "
+        f"native_vs_export_max_abs_prob_diff={v3_artifact['metadata']['native_vs_export_max_abs_prob_diff']}"
+    )
+    print("[V3] vision probe:", json.dumps(v3_out["vision_status"]))
     if not IS_SYNTHETIC or (KAGGLE_WORKING_ROOT.exists() and os.access(KAGGLE_WORKING_ROOT, os.W_OK)):
-        v2_summary = ew.write_v2_web_bundle(v2_artifact, OUT_DIR)
-        print("[V2] Wrote compact v2 model_weights.json:", json.dumps(v2_summary))
+        v3_summary = v3t.write_v3_bundle(v3_artifact, OUT_DIR)
+        (OUT_DIR / "v3_cv_report.md").write_text(
+            v3t.format_v3_report(v3_artifact, v3_out["size_bytes"], ["Produced by this notebook run."]), encoding="utf-8"
+        )
+        print("[V3] Wrote compact v3 model_weights.json + v3_cv_report.md:", json.dumps(v3_summary))
 else:
-    print("[V2 SKIPPED] numpy/scipy/scikit-learn unavailable; keeping the v1 bundle.")""",
+    print("[V3 SKIPPED] numpy/scipy/scikit-learn unavailable; keeping the v1 bundle.")""",
         ),
     ]
 
