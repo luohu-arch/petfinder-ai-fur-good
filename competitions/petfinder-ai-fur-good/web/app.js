@@ -1127,7 +1127,7 @@ if (typeof document !== "undefined") {
     for (const key of ablationStageKeys(abl)) {
       const st = abl[key];
       const tr = document.createElement("tr");
-      const cells = [st.label || key];
+      const cells = [String(st.label || key).replace(/`/g, "")];
       if (st.plain || st.group) {
         for (const sch of ["plain", "group"]) {
           const m = st[sch];
@@ -1164,15 +1164,20 @@ if (typeof document !== "undefined") {
       );
       sgBody.appendChild(tr);
     }
+    const deployed = state.weights.deployable_stage;
+    const isOtherStage = Boolean(cmpKey && deployed && cmpKey !== deployed);
+    const errTh = byId("subgroup-cmp-err-th");
+    const predTh = byId("subgroup-cmp-pred-th");
+    if (errTh) errTh.textContent = isOtherStage ? `${cmpKey} Error` : "Deployed Error";
+    if (predTh) predTh.textContent = isOtherStage ? `${cmpKey} Mean Pred` : "Deployed Mean Pred";
     const sgNote = byId("subgroup-note");
     if (sgNote) {
-      const deployed = state.weights.deployable_stage;
       if (!cmpKey) {
         sgNote.textContent = "No GroupCV subgroup comparison attached to this bundle.";
-      } else if (deployed && cmpKey !== deployed) {
+      } else if (isOtherStage) {
         sgNote.textContent =
-          `Comparing v1_baseline vs ${cmpKey} (final v3 ablation stage; deployed stage is ${deployed}, ` +
-          `whose per-subgroup GroupCV breakdown was not separately exported in this bundle).`;
+          `Comparing v1_baseline vs ${cmpKey} — last v3 ablation stage (not deployed); deployed stage is ${deployed}, ` +
+          `whose per-subgroup GroupCV breakdown was not separately exported in this bundle.`;
       } else {
         sgNote.textContent = `Comparing v1_baseline vs ${cmpKey} (deployed stage).`;
       }

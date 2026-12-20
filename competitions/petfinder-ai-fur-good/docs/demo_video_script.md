@@ -39,7 +39,7 @@
   - `AntiLeakageGuard` + BOM-safe `train.csv` schema discovery
   - Plain 5-fold Stratified CV AND `RescuerID`-Grouped Stratified K-Fold CV sensitivity table vs Majority Prior baseline
   - Honest subgroup error analysis (photo presence, description quality, age group, `AdoptionSpeed` buckets)
-  - `<50 KB` `model_weights.json` export to `/kaggle/working` and automated Python-vs-JS parity check across ASCII, Chinese, Malay, and emoji listings.
+  - `137.6 KB` `model_weights.json` (under the `250 KB` edge budget) export to `/kaggle/working` and automated Python-vs-JS parity check across ASCII, Chinese, Malay, and emoji listings.
 - **Voiceover**:
   > "Everything in the web app comes directly from our runnable public Kaggle Notebook on official historical PetFinder.my data—with zero live scraping of petfinder.my. We enforce strict anti-leakage guards, validate with both plain Stratified K-Fold and RescuerID-grouped Stratified K-Fold to prevent shelter-template leakage, report honest subgroup error rates, and verify exact Python-to-JavaScript numerical parity across English, Malay, Chinese, and emoji descriptions."
 

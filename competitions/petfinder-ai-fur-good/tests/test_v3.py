@@ -679,7 +679,8 @@ class TestModelCardV2V3(unittest.TestCase):
                 self.assertEqual(out["subgroupRows"], 5)
                 self.assertEqual([r[0] for r in out["subgroupTexts"]], ["speed_3", "speed_4", "no_photo", "dog", "cat"])
                 labels = [r[0] for r in out["ablationTexts"]]
-                self.assertEqual(labels, [st["label"] for st in art["metadata"]["ablation"].values()])
+                self.assertTrue(all("`" not in lbl for lbl in labels))
+                self.assertEqual(labels, [st["label"].replace("`", "") for st in art["metadata"]["ablation"].values()])
                 self.assertIn("rescuers disjoint", out["modelCardNote"])
 
     def test_v2_bundle_rows_unchanged(self) -> None:
@@ -692,14 +693,31 @@ class TestModelCardV2V3(unittest.TestCase):
         self.assertTrue(all(PHOTOS_ABSENT_TEXT not in " ".join(r) for r in deployed["ablationTexts"]))
         self.assertTrue(all(VISION_DISABLED_TEXT not in " ".join(r) for r in deployed["ablationTexts"]))
         by_label = {r[0]: r for r in deployed["ablationTexts"]}
-        cover_row = by_label["+ cover photo quality (`-1.jpg`, v2.1 photo features)"]
+        cover_row = by_label["+ cover photo quality (-1.jpg, v2.1 photo features)"]
         self.assertEqual(cover_row[1:5], ["0.7080", "0.6509", "0.2173", "0.0040"])
         self.assertEqual(cover_row[5:9], ["0.6895", "0.6398", "0.2230", "0.0089"])
         teacher_row = by_label["+ OOF frozen-vision teacher logit as a feature (reference only, not browser-deployable)"]
         self.assertEqual(teacher_row[1], "0.7152")
         self.assertEqual(teacher_row[5], "0.7001")
         self.assertIn("v3_distilled", deployed["subgroupNote"])
+        self.assertIn("last v3 ablation stage (not deployed)", deployed["subgroupNote"])
         self.assertIn("v3_cover", deployed["subgroupNote"])
+
+    def test_subgroup_headers_reflect_compared_stage(self) -> None:
+        # Live v3_cover bundle compares v3_distilled subgroups -> headers must NOT say "Deployed".
+        for mode in ("ok", "fail"):
+            args = [NODE, str(COMPETITION_DIR / "tests" / "js" / "dom_harness.js"), str(WEB_DIR), mode, ""]
+            out = json.loads(subprocess.run(args, capture_output=True, text=True, check=True).stdout)
+            self.assertEqual(out["subgroupErrHeader"], "v3_distilled Error", mode)
+            self.assertEqual(out["subgroupPredHeader"], "v3_distilled Mean Pred", mode)
+            self.assertNotEqual(out["subgroupErrHeader"], "Deployed Error", mode)
+            self.assertNotEqual(out["subgroupPredHeader"], "Deployed Mean Pred", mode)
+            self.assertIn("last v3 ablation stage (not deployed)", out["subgroupNote"], mode)
+        # Bundles where cmpKey === deployed (or v2) keep "Deployed Error" / "Deployed Mean Pred".
+        for path in (str(V3_CSV_FIXTURE), str(V3_ALBUM_FIXTURE), str(UNTRAINED_V2)):
+            out = _dom(path)
+            self.assertEqual(out["subgroupErrHeader"], "Deployed Error", path)
+            self.assertEqual(out["subgroupPredHeader"], "Deployed Mean Pred", path)
 
     def test_not_run_statuses_are_distinct(self) -> None:
         csv_rows = {r[0]: r for r in _dom(str(V3_CSV_FIXTURE))["ablationTexts"]}
@@ -709,13 +727,13 @@ class TestModelCardV2V3(unittest.TestCase):
         album_art = json.loads(V3_ALBUM_FIXTURE.read_text(encoding="utf-8"))["metadata"]["ablation"]
         for key in ("v3_cover", "v3_multiphoto", "v3_vision_teacher", "v3_distilled"):
             self.assertEqual(csv_art[key]["status"], "not_run_train_images_absent")
-            self.assertEqual(csv_rows[csv_art[key]["label"]][1], PHOTOS_ABSENT_TEXT)
+            self.assertEqual(csv_rows[csv_art[key]["label"].replace("`", "")][1], PHOTOS_ABSENT_TEXT)
         for key in ("v3_vision_teacher", "v3_distilled"):
             self.assertEqual(album_art[key]["status"], "not_run_vision_distill_disabled")
-            self.assertIn(VISION_DISABLED_TEXT, album_rows[album_art[key]["label"]][1])
-            self.assertNotIn("photos", album_rows[album_art[key]["label"]][1])
+            self.assertIn(VISION_DISABLED_TEXT, album_rows[album_art[key]["label"].replace("`", "")][1])
+            self.assertNotIn("photos", album_rows[album_art[key]["label"].replace("`", "")][1])
         # group-only fixture: PlainCV cells say so instead of crashing or vanishing
-        mp_row = album_rows[album_art["v3_multiphoto"]["label"]]
+        mp_row = album_rows[album_art["v3_multiphoto"]["label"].replace("`", "")]
         self.assertEqual(mp_row[1], "PlainCV not run")
         self.assertRegex(mp_row[5], r"^0\.\d{4}$")
 

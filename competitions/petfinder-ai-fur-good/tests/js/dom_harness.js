@@ -148,6 +148,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const subgroupTexts = rowTexts("subgroup-tbody");
   const modelCardNote = els["model-card-note"] ? els["model-card-note"].textContent : "";
   const subgroupNote = els["subgroup-note"] ? els["subgroup-note"].textContent : "";
+  const subgroupErrHeader = els["subgroup-cmp-err-th"] ? els["subgroup-cmp-err-th"].textContent : "";
+  const subgroupPredHeader = els["subgroup-cmp-pred-th"] ? els["subgroup-cmp-pred-th"].textContent : "";
   const before = els["score-prob"].textContent;
   const photosBefore = els["pet-photos"].value;
   listeners["local-photo-input:change"]({ target: { files: selectedFiles } });
@@ -182,6 +184,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     subgroupTexts,
     modelCardNote,
     subgroupNote,
+    subgroupErrHeader,
+    subgroupPredHeader,
     revoked,
   }));
 })();
