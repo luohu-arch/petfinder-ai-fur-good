@@ -2,15 +2,14 @@
 
 Official historical Kaggle `train.csv` (14,993 listings, 5,595 rescuers). Target: `AdoptionSpeed >= 3`. Paired 5-fold OOF, seed 42: every stage uses the identical outer folds and the identical fold-local text logits. GroupCV keeps rescuers disjoint (max shared rescuers between train and validation: 0; also asserted on every inner split).
 
-- Produced locally by `src/v3_train.py` (paired 5-fold ablation, PlainCV and GroupCV run in two processes) on the official `train.csv` only. This machine has NO `train_images/` and NO torch, so the photo, album, vision-teacher and distillation stages did not run, and this report contains NO real-image or GPU numbers.
-- The v2.1 row is quoted from the public Kaggle Notebook Version 2 run (bd8dffd) and was not re-computed here. The local CSV-only `v2_full` re-run gives PlainCV 0.7048 / GroupCV 0.6849 vs 0.7041 / 0.6858 on Kaggle (same scikit-learn 1.6.1; numpy 2.0.2 here vs 2.1.3 there). The v1 baseline reproduces exactly (0.6465 / 0.6439).
-- Outcome: the nested GroupCV gate promoted NO new text family (none passed in any GroupCV fold or in the final all-rows gate), so the CSV-only v3 candidate uses the same features as v2. It is kept as the test fixture `tests/fixtures/v3_csv_only_model_weights.json`, NOT shipped: the photo-trained v2.1 bundle (`web/data/model_weights.json`, 133,685 bytes, GroupCV 0.6894) is better and stays deployed unchanged.
+- Produced by the Kaggle GPU T4 x2 run (commit `0e16ad3`, `7,238.1 s`, `Succeeded`) on official historical `train.csv` + `train_images/` (`46,503` real photos across `14,652` of `14,993` listings, `0` failed) with local frozen `mobilenet_v3_small-047dcff4.pth` weights attached (Internet off). The exported `model_weights.json`, `cost_summary.json`, and `fallback_bundle.js` were promoted unchanged into `web/data/`.
+- Outcome: the nested GroupCV gate rejected all 3 text families (`none` promoted); the outer GroupCV deployable-stage gate promoted `v3_cover` (`137,596` bytes, PlainCV `0.7080` / GroupCV `0.6895`) over `v3_text` and rejected `v3_multiphoto` (`0.7059` / `0.6894`) and `v3_distilled` (`0.7042` / `0.6854`), while the server-only `v3_vision_teacher` reached PlainCV `0.7152` / GroupCV `0.7001`.
 - Public links (unchanged): app https://luohu-arch.github.io/petfinder-ai-fur-good/ ; code https://github.com/luohu-arch/petfinder-ai-fur-good ; notebook https://www.kaggle.com/code/kaee0088/petfinder-my-ai-fur-good-classical-ml-dual-cv ; video https://youtu.be/JlrDgPLC3Mo
-- `local_train_images_present: false` / `image_features_trained: false` / `album_features_trained: false` / `vision_distill_enabled: false`
-- Vision probe: backbone `mobilenet_v3_small`, torch False, CUDA False, local weights False; reasons: torch not installed; no local backbone weights file (attach one; nothing is downloaded); train_images/ not present
-- Deployable stage chosen by the GroupCV gate: `v3_text`; promoted text families (final gate on all rows): none
-- Exported candidate `model_weights.json`: 121,964 bytes (budget 250,000); GBDT trees 141 (median of the GroupCV inner choices), depth 3; w_linear 0.25; Platt used false; scikit-learn 1.6.1, numpy 2.0.2
-- Native sklearn vs exported-JSON max |dp| (500 rows): 5.568e-09
+- `local_train_images_present: true` / `image_features_trained: true` / `album_features_trained: false` / `vision_distill_enabled: true`
+- Vision probe: backbone `mobilenet_v3_small`, torch True, CUDA True, local weights True; reasons: none
+- Deployable stage chosen by the GroupCV gate: `v3_cover`; promoted text families (final gate on all rows): none
+- Exported candidate `model_weights.json`: 137,596 bytes (budget 250,000); GBDT trees 189 (median of the GroupCV inner choices), depth 3; w_linear 0.25; Platt used false; scikit-learn 1.6.1, numpy 2.1.3
+- Native sklearn vs exported-JSON max |dp| (500 rows): 7.790e-09
 
 ## Paired ablation
 
@@ -18,12 +17,12 @@ Official historical Kaggle `train.csv` (14,993 listings, 5,595 rescuers). Target
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | v2.1 shipped bundle (Kaggle Notebook V2, real `-1.jpg` photos, bd8dffd) — reference, not re-run | 0.7074 | 0.6490 | 0.2175 | 0.0034 | 0.6894 | 0.6382 | 0.2231 | 0.0088 |
 | v1 baseline (25-feature tabular+readability logistic) | 0.6465 | 0.6077 | 0.2341 | 0.0085 | 0.6439 | 0.6051 | 0.2348 | 0.0089 |
-| v2 tabular + text NLP + GBDT blend, CSV only (v2 `full` stage, re-run here) | 0.7048 | 0.6454 | 0.2182 | 0.0039 | 0.6849 | 0.6350 | 0.2243 | 0.0090 |
-| + gated v3 text families (nested GroupCV gate per fold) | 0.7062 | 0.6469 | 0.2178 | 0.0049 | 0.6849 | 0.6350 | 0.2243 | 0.0090 |
-| + cover photo quality (`-1.jpg`, v2.1 photo features) | not run: no `train_images/` on this machine | | | | | | | |
-| + multi-photo album aggregates (`-1..-5.jpg`) [Tabular+MultiPhoto-Edge] | not run: no `train_images/` on this machine | | | | | | | |
-| + OOF frozen-vision teacher logit as a feature (reference only, not browser-deployable) | not run: no `train_images/` on this machine | | | | | | | |
-| multi-photo student distilled from the vision teacher (browser-deployable) | not run: no `train_images/` on this machine | | | | | | | |
+| v2 tabular + text NLP + GBDT blend, CSV only (v2 `full` stage, re-run here) | 0.7045 | 0.6459 | 0.2183 | 0.0048 | 0.6855 | 0.6342 | 0.2241 | 0.0075 |
+| + gated v3 text families (nested GroupCV gate per fold) | 0.7059 | 0.6477 | 0.2179 | 0.0057 | 0.6855 | 0.6342 | 0.2241 | 0.0075 |
+| + cover photo quality (`-1.jpg`, v2.1 photo features) | 0.7080 | 0.6509 | 0.2173 | 0.0040 | 0.6895 | 0.6398 | 0.2230 | 0.0089 |
+| + multi-photo album aggregates (`-1..-5.jpg`) [Tabular+MultiPhoto-Edge] | 0.7059 | 0.6493 | 0.2179 | 0.0038 | 0.6894 | 0.6392 | 0.2230 | 0.0087 |
+| + OOF frozen-vision teacher logit as a feature (reference only, not browser-deployable) | 0.7152 | 0.6614 | 0.2150 | 0.0029 | 0.7001 | 0.6439 | 0.2198 | 0.0093 |
+| multi-photo student distilled from the vision teacher (browser-deployable) | 0.7042 | 0.6525 | 0.2184 | 0.0052 | 0.6854 | 0.6373 | 0.2241 | 0.0042 |
 
 ## Nested text-family gate
 
@@ -38,33 +37,39 @@ Final gate on all rows (inner GroupCV, logistic text stage):
 
 | Config | ROC-AUC | Brier | ECE | Passes |
 |---|---:|---:|---:|---|
-| base (v2 text stage) | 0.6656 | 0.2296 | 0.0110 | -- |
+| base (v2 text stage) | 0.6656 | 0.2296 | 0.0107 | -- |
 | + readiness | 0.6646 | 0.2298 | 0.0124 | no |
-| + style | 0.6643 | 0.2301 | 0.0107 | no |
-| + lang | 0.6642 | 0.2300 | 0.0121 | no |
+| + style | 0.6643 | 0.2301 | 0.0111 | no |
+| + lang | 0.6641 | 0.2300 | 0.0120 | no |
 
 Diagnostic only (outer folds, logistic text stage; NOT used for any selection). A family whose PlainCV gain exceeds its GroupCV gain is picking up rescuer-specific template text:
 
 | Config | PlainCV ROC-AUC | GroupCV ROC-AUC | Plain gain | Group gain | Plain-Group gap of gains |
 |---|---:|---:|---:|---:|---:|
-| base | 0.6849 | 0.6698 | +0.0000 | +0.0000 | +0.0000 |
-| readiness | 0.6848 | 0.6692 | -0.0001 | -0.0006 | +0.0005 |
-| style | 0.6845 | 0.6690 | -0.0004 | -0.0008 | +0.0004 |
-| lang | 0.6846 | 0.6689 | -0.0003 | -0.0009 | +0.0006 |
+| base | 0.6849 | 0.6700 | +0.0000 | +0.0000 | +0.0000 |
+| readiness | 0.6848 | 0.6693 | -0.0001 | -0.0007 | +0.0006 |
+| style | 0.6845 | 0.6693 | -0.0004 | -0.0007 | +0.0003 |
+| lang | 0.6846 | 0.6691 | -0.0003 | -0.0009 | +0.0006 |
 
 ## Per-fold GroupCV ROC-AUC (paired)
 
 | Stage | Fold 1 | Fold 2 | Fold 3 | Fold 4 | Fold 5 |
 |---|---:|---:|---:|---:|---:|
-| `v1_baseline` | 0.6315 | 0.6389 | 0.6123 | 0.6546 | 0.6893 |
-| `v2_full` | 0.6568 | 0.6753 | 0.6630 | 0.6966 | 0.7396 |
-| `v3_text` | 0.6568 | 0.6753 | 0.6630 | 0.6966 | 0.7396 |
+| `v1_baseline` | 0.6315 | 0.6389 | 0.6131 | 0.6546 | 0.6887 |
+| `v2_full` | 0.6580 | 0.6765 | 0.6629 | 0.6959 | 0.7384 |
+| `v3_text` | 0.6580 | 0.6765 | 0.6629 | 0.6959 | 0.7384 |
+| `v3_cover` | 0.6606 | 0.6842 | 0.6687 | 0.7026 | 0.7368 |
+| `v3_multiphoto` | 0.6620 | 0.6815 | 0.6685 | 0.7027 | 0.7391 |
+| `v3_vision_teacher` | 0.6730 | 0.6964 | 0.6771 | 0.7150 | 0.7423 |
+| `v3_distilled` | 0.6582 | 0.6791 | 0.6653 | 0.6992 | 0.7324 |
 
 ## Deployable-stage gate (outer GroupCV)
 
-- Only `v3_text` ran (no photos on this machine), so it is the deployable candidate by default.
+- `v3_cover` vs `v3_text`: promoted
+- `v3_multiphoto` vs `v3_cover`: rejected
+- `v3_distilled` vs `v3_cover`: rejected
 
-Pooled OOF calibration slope (1 = ideal): `v1_baseline` plain 0.972, group 0.9488; `v2_full` plain 1.0493, group 1.0514; `v3_text` plain 1.0512, group 1.0514
+Pooled OOF calibration slope (1 = ideal): `v1_baseline` plain 0.972, group 0.9493; `v2_full` plain 1.05, group 1.0532; `v3_text` plain 1.0469, group 1.0532; `v3_cover` plain 1.0376, group 1.0677; `v3_multiphoto` plain 1.0341, group 1.056; `v3_vision_teacher` plain 1.0392, group 1.0659; `v3_distilled` plain 0.9755, group 0.9715
 
 ## Running the multi-photo + T4 GPU vision-distillation pass on Kaggle
 

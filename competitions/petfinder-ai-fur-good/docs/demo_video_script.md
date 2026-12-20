@@ -2,7 +2,7 @@
 
 > **Provenance note**: the published demo video (https://youtu.be/JlrDgPLC3Mo) was recorded with the earlier
 > no-photo prototype (`image_features_trained=false`), so its photo step shows heuristic-only meters. The live GitHub
-> Pages demo now runs the Kaggle Notebook Version 2 real-photo-trained bundle (`image_features_trained=true`): with
+> Pages demo now runs the promoted `v3_cover` real-photo-trained bundle (`image_features_trained=true`, `137.6 KB`, Kaggle GPU T4 x2 run): with
 > Photo Count >= 1 an uploaded photo re-scores the listing; with Photo Count 0 the meters update but the estimate does not.
 
 > **Format**: Clean 1080p screen recording + clear voiceover (no flashy transitions required; clarity and verifiable live inputs prioritized per rubric).

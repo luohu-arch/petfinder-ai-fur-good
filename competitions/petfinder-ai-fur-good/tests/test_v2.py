@@ -201,7 +201,10 @@ class TestCommittedV2Artifact(unittest.TestCase):
         text = raw.decode("utf-8")
         self.assertIsNone(FORBIDDEN_PATH_PATTERN.search(text))
         art = json.loads(text)
-        self.assertTrue(str(art["schema_version"]).startswith("2"))
+        schema = str(art["schema_version"])
+        self.assertTrue(schema.startswith(("2", "3")))
+        if schema.startswith("3"):
+            self.assertLessEqual(len(raw), 250_000)
         mp.AntiLeakageGuard.assert_no_leakage(art["feature_names"])
         has_img = any(n.startswith("img_") for n in art["feature_names"])
         self.assertEqual(has_img, art["image_features_trained"])
@@ -213,15 +216,21 @@ class TestCommittedV2Artifact(unittest.TestCase):
             meta = art["metadata"]
             self.assertEqual(meta["group_overlap"]["max_shared_rescuers_between_train_and_val"], 0)
             abl = meta["ablation"]
-            for stage in ("v1_baseline", "interactions", "text", "full"):
+            if schema.startswith("3"):
+                req_stages = ("v1_baseline", "v2_full", "v3_text", art["deployable_stage"])
+                cmp_stage = art["deployable_stage"]
+            else:
+                req_stages = ("v1_baseline", "interactions", "text", "full")
+                cmp_stage = "full"
+            for stage in req_stages:
                 for scheme in ("plain", "group"):
                     for k in ("roc_auc", "macro_f1", "accuracy", "brier_score", "calibration_ece"):
                         self.assertIn(k, abl[stage][scheme])
             self.assertAlmostEqual(abl["v1_baseline"]["plain"]["roc_auc"], 0.6465, places=4)
             self.assertAlmostEqual(abl["v1_baseline"]["group"]["roc_auc"], 0.6439, places=4)
-            self.assertGreater(abl["full"]["plain"]["roc_auc"], abl["v1_baseline"]["plain"]["roc_auc"])
-            self.assertGreater(abl["full"]["group"]["roc_auc"], abl["v1_baseline"]["group"]["roc_auc"])
-            if not art["image_features_trained"]:
+            self.assertGreater(abl[cmp_stage]["plain"]["roc_auc"], abl["v1_baseline"]["plain"]["roc_auc"])
+            self.assertGreater(abl[cmp_stage]["group"]["roc_auc"], abl["v1_baseline"]["group"]["roc_auc"])
+            if not art["image_features_trained"] and "full_image" in abl:
                 self.assertEqual(abl["full_image"]["status"], "not_run_train_images_absent")
             self.assertLess(meta["native_vs_export_max_abs_prob_diff"], 1e-6)
 
@@ -523,20 +532,43 @@ class TestReviewFixes(unittest.TestCase):
         self.assertEqual(min(meta["blend_grid"]), 0.25)
         if art["is_synthetic"]:
             return
-        for scheme in ("plain", "group"):
-            folds = meta["fold_calibration"][scheme]
-            self.assertEqual(len(folds), 5)
-            for f in folds:
-                self.assertGreaterEqual(f["w_linear"], 0.25)
-                for k in ("ece", "calibration_slope", "platt_used", "n_trees"):
-                    self.assertIn(k, f)
-                if not f["platt_used"]:
-                    self.assertEqual((f["platt_a"], f["platt_b"]), (0.0, 1.0))
+        if "fold_calibration" in meta:
+            for scheme in ("plain", "group"):
+                folds = meta["fold_calibration"][scheme]
+                self.assertEqual(len(folds), 5)
+                for f in folds:
+                    self.assertGreaterEqual(f["w_linear"], 0.25)
+                    for k in ("ece", "calibration_slope", "platt_used", "n_trees"):
+                        self.assertIn(k, f)
+                    if not f["platt_used"]:
+                        self.assertEqual((f["platt_a"], f["platt_b"]), (0.0, 1.0))
+        else:
+            stage = art["deployable_stage"]
+            for scheme in ("plain", "group"):
+                w_folds = meta["cv_blend_weights"][scheme][stage]
+                t_folds = meta["cv_tree_counts"][scheme][stage]
+                self.assertEqual(len(w_folds), 5)
+                self.assertEqual(len(t_folds), 5)
+                self.assertTrue(all(w >= 0.25 for w in w_folds))
+                self.assertTrue(all(t > 0 for t in t_folds))
+                self.assertIn(scheme, meta["pooled_calibration_slope"][stage])
+            # Also verify v2 fold_calibration regression invariant on the real v2 fixture.
+            v2_meta = json.loads(UNTRAINED_FIXTURE.read_text(encoding="utf-8"))["metadata"]
+            for scheme in ("plain", "group"):
+                folds = v2_meta["fold_calibration"][scheme]
+                self.assertEqual(len(folds), 5)
+                for f in folds:
+                    self.assertGreaterEqual(f["w_linear"], 0.25)
+                    for k in ("ece", "calibration_slope", "platt_used", "n_trees"):
+                        self.assertIn(k, f)
         if not meta["final_platt_used"]:
             self.assertEqual((art["blend"]["platt_a"], art["blend"]["platt_b"]), (0.0, 1.0))
         # Subgroup calibration: no_photo mean prediction within 0.05 of observed.
+        sg_stages = [k for k in meta["subgroups"] if k != "v1_baseline"]
+        self.assertTrue(sg_stages)
+        cmp_stage = "full" if "full" in meta["subgroups"] else sg_stages[-1]
         for scheme in ("plain", "group"):
-            sg = meta["subgroups"]["full"][scheme]["no_photo"]
+            sg = meta["subgroups"][cmp_stage][scheme]["no_photo"]
             self.assertLess(abs(sg["mean_pred_prob"] - sg["positive_rate"]), 0.05, scheme)
         self.assertIn("sklearn_version", meta)  # N13
 
@@ -636,7 +668,8 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
 
     def test_shipped_bundle_audit(self) -> None:
         art = self.art
-        self.assertEqual(art["schema_version"], "2.0")
+        schema = str(art["schema_version"])
+        self.assertIn(schema, ("2.0", "3.0"))
         self.assertFalse(art["is_synthetic"])
         self.assertEqual(art["data_source"], "kaggle_historical_csv")
         self.assertTrue(art["local_train_images_present"])
@@ -651,7 +684,8 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
         meds = art["image_medians"]
         self.assertEqual(set(meds), set(vf.IMAGE_METRIC_KEYS))
         self.assertTrue(all(isinstance(v, float) and 0.0 <= v <= 1.0 for v in meds.values()))
-        abl = art["metadata"]["ablation"]["full_image"]
+        stage_key = art["deployable_stage"] if schema.startswith("3") else "full_image"
+        abl = art["metadata"]["ablation"][stage_key]
         self.assertGreater(abl["group"]["roc_auc"], art["metadata"]["ablation"]["v1_baseline"]["group"]["roc_auc"])
         pii = re.compile(r"@|https?://|www\.|\d{7,}|\b[0-9a-fA-F]{32}\b")
         for term in art["text_model"]["vocab"]:
@@ -738,17 +772,34 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
         self.assertEqual(self.art["metadata"]["n_samples"], 14993)
 
     def test_cv_report_renders_for_photo_trained_and_untrained_bundles(self) -> None:
-        trained = vt.format_cv_report(self.art, len(WEIGHTS_PATH.read_bytes()), ["provenance line"])
-        self.assertIn("- provenance line", trained)
-        self.assertIn("`image_features_trained: true`", trained)
-        self.assertIn("v2 columns use the photo (`full_image`) stage.", trained)
-        self.assertIn("| + real historical image-quality features | 0.7074 |", trained)
-        self.assertIn(f"{len(WEIGHTS_PATH.read_bytes()):,} bytes", trained)
+        if str(self.art["schema_version"]).startswith("3"):
+            from src import v3_train as v3t
+
+            trained = v3t.format_v3_report(self.art, len(WEIGHTS_PATH.read_bytes()), ["provenance line"])
+            self.assertIn("- provenance line", trained)
+            self.assertIn("`image_features_trained: true`", trained)
+            self.assertIn("`vision_distill_enabled: true`", trained)
+            self.assertIn("| + cover photo quality (`-1.jpg`, v2.1 photo features) | 0.7080 |", trained)
+            self.assertIn(f"{len(WEIGHTS_PATH.read_bytes()):,} bytes", trained)
+            shipped_v3_doc = (COMPETITION_DIR / "docs" / "v3_cv_report.md").read_text(encoding="utf-8")
+            self.assertEqual(
+                shipped_v3_doc.split("\n- `local_train_images_present")[1],
+                trained.split("\n- `local_train_images_present")[1],
+            )
+            historical_v2_doc = (COMPETITION_DIR / "docs" / "v2_cv_report.md").read_text(encoding="utf-8")
+            self.assertIn("| + real historical image-quality features | 0.7074 |", historical_v2_doc)
+        else:
+            trained = vt.format_cv_report(self.art, len(WEIGHTS_PATH.read_bytes()), ["provenance line"])
+            self.assertIn("- provenance line", trained)
+            self.assertIn("`image_features_trained: true`", trained)
+            self.assertIn("v2 columns use the photo (`full_image`) stage.", trained)
+            self.assertIn("| + real historical image-quality features | 0.7074 |", trained)
+            self.assertIn(f"{len(WEIGHTS_PATH.read_bytes()):,} bytes", trained)
+            shipped_doc = (COMPETITION_DIR / "docs" / "v2_cv_report.md").read_text(encoding="utf-8")
+            self.assertEqual(shipped_doc.split("\n- `local_train_images_present")[1], trained.split("\n- `local_train_images_present")[1])
         untrained = vt.format_cv_report(json.loads(UNTRAINED_FIXTURE.read_text(encoding="utf-8")), 118983)
         self.assertIn("`image_features_trained: false`", untrained)
         self.assertIn("n/a (no local `train_images/`)", untrained)
-        shipped_doc = (COMPETITION_DIR / "docs" / "v2_cv_report.md").read_text(encoding="utf-8")
-        self.assertEqual(shipped_doc.split("\n- `local_train_images_present")[1], trained.split("\n- `local_train_images_present")[1])
 
     def test_i5_median_imputation_python_js_identical(self) -> None:
         art = self.art

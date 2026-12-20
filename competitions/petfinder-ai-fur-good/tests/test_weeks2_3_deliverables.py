@@ -106,7 +106,7 @@ class TestWeightExportAndParity(unittest.TestCase):
             self.assertEqual(weights["verification_tag"], "KAGGLE_HISTORICAL_CSV_TRAINED")
             self.assertIsNone(weights["banner_message"])
 
-        if str(weights.get("schema_version", "1")).startswith("2"):
+        if str(weights.get("schema_version", "1")).startswith(("2", "3")):
             self.assertEqual(len(weights["linear"]["coef"]), len(weights["feature_names"]))
             has_img = any(n.startswith("img_") for n in weights["feature_names"])
             self.assertEqual(has_img, weights["image_features_trained"])

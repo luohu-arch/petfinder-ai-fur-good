@@ -515,8 +515,9 @@ if (typeof document !== "undefined") {
     const dt = Math.max(0.1, performance.now() - t0);
 
     byId("score-prob").textContent = `${(res.urgency_probability * 100).toFixed(1)}%`;
+    const stageTag = state.weights.deployable_stage ? ` (${state.weights.deployable_stage})` : "";
     byId("score-meta").textContent = v2
-      ? `${engine().v3 ? "v3 engine, " : ""}v${String(state.weights.schema_version).charAt(0)} ensemble | Source: ${state.weights.data_source} | Photo ML: ${
+      ? `${engine().v3 ? "v3 engine, " : ""}v${String(state.weights.schema_version).charAt(0)} ensemble${stageTag} | Source: ${state.weights.data_source} | Photo ML: ${
           res.image_features_trained ? "trained" : "heuristic coaching only"
         } | Blend: GBDT ${((1 - state.weights.blend.w_linear) * 100).toFixed(0)}% / logistic ${(
           state.weights.blend.w_linear * 100
@@ -1162,6 +1163,19 @@ if (typeof document !== "undefined") {
         }
       );
       sgBody.appendChild(tr);
+    }
+    const sgNote = byId("subgroup-note");
+    if (sgNote) {
+      const deployed = state.weights.deployable_stage;
+      if (!cmpKey) {
+        sgNote.textContent = "No GroupCV subgroup comparison attached to this bundle.";
+      } else if (deployed && cmpKey !== deployed) {
+        sgNote.textContent =
+          `Comparing v1_baseline vs ${cmpKey} (final v3 ablation stage; deployed stage is ${deployed}, ` +
+          `whose per-subgroup GroupCV breakdown was not separately exported in this bundle).`;
+      } else {
+        sgNote.textContent = `Comparing v1_baseline vs ${cmpKey} (deployed stage).`;
+      }
     }
     const ov = meta.group_overlap || {};
     byId("model-card-note").textContent =

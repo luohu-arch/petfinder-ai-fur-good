@@ -181,8 +181,8 @@
               </div>
               <div id="img-trained-note" class="banner banner-info banner-compact hidden">
                 <strong>Photo-trained model:</strong> the loaded model learned photo-quality features from each historical
-                listing's first photo (<code>image_features_trained: true</code>; shipped bundle: 14,652 of 14,993 listings,
-                public Kaggle Notebook Version 2). With Photo Count 1 or more, your photo's meters update the estimate live;
+                listing's first valid photo (<code>image_features_trained: true</code>; shipped <code>v3_cover</code> bundle:
+                14,652 of 14,993 listings from the Kaggle GPU T4 x2 run). With Photo Count 1 or more, your photo's meters update the estimate live;
                 without an upload, the training-median photo quality is used. With Photo Count 0 the model ignores photo
                 metrics (every Photo Count 0 training listing had no photo), so the meters are shown but the estimate does
                 not change. Uploading never edits Photo Count.
@@ -406,6 +406,7 @@
         </table>
       </div>
       <h3 class="section-h3 section-h3-wide">Subgroup Error Analysis (GroupCV, threshold 0.5)</h3>
+      <p class="small-note" id="subgroup-note"></p>
       <div class="table-scroll">
         <table>
           <thead>

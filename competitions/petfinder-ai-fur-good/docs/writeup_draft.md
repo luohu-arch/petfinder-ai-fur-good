@@ -1,17 +1,17 @@
 # PetFinder.my - AI Fur Good: Shelter Listing Optimizer & Pure-Digital Micro-Sponsorship
 
 > **License**: Writeup & documentation under **CC BY 4.0**; source code under **MIT**.
-> **Compliance**: Uses official historical Kaggle PetFinder.my datasets only. Zero live scraping or automated requests to `petfinder.my`. Pure digital fundraising only (zero physical merchandise, printing, or shipping). All payment and sponsor-match hooks in the prototype are explicitly labeled `[SIMULATED PAYMENT HOOK -- Demo Mode]`.
+> **Compliance**: Official historical Kaggle PetFinder.my datasets only. Zero live scraping or automated requests to `petfinder.my`. Pure digital fundraising only (zero physical merchandise, printing, or shipping). All payment and sponsor-match hooks are labeled `[SIMULATED PAYMENT HOOK -- Demo Mode]`.
 
 ---
 
 ## 1. Problem & Pure-Digital Product Thesis
 
-Photogenic young pets are adopted within days, but older animals and sparse listings often wait past 30 days (`AdoptionSpeed` 3–4), draining shelter food, boarding and vet budgets.
+Photogenic young pets are adopted within days, while older animals and sparse listings often wait past 30 days (`AdoptionSpeed` 3–4), draining shelter food, boarding and vet budgets.
 
-**AI Fur Good** puts a leak-guarded, calibrated ML ensemble inside an ultra-low-cost static web app:
+**AI Fur Good** embeds a leak-guarded, calibrated ML ensemble inside an ultra-low-cost static web app:
 
-1. **Shelter Listing Optimizer**: scores a listing in the browser (`~134 KB` JSON, `$0` server inference), re-scores live on every edit, ranks fixes by real counterfactual model deltas, coaches rewrites in English/Malay/Chinese, and checks 1–5 local photos on a Canvas (never uploaded), recommending which to use as the cover.
+1. **Shelter Listing Optimizer**: scores listings in-browser (`137.6 KB` JSON, `$0` server inference), re-scores live on every edit, ranks fixes by real counterfactual deltas, coaches EN/MS/ZH rewrites, and checks 1–5 local photos on a Canvas (never uploaded) to recommend the best cover.
 2. **Pure-Digital Micro-Sponsorship**: turns high-urgency listings into shareable digital care milestones with transparent allocation and zero physical logistics.
 
 ---
@@ -20,64 +20,63 @@ Photogenic young pets are adopted within days, but older animals and sparse list
 
 ### Framing & Anti-Leakage
 - **Target**: `high_urgency = 1` when `AdoptionSpeed >= 3`.
-- **Leakage guard**: BOM-safe schema validation; `PetID`, `Name`, `RescuerID`, `AdoptionSpeed` and `post_*`/`target_*`/`outcome_*` columns are stripped before any feature is computed.
-- **Nested fold-safe CV**: every scaler, TF-IDF vocabulary, text model, GBDT, tree count, blend weight and Platt calibrator is fit inside each outer training fold (training-fold text logits come from an inner K-fold). We report both **Plain Stratified 5-fold** and **`RescuerID`-Grouped Stratified 5-fold** CV (5,595 rescuers; zero shared rescuers is asserted for every outer and inner split).
+- **Leakage guard**: BOM-safe schema validation; `PetID`, `Name`, `RescuerID`, `AdoptionSpeed` and `post_*`/`target_*`/`outcome_*` columns are stripped before feature extraction.
+- **Nested fold-safe CV**: every scaler, TF-IDF vocabulary, text model, GBDT, tree count, blend weight, Platt calibrator, text-family gate and vision teacher head is fit strictly inside each outer training fold (inner K-fold OOF logits). We report paired **Plain Stratified 5-fold** and **`RescuerID`-Grouped Stratified 5-fold** CV (5,595 rescuers; zero shared rescuers asserted on every outer and inner split).
 
-### v2 Features (all computable client-side)
-1. **Tabular + domain interactions**: v1's 25 features plus age bucket × species, purebred flag, fee tiers, photo saturation, health-completeness fractions and description-length × photo ratios.
-2. **Multilingual description NLP**: a deterministic tokenizer (Latin words + char 4-grams, CJK uni/bigrams, emoji) feeds a TF-IDF logistic model (top 2,500 terms; a term qualifies only if at least 25 distinct rescuers use it, a privacy floor). EN/MS/ZH cues cover vaccination, deworming, spay/neuter, house-training, personality, contact and medical mentions.
-3. **Compact ensemble**: 189 depth-3 gradient-boosted trees (median GroupCV inner-CV choice) blended with a standardized logistic model (weight floored at 0.25; inner CV chose 0.25 and rejected Platt).
-4. **Real photo quality**: each listing's first photo (EXIF-aware, area-averaged to 64 px) yields resolution, exposure, contrast, sharpness, edge and colour features; photo listings without an upload use training medians.
+### Deployed `v3_cover` Model (all client-side)
+1. **Tabular + interactions**: v1's 25 features plus age bucket × species, purebred flag, fee tiers, photo saturation, health-completeness fractions and description-length × photo ratios.
+2. **Multilingual NLP**: deterministic tokenizer (Latin words + char 4-grams, CJK uni/bigrams, emoji) into a TF-IDF logistic model (top 2,500 terms; ≥25 distinct rescuers per term privacy floor) plus EN/MS/ZH care cues.
+3. **Compact ensemble**: 189 depth-3 trees (median GroupCV inner choice) blended with standardized logistic (`w_linear = 0.25`; inner CV rejected Platt). Export: `137,596 B` (`137.6 KB`, budget `250 KB`); native-vs-export max `|Δp| = 7.79e-09`.
+4. **Cover photo quality**: each listing's first valid photo (EXIF-aware, area-averaged to 64 px) yields resolution, exposure, contrast, sharpness, edge and colour metrics; Photo Count ≥ 1 without an upload uses training medians, while Photo Count 0 zeroes all photo features.
 
-### Ablation (14,993 rows; 5-fold OOF, seed 42; public Kaggle Notebook Version 2, ~64 min (3,846 s log))
+### Paired Ablation (14,993 rows; 46,503 real photos, 0 failed; Kaggle T4 x2, 7,238 s, seed 42)
 
 | Stage | Plain AUC | Plain Macro-F1 | Plain Brier | Plain ECE | Group AUC | Group Macro-F1 | Group Brier | Group ECE |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| v1 baseline (tabular logistic) | 0.6465 | 0.6077 | 0.2341 | 0.0085 | 0.6439 | 0.6051 | 0.2348 | 0.0089 |
-| + tabular interactions | 0.6670 | 0.6215 | 0.2290 | 0.0036 | 0.6639 | 0.6200 | 0.2300 | 0.0053 |
-| + description NLP | 0.6849 | 0.6361 | 0.2241 | 0.0066 | 0.6700 | 0.6232 | 0.2284 | 0.0072 |
-| + GBDT + blend | 0.7041 | 0.6459 | 0.2184 | 0.0046 | 0.6858 | 0.6368 | 0.2240 | 0.0077 |
-| **+ real photo quality (v2, shipped)** | **0.7074** | **0.6490** | **0.2175** | **0.0034** | **0.6894** | **0.6382** | **0.2231** | 0.0088 |
+| v2.1 ref (Kaggle V2, `-1.jpg`, 133.7 KB) | 0.7074 | 0.6490 | 0.2175 | 0.0034 | 0.6894 | 0.6382 | 0.2231 | 0.0088 |
+| v1 baseline (tabular+readability logistic) | 0.6465 | 0.6077 | 0.2341 | 0.0085 | 0.6439 | 0.6051 | 0.2348 | 0.0089 |
+| v2 CSV-only (`full`, paired re-run) | 0.7045 | 0.6459 | 0.2183 | 0.0048 | 0.6855 | 0.6342 | 0.2241 | 0.0075 |
+| + gated v3 text families (nested GroupCV) | 0.7059 | 0.6477 | 0.2179 | 0.0057 | 0.6855 | 0.6342 | 0.2241 | 0.0075 |
+| **+ cover photo (`v3_cover`, promoted)** | **0.7080** | **0.6509** | **0.2173** | **0.0040** | **0.6895** | **0.6398** | **0.2230** | **0.0089** |
+| + multi-photo album (`-1..-5.jpg`, edge) | 0.7059 | 0.6493 | 0.2179 | 0.0038 | 0.6894 | 0.6392 | 0.2230 | 0.0087 |
+| + OOF MobileNetV3-Small teacher (server ref) | 0.7152 | 0.6614 | 0.2150 | 0.0029 | 0.7001 | 0.6439 | 0.2198 | 0.0093 |
+| multi-photo distilled student (edge) | 0.7042 | 0.6525 | 0.2184 | 0.0052 | 0.6854 | 0.6373 | 0.2241 | 0.0042 |
 
-The majority-prior baseline scores `0.4999` AUC. **Image features**: the Kaggle run loaded 14,652 of 14,993 primary photos, adding `+0.0036` GroupCV AUC; its bundle (133,685 B) ships unchanged.
-
-### v3: Gated Upgrades (honest outcome)
-Every v3 change must hold paired, nested 5-fold `RescuerID`-grouped ROC-AUC and Brier, with ECE rising at most 0.002.
-- **New EN/MS/ZH text families** (readiness cues such as child/pet-friendly, rescue story and medical need; style/specificity; language mix) are screened inside each training fold. On real `train.csv` the gate **rejected all three**: inner GroupCV AUC fell `0.0003–0.0023` and Brier rose. They stay out.
-- **Multi-photo album** (`-1..-5.jpg`: max/mean sharpness, exposure, contrast, vibrancy, cover-vs-best gap, aspect consistency; Photo Count 0 keeps every photo feature at 0) and an optional **frozen MobileNetV3-Small/EfficientNet-B0 teacher** (local attached weights only; fold-local Scaler→PCA→logistic head; out-of-fold logits distilled into the GBDT+logistic student, so the browser holds no neural weights) need `train_images/`. They were not present locally (`local_train_images_present: false`, `vision_distill_enabled: false`), so **no real-image v3 numbers exist yet**; the notebook runs them on Kaggle once photos (and, for the teacher, a T4 plus weights) are attached.
-- Because the local CSV-only v3 candidate (Plain `0.7048`, Group `0.6849`) is below the photo-trained v2.1 bundle, v2.1 stays deployed.
+Majority-prior AUC is `0.4999`. **Honest v3 gate outcome** (GroupCV rule: hold AUC & Brier, ECE rise ≤ `0.002`):
+- **Nested text-family gate**: rejected all 3 new EN/MS/ZH families (`readiness`, `style`, `lang` → `text_families: []`); inner GroupCV AUC fell `0.0010–0.0015` and Brier rose.
+- **Multi-photo & distillation vs cover**: handcrafted `-1..-5.jpg` aggregates (`0.7059 / 0.6894`) and naive soft-label browser student distillation (`0.7042 / 0.6854`) did **not** beat cover-only quality under GroupCV, so **`v3_cover`** (`0.7080 / 0.6895`, edging v2.1 `0.7074 / 0.6894`, `+0.0456` GroupCV AUC over v1) is promoted.
+- **Visual-embedding ceiling**: the server-only frozen **MobileNetV3-Small** CUDA teacher (46,503 photos across 14,652 listings, 0 failed; mean+max L2-pooled embeddings → fold-local Scaler→PCA→logistic) reached **PlainCV `0.7152` (`+0.0078` vs v2.1) / GroupCV `0.7001` (`+0.0107` vs v2.1)**, quantifying the ceiling for optional server/ONNX tiers while keeping browser inference `$0` with zero neural weights.
 
 ### Honest Error Analysis & Limitations
-- **Rescuer generalization**: Plain→Group AUC drops `0.0180` for v2 vs `0.0026` for v1, mostly from the text model (`0.6849` → `0.6700`): rescuers reuse description templates. GroupCV is therefore the number we stand behind: **+0.0455 AUC over v1**.
-- **Subgroups (GroupCV, v1 → v2 error)**: `speed_4` (n=4,197) `0.3531 → 0.2664`; `speed_3` (n=3,259) stays hardest at `0.5357 → 0.5253`. Dog AUC `0.6454 → 0.6920`, cat `0.6276 → 0.6751`. Weakness: `no_photo` listings (n=341) are under-predicted (mean `0.711` vs observed `0.7243`).
-- **Calibration on unseen rescuers**: GroupCV ECE is `0.0088` (v1 `0.0089`), but per-fold ECE ranges `0.0093–0.0476` (pooled slope `1.07`, slightly under-confident): rescuer-specific text signal does not transfer.
-- **Limits**: listing data misses local demand and foster networks; scores guide listing fixes and fundraising triage, never decisions about animals.
+- **Rescuer generalization**: Plain→Group AUC drops `0.0185` for `v3_cover` vs `0.0026` for v1, driven by rescuer-reused templates (`0.6849 → 0.6700` at the text stage). GroupCV (`0.6895`, `+0.0456` over v1) is the metric we stand behind.
+- **Subgroups & calibration**: on GroupCV, `speed_4` (n=4,197) error drops from v1 (`0.3531` → `0.2664` on v2.1 / `0.2726` on `v3_distilled`), `speed_3` (n=3,259) remains hardest (`0.5361` → `0.5167–0.5253`), and `no_photo` listings (n=341, observed slow rate `0.7243`) remain noisy. `v3_cover` GroupCV ECE is `0.0089` (pooled slope `1.0677`, slightly under-confident on unseen rescuers).
+- **Limits**: listings miss local demand and foster networks; scores guide listing edits and fundraising triage, never animal decisions.
 
 ---
 
 ## 3. Impact, Viability & Anti-Abuse (30%)
 
-- **Money Flow to Shelters**: supporters fund digital care milestones (`$12` vaccination micro-grant, `$25` sterilization voucher, `$40` senior care pool); in production, verified local payment rails route funds to registered shelters minus gateway fees. In this demo, all payment and `+15%` sponsor-match hooks are badged `[SIMULATED PAYMENT HOOK -- Demo Mode]`.
-- **Donor & Sponsor Motivation**: transparent per-dollar allocation plus a shareable digital care card; sponsors see verifiable matching impact.
+- **Money Flow to Shelters**: supporters fund digital care milestones (`$12` vaccination micro-grant, `$25` sterilization voucher, `$40` senior care pool); verified local rails route funds minus gateway fees. Demo payment and `+15%` match hooks are badged `[SIMULATED PAYMENT HOOK -- Demo Mode]`.
+- **Donor & Sponsor Motivation**: transparent per-dollar allocation plus a shareable digital care card; sponsors verify matching impact.
 - **Bot & Abuse Prevention (Demo vs Production)**:
-  1. *Zero Unbounded Inference Cost*: Client-side scoring prevents token-exhaustion attacks.
-  2. *Edge-Designed Rule Set*: the browser demonstrates the **sliding-window** rate limiter, honeypot, duplicate-pledge check, high-amount flag (`>=$250`) and HTML sanitizer; production runs it on a free-tier edge worker (e.g., Cloudflare Workers + Turnstile, budgeted in Section 5) with signed payment webhooks.
+  1. *Zero Unbounded Inference Cost*: client-side scoring prevents token-exhaustion attacks.
+  2. *Edge-Designed Rule Set*: browser demos the **sliding-window** rate limiter, honeypot, duplicate-pledge check, high-amount flag (`>=$250`) and HTML sanitizer; production runs on a free-tier edge worker (Cloudflare Workers + Turnstile, budgeted in Section 5) with signed webhooks.
 
 ---
 
 ## 4. Functionality & User Experience (20%)
 
-- **Live, explainable editing**: every edit re-scores instantly; ranked tips show the risk change from re-scoring an edited copy.
-- **Multilingual coach**: rewrite lines in the listing's language (care status built only from fields marked Yes, how-to-adopt steps, specifics prompts), each with its exact model delta and an "append" button.
-- **Cover Photo Recommender**: 1–5 local photos become Canvas meters; each is re-scored as Photo #1 (Photo Count ≥ 1) to show which to promote and the expected lift. Nothing is uploaded.
-- **Verified parity**: Python-vs-JS max difference `<= 1e-12` (observed `7.1e-15`) on scores, tips, rewrites and cover rankings across ASCII, CJK, Malay, emoji, Photo Count 0, single- and multi-photo inputs.
-- **Defense in depth**: strict CSP (no `unsafe-inline`), fail-closed synthetic banner, input clamping, `file://` fallback and an in-app model card.
+- **Live, explainable editing**: every edit re-scores instantly; ranked tips show real counterfactual risk deltas.
+- **Multilingual coach**: EN/MS/ZH rewrite lines (care status strictly from fields marked Yes, adoption steps, specifics prompts) with exact model deltas and an append button.
+- **Cover Photo Recommender**: 1–5 local photos render Canvas meters; each re-scores as Photo #1 (Photo Count ≥ 1) to rank cover lift. Nothing is uploaded.
+- **Verified parity**: native-vs-export max `|Δp| = 7.79e-09`; Python-vs-JS max diff `<= 1e-12` across ASCII, CJK, Malay, emoji, Photo Count 0, single- and multi-photo inputs.
+- **Defense in depth**: strict CSP (no `unsafe-inline`), fail-closed synthetic banner, input clamping, `file://` fallback and in-app model card.
 
 ---
 
 ## 5. Operating Cost & Margin (10% — Budget Deployment Award Target)
 
-Generated reproducibly by `src/cost_model.py` (`web/data/cost_summary.json`) at **1,000 MAU** (7,500 monthly inferences, simulated 2.5% conversion, `$12` avg pledge, `2.9% + $0.30` gateway fees applied to both donor and sponsor-match rails). The comparison includes an explicit **Edge Guard + Payment Webhook** line (`$0` at 1k MAU under free-tier Cloudflare Workers + Turnstile, scaling to `$5+/mo` paid plan above 5k MAU):
+Generated reproducibly by `src/cost_model.py` (`web/data/cost_summary.json`) at **1,000 MAU** (7,500 inferences/mo, simulated 2.5% conversion, `$12` avg pledge, `2.9% + $0.30` gateway fees on both donor and sponsor-match rails), including **Edge Guard + Payment Webhook** (`$0` at 1k MAU under free-tier Cloudflare Workers + Turnstile; `$5+/mo` above 5k MAU):
 
 | Architecture | Hosting | Edge + Webhook | Inference | Total Infra | Donor-Only Margin (0% Match) | With-Match Margin (+15%) | Break-Even Donors |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -86,7 +85,7 @@ Generated reproducibly by `src/cost_model.py` (`web/data/cost_summary.json`) at 
 | Low-Cost Multimodal LLM API (Sensitivity) | $6.00 | $0.00 | $4.36 | $10.36 | $273.44 (91.15%) | $316.84 (91.84%) | 1 |
 | Premium Multimodal LLM Chain | $12.00 | $6.00 | $82.88 | $100.88 | $182.93 (60.98%) | $226.32 (65.60%) | 9 |
 
-- **Budget Advantage**: **85.52%** cheaper than a Low-Cost LLM tier and **98.51%** cheaper than a Premium LLM chain at 1,000 MAU; at 50,000 MAU, **$40.00/mo** vs **$286.88/mo** and **$4,308.75/mo**.
+- **Budget Advantage**: **85.52%** cheaper than Low-Cost LLM and **98.51%** cheaper than Premium LLM at 1,000 MAU; at 50,000 MAU, **$40.00/mo** vs **$286.88/mo** and **$4,308.75/mo**.
 
 ---
 
@@ -96,4 +95,4 @@ Generated reproducibly by `src/cost_model.py` (`web/data/cost_summary.json`) at 
 - **Public GitHub Repository (MIT)**: https://github.com/luohu-arch/petfinder-ai-fur-good
 - **Public Kaggle Notebook**: https://www.kaggle.com/code/kaee0088/petfinder-my-ai-fur-good-classical-ml-dual-cv
 - **Demo Video (<= 3 minutes)**: https://youtu.be/JlrDgPLC3Mo
-- **Disclosure & Licensing**: Standard AI coding assistants were used for scaffolding, tests, and auditing under Kaggle's Reasonableness Standard; training runs reproducibly on free Kaggle resources (the optional v3 vision pass uses a free T4 GPU and publicly licensed pretrained weights attached as an input, disclosed in the notebook). Code is licensed under **MIT**; this Writeup and documentation are licensed under **CC BY 4.0**.
+- **Disclosure & Licensing**: Standard AI coding assistants were used for scaffolding, tests and auditing under Kaggle's Reasonableness Standard; training runs reproducibly on free Kaggle resources (T4 vision ablation uses local publicly licensed `torchvision` MobileNetV3-Small weights attached with Internet off). Code: **MIT**; Writeup & docs: **CC BY 4.0**.

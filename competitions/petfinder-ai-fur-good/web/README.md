@@ -6,19 +6,22 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
 
 ## Features
 
-1. **Shelter Listing Urgency & Quality Optimizer (v2)**: Runs the exported v2
-   ensemble (`data/model_weights.json`, ~134 KB: multilingual TF-IDF text
-   logit + logistic + compact GBDT, inner-CV calibrated) entirely client-side via
-   `fur_good_v2.js`, with Python-vs-JS parity `< 1e-6` across ASCII, CJK,
-   Malay and emoji text. Edits re-score instantly. Ranked tips come from real
-   counterfactual model deltas. Any local photo is analyzed on a Canvas (never
-   uploaded) and shown as quality meters plus retake tips. The shipped bundle
-   is photo-trained (`image_features_trained: true`; 14,652 historical primary
-   photos, public Kaggle Notebook Version 2). With Photo Count >= 1 the photo's
-   metrics re-score the listing live; with Photo Count 0 the meters update but
-   the estimate does not (no Photo Count 0 training listing had a photo).
-   Uploading never edits Photo Count. With a bundle trained without photos, the
-   meters are heuristic coaching only and do not change the probability. A model card section shows the v1 -> v2 ablation and
+1. **Shelter Listing Urgency & Quality Optimizer (v3_cover)**: Runs the promoted
+   schema-3.0 `v3_cover` ensemble (`data/model_weights.json`, 137.6 KB:
+   multilingual TF-IDF text logit + logistic + compact GBDT, inner-CV
+   calibrated) entirely client-side via `fur_good_v2.js` + `fur_good_v3.js`,
+   with Python-vs-JS parity `<= 1e-12` across ASCII, CJK, Malay and emoji text.
+   Edits re-score instantly. Ranked tips come from real counterfactual model
+   deltas. Any local photo is analyzed on a Canvas (never uploaded) and shown
+   as quality meters plus retake tips. The shipped bundle is photo-trained
+   (`image_features_trained: true`, `album_features_trained: false`; 14,652 of
+   14,993 historical listings from the Kaggle GPU T4 x2 run, PlainCV `0.7080` /
+   GroupCV `0.6895`, vs historical v2.1 `0.7074 / 0.6894`). With Photo Count
+   >= 1 the photo's metrics re-score the listing live; with Photo Count 0 the
+   meters update but the estimate does not (no Photo Count 0 training listing
+   had a photo). Uploading never edits Photo Count. With a bundle trained
+   without photos, the meters are heuristic coaching only and do not change the
+   probability. A model card section shows the v1 -> v2/v3 ablation and
    RescuerID GroupCV metrics.
    **v3 engine (`fur_good_v3.js`, loaded after `fur_good_v2.js`)** scores both
    v2 and v3 bundles (a v2 bundle scores exactly as before) and adds: 1-5 photo

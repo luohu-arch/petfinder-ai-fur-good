@@ -147,6 +147,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const ablationTexts = rowTexts("ablation-tbody");
   const subgroupTexts = rowTexts("subgroup-tbody");
   const modelCardNote = els["model-card-note"] ? els["model-card-note"].textContent : "";
+  const subgroupNote = els["subgroup-note"] ? els["subgroup-note"].textContent : "";
   const before = els["score-prob"].textContent;
   const photosBefore = els["pet-photos"].value;
   listeners["local-photo-input:change"]({ target: { files: selectedFiles } });
@@ -180,6 +181,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     ablationTexts,
     subgroupTexts,
     modelCardNote,
+    subgroupNote,
     revoked,
   }));
 })();

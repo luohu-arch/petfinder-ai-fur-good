@@ -393,9 +393,28 @@ class TestV3WebShellAndArtifacts(unittest.TestCase):
             subprocess.run([NODE, "--check", str(js)], check=True)
 
     def test_shipped_bundle_unchanged_and_v3_fixtures_audited(self) -> None:
-        shipped = json.loads(SHIPPED.read_text(encoding="utf-8"))
-        self.assertEqual(shipped["schema_version"], "2.0")
-        self.assertEqual(len(SHIPPED.read_bytes()), 133_685)  # v2.1 photo-trained bundle ships unchanged
+        shipped_raw = SHIPPED.read_bytes()
+        shipped_text = shipped_raw.decode("utf-8")
+        shipped = json.loads(shipped_text)
+        self.assertEqual(shipped["schema_version"], "3.0")
+        self.assertEqual(shipped["deployable_stage"], "v3_cover")
+        self.assertEqual(len(shipped_raw), 137_596)  # promoted T4 x2 v3_cover bundle
+        self.assertLess(len(shipped_raw), v3t.MAX_V3_WEIGHTS_BYTES)
+        self.assertIsNone(FORBIDDEN_PATH_PATTERN.search(shipped_text))
+        self.assertFalse(shipped["is_synthetic"])
+        self.assertEqual(shipped["data_source"], "kaggle_historical_csv")
+        self.assertTrue(shipped["local_train_images_present"])
+        self.assertTrue(shipped["image_features_trained"])
+        self.assertFalse(shipped["album_features_trained"])
+        self.assertTrue(shipped["vision_distill_enabled"])
+        self.assertEqual(shipped["text_families"], [])
+        self.assertFalse(shipped["vision_distill"]["browser_neural_weights"])
+        self.assertNotIn(v3t.VISION_COL, shipped["feature_names"])
+        self.assertLessEqual(shipped["metadata"]["native_vs_export_max_abs_prob_diff"], 1e-7)
+        self.assertIsNone(re.search(r"\b[0-9a-f]{32}\b", shipped_text))
+        pii = re.compile(r"@|https?://|www\.|\d{7,}|\b[0-9a-fA-F]{32}\b")
+        for term in shipped["text_model"]["vocab"]:
+            self.assertIsNone(pii.search(term))
         csv_art = json.loads(V3_CSV_FIXTURE.read_text(encoding="utf-8"))
         text = V3_CSV_FIXTURE.read_text(encoding="utf-8")
         self.assertLess(len(text.encode("utf-8")), v3t.MAX_V3_WEIGHTS_BYTES)
@@ -644,7 +663,8 @@ class TestModelCardV2V3(unittest.TestCase):
     """Cross-review I1: the Model Card renders v2 AND v3 ablation/subgroup tables."""
 
     BUNDLES = {
-        "v2.1_deployed": "",
+        "v3_cover_deployed": "",
+        "v2_untrained": str(UNTRAINED_V2),
         "v3_csv_only": str(V3_CSV_FIXTURE),
         "v3_synth_album": str(V3_ALBUM_FIXTURE),
     }
@@ -663,10 +683,23 @@ class TestModelCardV2V3(unittest.TestCase):
                 self.assertIn("rescuers disjoint", out["modelCardNote"])
 
     def test_v2_bundle_rows_unchanged(self) -> None:
-        out = _dom("")
-        self.assertEqual(out["ablationRows"], 5)
-        self.assertTrue(all(PHOTOS_ABSENT_TEXT not in " ".join(r) for r in out["ablationTexts"]))
-        self.assertEqual(out["ablationTexts"][-1][1:5], ["0.7074", "0.6490", "0.2175", "0.0034"])
+        v2_out = _dom(str(UNTRAINED_V2))
+        self.assertEqual(v2_out["ablationRows"], 5)
+        self.assertEqual(v2_out["subgroupRows"], 5)
+        deployed = _dom("")
+        self.assertEqual(deployed["ablationRows"], 7)
+        self.assertEqual(deployed["subgroupRows"], 5)
+        self.assertTrue(all(PHOTOS_ABSENT_TEXT not in " ".join(r) for r in deployed["ablationTexts"]))
+        self.assertTrue(all(VISION_DISABLED_TEXT not in " ".join(r) for r in deployed["ablationTexts"]))
+        by_label = {r[0]: r for r in deployed["ablationTexts"]}
+        cover_row = by_label["+ cover photo quality (`-1.jpg`, v2.1 photo features)"]
+        self.assertEqual(cover_row[1:5], ["0.7080", "0.6509", "0.2173", "0.0040"])
+        self.assertEqual(cover_row[5:9], ["0.6895", "0.6398", "0.2230", "0.0089"])
+        teacher_row = by_label["+ OOF frozen-vision teacher logit as a feature (reference only, not browser-deployable)"]
+        self.assertEqual(teacher_row[1], "0.7152")
+        self.assertEqual(teacher_row[5], "0.7001")
+        self.assertIn("v3_distilled", deployed["subgroupNote"])
+        self.assertIn("v3_cover", deployed["subgroupNote"])
 
     def test_not_run_statuses_are_distinct(self) -> None:
         csv_rows = {r[0]: r for r in _dom(str(V3_CSV_FIXTURE))["ablationTexts"]}
