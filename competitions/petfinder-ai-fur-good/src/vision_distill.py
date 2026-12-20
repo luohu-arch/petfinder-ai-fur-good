@@ -25,8 +25,15 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+_COMP_DIR = Path(__file__).resolve().parent.parent
+if str(_COMP_DIR) not in sys.path:
+    sys.path.insert(0, str(_COMP_DIR))
+
+from src import v2_features as vf  # noqa: E402  (stdlib-only strict_number)
 
 try:  # numpy / scikit-learn are needed for the teacher head only
     import numpy as np  # type: ignore
@@ -77,6 +84,30 @@ def find_local_weights(backbone: str, roots: Sequence[Path]) -> Optional[Path]:
         except OSError:
             continue
     return None
+
+
+COMPETITION_INPUT_NAME = "petfinder-adoption-prediction"
+
+
+def vision_search_roots(input_root: Path, competition_name: str = COMPETITION_INPUT_NAME) -> List[Path]:
+    """Attached input dirs to scan for weights, never the competition data.
+
+    Excludes both `<input_root>/<competition_name>` and the nested Kaggle mount
+    `<input_root>/competitions/<competition_name>` (the 58k-photo folder);
+    other children of `competitions/` are kept.
+    """
+    root = Path(input_root)
+    if not root.is_dir():
+        return []
+    out: List[Path] = []
+    for p in sorted(root.iterdir()):
+        if not p.is_dir() or p.name == competition_name:
+            continue
+        if p.name == "competitions":
+            out.extend(c for c in sorted(p.iterdir()) if c.is_dir() and c.name != competition_name)
+            continue
+        out.append(p)
+    return out
 
 
 def probe_vision_stack(
@@ -240,6 +271,11 @@ def extract_pet_embeddings(
     jobs: List[Tuple[int, Path]] = []
     cap = max(1, min(int(max_photos), MAX_PHOTOS))
     for i, row in enumerate(records):
+        # Photo Count gate (same as PreparedDataV3.photo_pos): PhotoAmt missing
+        # or <= 0 never embeds a stray `<PetID>-1.jpg`; the row stays masked and
+        # routes to the teacher head's no_photo_logit.
+        if (vf.strict_number(row.get("PhotoAmt")) or 0.0) <= 0.0:
+            continue
         pet_id = str(row.get("PetID") or "").strip()
         if not pet_id:
             continue

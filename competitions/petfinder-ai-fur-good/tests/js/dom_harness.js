@@ -6,6 +6,9 @@
  *   env FG_PHOTOS sets the initial Photo Count field (default "0").
  *   env FG_PHOTOS_AFTER (optional) sets Photo Count after the upload and fires
  *   the form "input" event, reported as afterCountChange.
+ *   env FG_FILES (optional) is a JSON array of selected file names (default
+ *   ["pet.jpg"]). A name containing "corrupt" fires img.onerror; a name
+ *   containing "throw" makes the canvas readback throw inside img.onload.
  * Prints JSON with the displayed probability before/after a simulated local
  * photo upload, the Photo Count field, status text, photo-notice visibility
  * and fallback-injection info.
@@ -22,6 +25,8 @@ const fallbackOverride = process.argv[5] || null;
 const els = {};
 const listeners = {};
 const injectedScripts = [];
+const revoked = [];
+const selectedFiles = (process.env.FG_FILES ? JSON.parse(process.env.FG_FILES) : ["pet.jpg"]).map((name) => ({ name }));
 const defaults = {
   "pet-type": "1", "pet-age": "24", "pet-breed": "mixed", "pet-gender": "1", "pet-size": "2",
   "pet-vaccinated": "2", "pet-dewormed": "2", "pet-sterilized": "2", "pet-health": "1",
@@ -33,7 +38,7 @@ const defaults = {
 let ctx;
 function mkEl(id, tag) {
   const el = {
-    id, tagName: tag || "div", value: "", textContent: "", innerHTML: "", style: {}, dataset: {}, children: [],
+    id, tagName: tag || "div", value: "", textContent: "", style: {}, dataset: {}, children: [],
     classes: new Set(["hidden"]),
     options: [{ text: "Vaccination", dataset: { goal: "60", amount: "12" } }], selectedIndex: 0,
     appendChild(c) {
@@ -64,6 +69,13 @@ function mkEl(id, tag) {
       };
     },
   };
+  // Like a browser, assigning innerHTML replaces the children (app.js only
+  // ever assigns "" to clear a container before re-rendering it).
+  let html = "";
+  Object.defineProperty(el, "innerHTML", {
+    get() { return html; },
+    set(v) { html = String(v); el.children.length = 0; },
+  });
   el.classList = {
     add(c) { el.classes.add(c); },
     remove(c) { el.classes.delete(c); },
@@ -91,7 +103,17 @@ const document = {
 };
 function FakeImage() { this.naturalWidth = 320; this.naturalHeight = 240; }
 Object.defineProperty(FakeImage.prototype, "src", {
-  set(v) { this._src = v; setTimeout(() => this.onload && this.onload(), 0); },
+  set(v) {
+    this._src = v;
+    if (String(v).includes("corrupt")) {
+      setTimeout(() => this.onerror && this.onerror(), 0);
+      return;
+    }
+    if (String(v).includes("throw")) {
+      Object.defineProperty(this, "naturalWidth", { get() { throw new Error("canvas readback failed"); } });
+    }
+    setTimeout(() => this.onload && this.onload(), 0);
+  },
   get() { return this._src; },
 });
 async function fakeFetch(url) {
@@ -101,7 +123,10 @@ async function fakeFetch(url) {
 }
 ctx = {
   document, console, performance: { now: () => 0 }, navigator: {},
-  URL: { createObjectURL: () => "blob:local-photo", revokeObjectURL() {} },
+  URL: {
+    createObjectURL: (f) => `blob:local-photo/${(f && f.name) || "photo"}`,
+    revokeObjectURL(u) { revoked.push(u); },
+  },
   Image: FakeImage, fetch: fakeFetch, setTimeout,
   Math, Number, String, Object, JSON, Map, Set, WeakMap, Array, Float64Array, Uint8Array, Uint8ClampedArray, Date, Promise, Error,
 };
@@ -117,10 +142,15 @@ listeners["doc:DOMContentLoaded"]();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   await wait(30);
+  const rowTexts = (tbodyId) =>
+    els[tbodyId] ? els[tbodyId].children.map((tr) => tr.children.map((td) => td.textContent)) : [];
+  const ablationTexts = rowTexts("ablation-tbody");
+  const subgroupTexts = rowTexts("subgroup-tbody");
+  const modelCardNote = els["model-card-note"] ? els["model-card-note"].textContent : "";
   const before = els["score-prob"].textContent;
   const photosBefore = els["pet-photos"].value;
-  listeners["local-photo-input:change"]({ target: { files: [{ name: "pet.jpg" }] } });
-  await wait(30);
+  listeners["local-photo-input:change"]({ target: { files: selectedFiles } });
+  await wait(60);
   const after = els["score-prob"].textContent;
   const status = els["local-photo-status"].textContent;
   const photosAfter = els["pet-photos"].value;
@@ -137,7 +167,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     photosBefore,
     photosAfter,
     status,
-    meters: els["photo-meters"].children.length,
+    meters: els["photo-meters"] ? els["photo-meters"].children.length : 0,
     albumItems: els["album-list"] ? els["album-list"].children.length : 0,
     coverReco: els["cover-reco"] ? els["cover-reco"].textContent : "",
     rewrites: els["rewrite-list"] ? els["rewrite-list"].children.length : 0,
@@ -145,5 +175,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     trainedNoteHidden: els["img-trained-note"].classes.has("hidden"),
     scoreMeta: els["score-meta"].textContent,
     injectedScripts,
+    ablationRows: ablationTexts.length,
+    subgroupRows: subgroupTexts.length,
+    ablationTexts,
+    subgroupTexts,
+    modelCardNote,
+    revoked,
   }));
 })();

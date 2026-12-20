@@ -221,17 +221,29 @@ def sanitize_photo_metrics(metrics: Any) -> Optional[Dict[str, float]]:
     return out
 
 
+def valid_photo_list(items: Optional[Sequence[Any]]) -> List[Dict[str, float]]:
+    """Valid photo metrics among the first 5 slots, in slot order (None/corrupt dropped).
+
+    Shared by training (`PreparedDataV3`) and inference (`valid_album`), so the
+    cover is the FIRST VALID photo on both sides: a broken/missing `-1.jpg`
+    with a valid `-2.jpg` makes `-2.jpg` the cover in train, Python infer and JS.
+    """
+    if not isinstance(items, (list, tuple)):
+        return []
+    out: List[Dict[str, float]] = []
+    for item in list(items)[: iq.MAX_PHOTOS_PER_PET]:
+        m = sanitize_photo_metrics(item)
+        if m is not None:
+            out.append(m)
+    return out
+
+
 def valid_album(record: Mapping[str, Any]) -> List[Dict[str, float]]:
     """Decodable photos of `record["photo_album"]` in order, capped at 5."""
     raw = record.get("photo_album") if isinstance(record, Mapping) else None
     if not isinstance(raw, list):
         return []
-    out: List[Dict[str, float]] = []
-    for item in raw[: iq.MAX_PHOTOS_PER_PET]:
-        m = sanitize_photo_metrics(item)
-        if m is not None:
-            out.append(m)
-    return out
+    return valid_photo_list(raw)
 
 
 def normalize_photo_inputs(record: Mapping[str, Any]) -> Dict[str, Any]:

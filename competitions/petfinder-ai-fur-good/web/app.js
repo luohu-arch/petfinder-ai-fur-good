@@ -985,10 +985,17 @@ if (typeof document !== "undefined") {
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
-        const t0 = performance.now();
-        const buf = window.FurGoodV2.imageElementToRgb(img, 64);
-        const metrics = window.FurGoodV2.computeImageQuality(buf.rgb, buf.width, buf.height, buf.origWidth, buf.origHeight);
-        resolve({ metrics, url, name: String(file.name || "photo"), ms: performance.now() - t0, w: buf.origWidth, h: buf.origHeight });
+        // A throw here (0x0 image, tainted/failed canvas readback) must still
+        // settle the Promise and release the blob: URL.
+        try {
+          const t0 = performance.now();
+          const buf = window.FurGoodV2.imageElementToRgb(img, 64);
+          const metrics = window.FurGoodV2.computeImageQuality(buf.rgb, buf.width, buf.height, buf.origWidth, buf.origHeight);
+          resolve({ metrics, url, name: String(file.name || "photo"), ms: performance.now() - t0, w: buf.origWidth, h: buf.origHeight });
+        } catch (_err) {
+          URL.revokeObjectURL(url);
+          resolve(null);
+        }
       };
       img.onerror = () => {
         URL.revokeObjectURL(url);
@@ -1000,15 +1007,22 @@ if (typeof document !== "undefined") {
 
   async function analyzeLocalPhotos(fileList) {
     const statusEl = byId("local-photo-status");
-    const files = Array.from(fileList || []).slice(0, MAX_ALBUM_PHOTOS);
+    const selected = Array.from(fileList || []);
+    const files = selected.slice(0, MAX_ALBUM_PHOTOS);
     if (files.length === 0 || typeof window.FurGoodV2 === "undefined") return;
     const loaded = [];
     for (const f of files) {
       const res = await loadPhotoMetrics(f);
       if (res) loaded.push(res);
     }
+    const capped = selected.length - files.length;
+    const skipped = files.length - loaded.length;
+    const notes = [];
+    if (capped > 0) notes.push(`${capped} extra file${capped === 1 ? "" : "s"} ignored (max ${MAX_ALBUM_PHOTOS} photos)`);
+    if (skipped > 0) notes.push(`${skipped} file${skipped === 1 ? "" : "s"} skipped (could not decode)`);
+    const batchNote = notes.length ? ` ${notes.join("; ")}.` : "";
     if (loaded.length === 0) {
-      statusEl.textContent = "Could not decode this image locally; try a JPEG or PNG.";
+      statusEl.textContent = `Could not decode this image locally; try a JPEG or PNG.${batchNote}`;
       return;
     }
     const v2Ready = state.weights && isV2Artifact(state.weights);
@@ -1043,13 +1057,58 @@ if (typeof document !== "undefined") {
     const what = loaded.length === 1 ? `${loaded[0].w}x${loaded[0].h}` : `${loaded.length} photos; #1 is the cover`;
     statusEl.textContent = `Analyzed locally in ${ms.toFixed(1)} ms (${what}, nothing uploaded). ${
       trained ? (photoCount === 0 ? countZeroMsg : trainedMsg) : "Heuristic coaching only; adoption-risk estimate unchanged."
-    }${nudge}`;
+    }${nudge}${batchNote}`;
     renderPhotoMeters(state.photoMetrics);
     renderPrediction();
   }
 
   function fmt4(v) {
     return typeof v === "number" ? v.toFixed(4) : "--";
+  }
+
+  // Known stage orders for v2 (`interactions` .. `full_image`) and v3
+  // (`v2_full` .. `v3_distilled`) bundles; any other stage key is appended in
+  // the bundle's own order so a future schema never silently drops rows.
+  const ABLATION_STAGE_ORDER = [
+    "v1_baseline",
+    "interactions",
+    "text",
+    "full",
+    "full_image",
+    "v2_full",
+    "v3_text",
+    "v3_cover",
+    "v3_multiphoto",
+    "v3_vision_teacher",
+    "v3_distilled",
+  ];
+
+  function ablationStageKeys(abl) {
+    const isStage = (k) => abl[k] !== null && typeof abl[k] === "object" && !Array.isArray(abl[k]);
+    const known = ABLATION_STAGE_ORDER.filter((k) => Object.prototype.hasOwnProperty.call(abl, k) && isStage(k));
+    const extra = Object.keys(abl).filter((k) => !ABLATION_STAGE_ORDER.includes(k) && isStage(k));
+    return known.concat(extra);
+  }
+
+  const NOT_RUN_TEXT = {
+    not_run_train_images_absent: "not run: no historical photos available locally",
+    not_run_vision_distill_disabled:
+      "not run: vision distillation disabled (no local frozen-backbone weights or GPU for this run)",
+  };
+
+  function notRunText(status) {
+    if (!status) return NOT_RUN_TEXT.not_run_train_images_absent;
+    return NOT_RUN_TEXT[status] || `not run: ${String(status)}`;
+  }
+
+  // Subgroup comparison stage: the deployable stage when its subgroups were
+  // exported, else the (single) non-baseline v3 key, else v2 full_image/full.
+  function subgroupCompareKey(sg, deployableStage) {
+    if (deployableStage && sg[deployableStage]) return deployableStage;
+    if (sg.full_image) return "full_image";
+    if (sg.full) return "full";
+    const others = Object.keys(sg).filter((k) => k !== "v1_baseline");
+    return others.length ? others[others.length - 1] : null;
   }
 
   function renderModelCard() {
@@ -1061,21 +1120,21 @@ if (typeof document !== "undefined") {
     tbody.innerHTML = "";
     sgBody.innerHTML = "";
     if (!abl) {
-      byId("model-card-note").textContent = "Ablation metrics are attached to v2 artifacts only.";
+      byId("model-card-note").textContent = "Ablation metrics are attached to v2/v3 artifacts only.";
       return;
     }
-    for (const key of ["v1_baseline", "interactions", "text", "full", "full_image"]) {
+    for (const key of ablationStageKeys(abl)) {
       const st = abl[key];
-      if (!st) continue;
       const tr = document.createElement("tr");
-      const cells = [st.label];
-      if (st.plain && st.group) {
+      const cells = [st.label || key];
+      if (st.plain || st.group) {
         for (const sch of ["plain", "group"]) {
           const m = st[sch];
-          cells.push(fmt4(m.roc_auc), fmt4(m.macro_f1), fmt4(m.brier_score), fmt4(m.calibration_ece));
+          if (m) cells.push(fmt4(m.roc_auc), fmt4(m.macro_f1), fmt4(m.brier_score), fmt4(m.calibration_ece));
+          else cells.push(`${sch === "plain" ? "PlainCV" : "GroupCV"} not run`, "--", "--", "--");
         }
       } else {
-        cells.push("not run: no historical photos available locally", "", "", "", "", "", "", "");
+        cells.push(notRunText(st.status), "", "", "", "", "", "", "");
       }
       cells.forEach((text, i) => {
         const td = document.createElement("td");
@@ -1087,8 +1146,8 @@ if (typeof document !== "undefined") {
     }
     const sg = meta.subgroups || {};
     const v1g = (sg.v1_baseline && sg.v1_baseline.group) || {};
-    const v2Key = sg.full_image ? "full_image" : "full";
-    const v2g = (sg[v2Key] && sg[v2Key].group) || {};
+    const cmpKey = subgroupCompareKey(sg, state.weights.deployable_stage);
+    const v2g = (cmpKey && sg[cmpKey] && sg[cmpKey].group) || {};
     for (const key of ["speed_3", "speed_4", "no_photo", "dog", "cat"]) {
       const a = v1g[key];
       const b = v2g[key];

@@ -392,15 +392,15 @@ def locate_train_images(train_csv):
     cands = []
     if KAGGLE_INPUT_ROOT.exists():
         cands.append(KAGGLE_INPUT_ROOT / COMPETITION_INPUT_NAME / "train_images")
+        cands.append(KAGGLE_INPUT_ROOT / "competitions" / COMPETITION_INPUT_NAME / "train_images")
     if train_csv is not None:
         cands.extend([train_csv.parent / "train_images", train_csv.parent.parent / "train_images"])
     return iq.find_train_images_dir(cands)
 
 def vision_search_roots():
-    # Attached inputs other than the competition data (never the 58k-photo folder).
-    if not KAGGLE_INPUT_ROOT.exists():
-        return []
-    return [p for p in sorted(KAGGLE_INPUT_ROOT.iterdir()) if p.is_dir() and p.name != COMPETITION_INPUT_NAME]
+    # Attached inputs other than the competition data (never the 58k-photo
+    # folder), top-level OR nested under /kaggle/input/competitions/.
+    return vd.vision_search_roots(KAGGLE_INPUT_ROOT, COMPETITION_INPUT_NAME)
 
 TRAIN_IMAGES_DIR = None if IS_SYNTHETIC else locate_train_images(TRAIN_CSV)
 print(f"train_images_present={TRAIN_IMAGES_DIR is not None}")

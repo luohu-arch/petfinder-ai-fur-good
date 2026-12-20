@@ -48,7 +48,7 @@
       <div class="card">
         <h2>1. Shelter Listing Urgency &amp; Quality Optimizer</h2>
         <p class="subtitle">
-          Edit any field or the description: the v2 ensemble re-scores instantly in your browser. Photos are analyzed locally on a Canvas and never uploaded.
+          Edit any field or the description: the calibrated ensemble re-scores instantly in your browser. Photos are analyzed locally on a Canvas and never uploaded.
         </p>
 
         <div class="preset-row" aria-label="Quick test presets">
@@ -214,7 +214,7 @@
       <div class="card">
         <h2>Client-Side Urgency Prediction &amp; Checklist</h2>
         <p class="subtitle">
-          Predicts slow-adoption / high fundraising urgency (<code>AdoptionSpeed &gt;= 3</code>) with the calibrated v2 blend. Bars show attributions from the interpretable logistic companion model (its blend weight is shown above); the ranked tips below use the full ensemble.
+          Predicts slow-adoption / high fundraising urgency (<code>AdoptionSpeed &gt;= 3</code>) with the calibrated ensemble blend (v2/v3 bundles). Bars show attributions from the interpretable logistic companion model (its blend weight is shown above); the ranked tips below use the full ensemble.
         </p>
 
         <div class="score-box">
@@ -385,7 +385,7 @@
 
     <!-- Feature 5: Model card -->
     <section class="card" aria-label="Model card and ablation">
-      <h2>5. Model Card: v1 &rarr; v2 Ablation &amp; RescuerID GroupCV Honesty</h2>
+      <h2>5. Model Card: v1 &rarr; v2/v3 Ablation &amp; RescuerID GroupCV Honesty</h2>
       <p class="subtitle" id="model-card-note">5-fold out-of-fold metrics on the official historical Kaggle data. Every scaler, TF-IDF vocabulary, text model, tree ensemble and calibrator is fit inside each training fold.</p>
       <div class="table-scroll">
         <table>
@@ -413,9 +413,9 @@
               <th>Subgroup</th>
               <th class="num">Count</th>
               <th class="num">v1 Error</th>
-              <th class="num">v2 Error</th>
+              <th class="num">Deployed Error</th>
               <th class="num">Observed Slow Rate</th>
-              <th class="num">v2 Mean Pred</th>
+              <th class="num">Deployed Mean Pred</th>
             </tr>
           </thead>
           <tbody id="subgroup-tbody"></tbody>

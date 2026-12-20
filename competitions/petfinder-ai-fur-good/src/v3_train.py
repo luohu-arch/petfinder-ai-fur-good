@@ -104,13 +104,15 @@ class PreparedDataV3(vt.PreparedData):
         embedding_mask=None,
     ) -> None:
         cover = None
+        valid_albums: List[List[Dict[str, float]]] = []
         if album_metrics is not None:
-            cover = [(photos[0] if photos else None) for photos in album_metrics]
+            # Cover = first VALID photo (same rule as v3f.valid_album at inference
+            # and the browser album), not blindly the `-1.jpg` slot.
+            valid_albums = [v3f.valid_photo_list(photos) for photos in album_metrics]
+            cover = [(valid[0] if valid else None) for valid in valid_albums]
         super().__init__(records, cover, strict_privacy=strict_privacy)
         n = len(self.records)
-        self.album_trained = album_metrics is not None and any(
-            any(p is not None for p in photos) for photos in album_metrics
-        )
+        self.album_trained = album_metrics is not None and any(bool(v) for v in valid_albums)
         photo_pos = [(vf.strict_number(r.get("PhotoAmt")) or 0.0) > 0.0 for r in self.records]
         self.photo_pos = np.asarray(photo_pos, dtype=bool)
         extra_names: List[str] = list(v3f.ALL_TEXT_FAMILY_NAMES)
@@ -122,7 +124,7 @@ class PreparedDataV3(vt.PreparedData):
         if self.album_trained:
             extra_names += list(v3f.ALBUM_FEATURE_NAMES)
             for i in range(n):
-                valid = [p for p in album_metrics[i] if p is not None]  # type: ignore[index]
+                valid = valid_albums[i]
                 agg = iq.album_aggregate(valid) if photo_pos[i] else None
                 if not photo_pos[i]:
                     vals = [0.0] * len(v3f.ALBUM_FEATURE_NAMES)

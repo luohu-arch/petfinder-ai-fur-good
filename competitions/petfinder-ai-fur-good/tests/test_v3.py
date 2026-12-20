@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 
 COMPETITION_DIR = Path(__file__).resolve().parent.parent
 if str(COMPETITION_DIR) not in sys.path:
@@ -615,13 +616,225 @@ class TestVisionTeacherLeakage(unittest.TestCase):
                 for k in (1, 2):
                     Image.new("RGB", (30, 20), (50 * k, 10, 10)).save(Path(tmp) / f"zz-{k}.jpg")
                 E, m, st = vd.extract_pet_embeddings(
-                    [{"PetID": "zz"}, {"PetID": "missing"}], Path(tmp), fake_embed,
+                    [{"PetID": "zz", "PhotoAmt": 2}, {"PetID": "missing", "PhotoAmt": 1}], Path(tmp), fake_embed,
                     preprocess=lambda p: np.full((3, 2, 2), float(p.stem[-1])),
                 )
             self.assertEqual(list(m), [True, False])
             self.assertEqual(st["photos"], 2)
             self.assertEqual(E.shape, (2, 8))
             self.assertTrue(np.all(E[1] == 0.0))
+
+
+def _dom(weights_path: str = "", photos: str = "3", files: Optional[list] = None) -> dict:
+    env = dict(os.environ, FG_PHOTOS=photos)
+    env.pop("FG_PHOTOS_AFTER", None)
+    env.pop("FG_FILES", None)
+    if files is not None:
+        env["FG_FILES"] = json.dumps(files)
+    args = [NODE, str(COMPETITION_DIR / "tests" / "js" / "dom_harness.js"), str(WEB_DIR), "ok", weights_path]
+    return json.loads(subprocess.run(args, capture_output=True, text=True, check=True, env=env).stdout)
+
+
+VISION_DISABLED_TEXT = "not run: vision distillation disabled"
+PHOTOS_ABSENT_TEXT = "not run: no historical photos available locally"
+
+
+@unittest.skipUnless(NODE, "Node.js not installed")
+class TestModelCardV2V3(unittest.TestCase):
+    """Cross-review I1: the Model Card renders v2 AND v3 ablation/subgroup tables."""
+
+    BUNDLES = {
+        "v2.1_deployed": "",
+        "v3_csv_only": str(V3_CSV_FIXTURE),
+        "v3_synth_album": str(V3_ALBUM_FIXTURE),
+    }
+
+    def test_ablation_and_subgroup_rows_for_every_bundle(self) -> None:
+        for name, path in self.BUNDLES.items():
+            out = _dom(path)
+            art = json.loads((Path(path) if path else SHIPPED).read_text(encoding="utf-8"))
+            with self.subTest(bundle=name):
+                self.assertGreaterEqual(out["ablationRows"], 3)
+                self.assertEqual(out["ablationRows"], len(art["metadata"]["ablation"]))
+                self.assertEqual(out["subgroupRows"], 5)
+                self.assertEqual([r[0] for r in out["subgroupTexts"]], ["speed_3", "speed_4", "no_photo", "dog", "cat"])
+                labels = [r[0] for r in out["ablationTexts"]]
+                self.assertEqual(labels, [st["label"] for st in art["metadata"]["ablation"].values()])
+                self.assertIn("rescuers disjoint", out["modelCardNote"])
+
+    def test_v2_bundle_rows_unchanged(self) -> None:
+        out = _dom("")
+        self.assertEqual(out["ablationRows"], 5)
+        self.assertTrue(all(PHOTOS_ABSENT_TEXT not in " ".join(r) for r in out["ablationTexts"]))
+        self.assertEqual(out["ablationTexts"][-1][1:5], ["0.7074", "0.6490", "0.2175", "0.0034"])
+
+    def test_not_run_statuses_are_distinct(self) -> None:
+        csv_rows = {r[0]: r for r in _dom(str(V3_CSV_FIXTURE))["ablationTexts"]}
+        album = _dom(str(V3_ALBUM_FIXTURE))
+        album_rows = {r[0]: r for r in album["ablationTexts"]}
+        csv_art = json.loads(V3_CSV_FIXTURE.read_text(encoding="utf-8"))["metadata"]["ablation"]
+        album_art = json.loads(V3_ALBUM_FIXTURE.read_text(encoding="utf-8"))["metadata"]["ablation"]
+        for key in ("v3_cover", "v3_multiphoto", "v3_vision_teacher", "v3_distilled"):
+            self.assertEqual(csv_art[key]["status"], "not_run_train_images_absent")
+            self.assertEqual(csv_rows[csv_art[key]["label"]][1], PHOTOS_ABSENT_TEXT)
+        for key in ("v3_vision_teacher", "v3_distilled"):
+            self.assertEqual(album_art[key]["status"], "not_run_vision_distill_disabled")
+            self.assertIn(VISION_DISABLED_TEXT, album_rows[album_art[key]["label"]][1])
+            self.assertNotIn("photos", album_rows[album_art[key]["label"]][1])
+        # group-only fixture: PlainCV cells say so instead of crashing or vanishing
+        mp_row = album_rows[album_art["v3_multiphoto"]["label"]]
+        self.assertEqual(mp_row[1], "PlainCV not run")
+        self.assertRegex(mp_row[5], r"^0\.\d{4}$")
+
+    def test_subgroup_compare_key_follows_deployable_stage(self) -> None:
+        for path in (V3_CSV_FIXTURE, V3_ALBUM_FIXTURE):
+            art = json.loads(path.read_text(encoding="utf-8"))
+            stage = art["deployable_stage"]
+            sg = art["metadata"]["subgroups"][stage]["group"]
+            out = _dom(str(path))
+            for row in out["subgroupTexts"]:
+                self.assertEqual(row[1], str(sg[row[0]]["count"]))
+                self.assertEqual(row[3], f"{sg[row[0]]['error_rate']:.4f}")
+
+    def test_index_copy_is_schema_neutral(self) -> None:
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        for stale in ("v2 ensemble", "calibrated v2 blend", "v1 &rarr; v2 Ablation", ">v2 Error<", ">v2 Mean Pred<"):
+            self.assertNotIn(stale, html)
+        self.assertIn("v1 &rarr; v2/v3 Ablation", html)
+
+
+@unittest.skipUnless(NODE, "Node.js not installed")
+class TestLocalPhotoBatchFeedback(unittest.TestCase):
+    """Cross-review N1 (onload throw settles + revokes) and N5 (capped/skipped counts)."""
+
+    def test_capped_and_skipped_counts_reported(self) -> None:
+        files = ["a.jpg", "corrupt.jpg", "throw.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]
+        out = _dom("", photos="3", files=files)
+        self.assertEqual(out["albumItems"], 3)
+        self.assertIn("3 photos; #1 is the cover", out["status"])
+        self.assertIn("2 extra files ignored (max 5 photos)", out["status"])
+        self.assertIn("2 files skipped (could not decode)", out["status"])
+        self.assertIn("blob:local-photo/throw.jpg", out["revoked"])
+        self.assertIn("blob:local-photo/corrupt.jpg", out["revoked"])
+        self.assertNotIn("blob:local-photo/a.jpg", out["revoked"])
+
+    def test_all_files_undecodable_settles_without_rescoring(self) -> None:
+        out = _dom("", photos="3", files=["throw.jpg", "corrupt.jpg"])
+        self.assertTrue(out["status"].startswith("Could not decode this image locally"))
+        self.assertIn("2 files skipped (could not decode)", out["status"])
+        self.assertEqual(out["before"], out["after"])
+        self.assertEqual(out["albumItems"], 0)
+
+    def test_single_clean_upload_has_no_batch_note(self) -> None:
+        out = _dom("", photos="3")
+        self.assertNotIn("ignored", out["status"])
+        self.assertNotIn("skipped", out["status"])
+
+
+class TestCoverAndVisionRootFixes(unittest.TestCase):
+    """Cross-review N2 (cover = first valid photo everywhere) and N3 (nested competitions mount)."""
+
+    def test_valid_photo_list_skips_broken_first_slot(self) -> None:
+        rng = random.Random(23)
+        m2, m3 = _metrics(rng), _metrics(rng)
+        broken = dict(_metrics(rng), img_sharpness=float("nan"))
+        for first in (None, broken, {"img_sharpness": 0.5}):
+            album = [first, m2, m3]
+            self.assertEqual(v3f.valid_photo_list(album), [m2, m3])
+            rec = v3f.normalize_photo_inputs({"PhotoAmt": 3, "photo_album": album})
+            self.assertEqual(rec["image_quality"], m2)
+
+    @unittest.skipUnless(NODE, "Node.js not installed")
+    def test_js_cover_matches_python_on_broken_first_slot(self) -> None:
+        rng = random.Random(29)
+        m2 = _metrics(rng)
+        album = [None, {"img_sharpness": "x"}, m2]
+        out = _node(
+            "const v3=require('./web/fur_good_v3.js');const a=JSON.parse(require('fs').readFileSync(0,'utf8')).album;"
+            "console.log(JSON.stringify({v:v3.validAlbum({photo_album:a}),"
+            "c:v3.denseFeaturesV3({PhotoAmt:3,photo_album:a,Description:''},0,true,null,true,null)}));",
+            {"album": album},
+        )
+        self.assertEqual(out["v"], [m2])
+        py = v3f.dense_features_v3({"PhotoAmt": 3, "photo_album": album, "Description": ""}, 0.0, True, None, True, None)
+        for k, v in py.items():
+            self.assertAlmostEqual(out["c"][k], v, places=12, msg=k)
+
+    @unittest.skipUnless(v3t.ML_STACK_AVAILABLE, "numpy/scipy/scikit-learn not installed")
+    def test_training_cover_is_first_valid_photo(self) -> None:
+        rows = synthetic_rows(24, seed=3)
+        rng = random.Random(31)
+        m2 = _metrics(rng)
+        broken = dict(_metrics(rng), img_exposure=float("inf"))
+        album_metrics = [[_metrics(rng)] for _ in rows]
+        rows[0]["PhotoAmt"] = 3
+        album_metrics[0] = [None, m2, None]
+        rows[1]["PhotoAmt"] = 2
+        album_metrics[1] = [broken, m2]
+        data = v3t.PreparedDataV3(rows, album_metrics)
+        for i in (0, 1):
+            self.assertEqual(data.records[i]["image_quality"], m2)
+            self.assertFalse(bool(data.impute_mask[i]))
+            self.assertFalse(bool(data.album_impute_mask[i]))
+            # train-side cover features == inference-side (Python) cover features
+            infer = v3f.dense_features_v3(
+                dict(rows[i], photo_album=album_metrics[i]), 0.0, True, data.image_medians(range(len(rows))), False, None
+            )
+            for name in ("img_sharpness", "img_exposure", "img_present"):
+                if name in infer and name in data.col:
+                    self.assertAlmostEqual(float(data.X_all[i, data.col[name]]), infer[name], places=12, msg=name)
+
+    def test_vision_search_roots_exclude_nested_competition_mount(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            comp = "petfinder-adoption-prediction"
+            for d in (comp, f"competitions/{comp}/train_images", "competitions/other-comp", "mnv3-weights", "zz-data"):
+                (root / d).mkdir(parents=True)
+            (root / "loose.txt").write_text("x", encoding="utf-8")
+            planted = root / "competitions" / comp / "train_images" / "mobilenet_v3_small_planted.pth"
+            planted.write_bytes(b"0")
+            (root / comp / "mobilenet_v3_small_top.pth").write_bytes(b"0")
+            roots = vd.vision_search_roots(root, comp)
+            self.assertEqual(
+                [p.relative_to(root).as_posix() for p in roots], ["competitions/other-comp", "mnv3-weights", "zz-data"]
+            )
+            self.assertIsNone(vd.find_local_weights("mobilenet_v3_small", roots))
+            good = root / "mnv3-weights" / "mobilenet_v3_small.pth"
+            good.write_bytes(b"0")
+            self.assertEqual(vd.find_local_weights("mobilenet_v3_small", roots), good)
+            self.assertEqual(vd.vision_search_roots(Path(tmp) / "absent", comp), [])
+        src = (COMPETITION_DIR / "scripts" / "build_kaggle_notebook.py").read_text(encoding="utf-8")
+        self.assertIn("vd.vision_search_roots(KAGGLE_INPUT_ROOT, COMPETITION_INPUT_NAME)", src)
+        self.assertIn('KAGGLE_INPUT_ROOT / "competitions" / COMPETITION_INPUT_NAME / "train_images"', src)
+
+    @unittest.skipUnless(v3t.ML_STACK_AVAILABLE, "numpy/scipy/scikit-learn not installed")
+    def test_extract_pet_embeddings_gates_photo_count_zero(self) -> None:
+        """Cross-review I2: a stray `-1.jpg` on a PhotoAmt <= 0 row never reaches the teacher."""
+        import numpy as np  # type: ignore
+
+        rows = [
+            {"PetID": "p1", "PhotoAmt": 2},
+            {"PetID": "p0", "PhotoAmt": 0},
+            {"PetID": "pn", "PhotoAmt": -1},
+            {"PetID": "pm"},
+            {"PetID": "ps", "PhotoAmt": "nan"},
+            {"PetID": "pt", "PhotoAmt": "1"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for pid in ("p1", "p0", "pn", "pm", "ps", "pt"):
+                (Path(tmp) / f"{pid}-1.jpg").write_bytes(b"stub")
+            (Path(tmp) / "p1-2.jpg").write_bytes(b"stub")
+            seen = []
+
+            def prep(path):
+                seen.append(path.name)
+                return np.full((3, 2, 2), 1.0 + len(seen))
+
+            E, mask, st = vd.extract_pet_embeddings(rows, Path(tmp), lambda b: b.reshape(b.shape[0], -1)[:, :4], preprocess=prep)
+        self.assertEqual(list(mask), [True, False, False, False, False, True])
+        self.assertEqual(sorted(seen), ["p1-1.jpg", "p1-2.jpg", "pt-1.jpg"])
+        self.assertEqual(st, {"photos": 3, "failed": 0, "rows": 2})
+        self.assertTrue(np.all(E[1:5] == 0.0))
 
 
 @unittest.skipUnless(v3t.ML_STACK_AVAILABLE and PIL_AVAILABLE and NODE, "needs numpy/scipy/sklearn, Pillow and Node.js")
