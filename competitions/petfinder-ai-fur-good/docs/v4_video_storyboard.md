@@ -35,7 +35,22 @@ Total runtime: 150 seconds. Voice-over is about 330 words at a calm pace.
 - [x] Calibration caption uses the audit's 10-bin ECE 0.0146; the report's 0.0063 is the
       same predictions in 5 bins, so never show 0.0063 without saying "5 bins".
 - [x] No placeholder left in the voice-over or captions.
-- [ ] Best Cover Picker status line reads "Micro-CNN student active" before recording.
-- [ ] Browser shows no extensions, bookmarks, account avatars, file paths or usernames.
-- [ ] Synthetic banner state matches the bundle being shown.
-- [ ] Captions burned in for both EN and BM segments.
+- [x] Best Cover Picker status line reads "Micro-CNN student active" before recording
+      (`scripts/build_v41_demo_video.py` aborts otherwise).
+- [x] Browser shows no extensions, bookmarks, account avatars, file paths or usernames
+      (headless Chrome page captures only, no browser UI).
+- [x] Synthetic banner state matches the bundle being shown (the builder aborts if the
+      banner is visible with the real bundle).
+- [x] Captions burned in for both EN and BM segments.
+
+## v4.1 rendered cut
+
+`scripts/build_v41_demo_video.py` renders this storyboard as a silent, captioned
+1280x720 H.264 video (about 2:35, always under 3:00) from the live page in headless
+Chrome. It follows the shots above in the same order, adds an opening metrics card,
+splits the photo shot into "upload" and "Make cover" (score box, photo status line and
+action-card risk shown before and after), and shows the A4 print layout next to the
+action card. On-screen numbers are read back from the page or parsed from the T4
+artifacts at build time; the voice-over lines above become burned-in captions. Test
+photos are drawn procedurally by the builder (no real pet photos, no people).
+`python3 scripts/build_v41_demo_video.py --plan` prints the exact timeline.

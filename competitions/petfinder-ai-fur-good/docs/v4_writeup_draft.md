@@ -1,12 +1,13 @@
-# PetFinder.my - AI Fur Good: v4 Writeup Draft
+# PetFinder.my - AI Fur Good: v4.1 Writeup
 
-> **Status: DRAFT with real numbers.** Every v4 metric below is copied verbatim from the
-> real-image Kaggle GPU T4 x2 run: `docs/v4_cv_report.md`, `docs/v4_promotion_gate.json`
-> and the subgroup audit `docs/fairness_audit_v4.{json,md}`. The `src/` files the run
-> used are byte-identical to this repo's `src/`. Numbers for the earlier `v3_cover`
-> bundle are quoted from `docs/v3_cv_report.md`.
+> Every v4 metric below is copied verbatim from the real-image Kaggle GPU T4 x2 run
+> (`docs/v4_cv_report.md`, `docs/v4_promotion_gate.json`, `docs/fairness_audit_v4.json`),
+> whose `src/` files are byte-identical to this repo's. `v3_cover` numbers come from
+> `docs/v3_cv_report.md`. `scripts/verify_v41_release.py` re-checks every number.
 
 License: CC BY 4.0 (writeup), MIT (code).
+Live demo: https://luohu-arch.github.io/petfinder-ai-fur-good/ |
+Code: https://github.com/luohu-arch/petfinder-ai-fur-good
 
 ## 1. The problem a shelter actually has
 
@@ -48,8 +49,8 @@ more feature for the unchanged v3 stack.
 | Exported student bytes | n/a | 27,072 |
 | Full bundle bytes | n/a | 157,912 |
 
-Same run, same folds, same text logits: the only difference is the student feature. The server-only teacher reference is 0.7001:
-the 27 KB student recovers a small part of that gap. The gain is real but small
+Same run, same folds, same text logits: the only difference is the student feature. The
+server-only teacher reference is 0.7001; the 27 KB student recovers a small part of that gap. The gain is real but small
 (+0.0012 ROC-AUC); the student leads on 3 of 5 folds and trails slightly on 2
 (bundle metadata `fold_auc`).
 
@@ -58,11 +59,9 @@ shared rescuers, its GroupCV ROC-AUC is strictly above the deployed gate of 0.68
 beats the same-fold v3_cover on AUC without worse Brier or ECE (+0.002 tolerance), and
 the bundle stays under 250 KB with export parity `<= 1e-6`.
 
-Gate decision: **PROMOTE_V4_STUDENT**, 10 of 10 checks passed (real Kaggle data,
-teacher embeddings present, at least 10,000 real covers, zero rescuer overlap, AUC
-strictly above 0.6895, beats the same-run v3_cover, student under 200,000 bytes, bundle
-under 250,000 bytes, export parity, trainer finished). The report counts 30 torch
-trainer runs, 0 numpy runs and 0 torch fallbacks; the bundle's metadata snapshot, taken
+Gate decision: **PROMOTE_V4_STUDENT**, 10 of 10 checks passed (the rules above plus
+at least 10,000 real covers, teacher embeddings present and the trainer finished). The
+report counts 30 torch trainer runs, 0 numpy runs and 0 torch fallbacks; the bundle's metadata snapshot, taken
 after the final fit, counts 36 torch runs.
 
 ### 3.2 Shelter workflow features
@@ -113,9 +112,9 @@ cat breeds rank worse than average: Domestic Long Hair (n 296, AUC 0.6127), Siam
 Siamese and Persian the model over-predicts slow adoption (mean prediction 0.4821 and
 0.4358 against observed slow rates of 0.3447 and 0.3258). In the states, Perak ranks
 worse (AUC 0.6355), and Negeri Sembilan, Melaka, Kedah and Pahang are miscalibrated
-(ECE 0.1046 to 0.1462) though their AUC stays within 0.05 of overall. Terengganu, Sabah, Kelantan,
-Sarawak and Labuan have fewer than 50 listings each, so they are not scored at all,
-which means we cannot vouch for the model in East Malaysia or the smaller states.
+(ECE 0.1046 to 0.1462) though their AUC stays within 0.05 of overall. Terengganu, Sabah,
+Kelantan, Sarawak and Labuan have fewer than 50 listings each, so they are not scored,
+and we cannot vouch for the model in East Malaysia or the smaller states.
 
 What we say: estimates for small states and rare breeds are less certain; the tool
 shows a probability and the edits behind it, never a verdict on a pet; and shelters
@@ -123,7 +122,8 @@ should not deprioritize any animal because of a score.
 
 ## 5. Cost: why the browser wins the $5k low-cost prize
 
-Assumptions are printed on the page and are illustrative, not quotes: 3 photos per pet scored twice; one always-on T4-class GPU at an assumed $0.35 per hour
+Assumptions are printed on the page and are illustrative, not quotes: 3 photos per pet
+scored twice; one always-on T4-class GPU at an assumed $0.35 per hour
 (730 hours, $255.50 per month regardless of volume); a low-cost VLM at 1,800 input
 tokens ($0.15 per 1M), 600 output tokens ($0.60 per 1M) and $0.0002 per image, about
 $0.00083 per call, plus a $5 backend. Edge inference, Micro-CNN included, runs on the
@@ -153,3 +153,5 @@ API.
    The exported artifacts do not record the wall-clock run time.
 4. `python3 -m src.fairness_audit --csv data/raw/train.csv --oof-csv v4_candidate/oof_predictions.csv`.
 5. Serve `web/` with `python3 -m http.server 8080` and open it.
+6. `python3 scripts/build_v41_demo_video.py --out-dir DIR` records the demo video from the
+   live page in headless Chrome; `python3 scripts/verify_v41_release.py --video FILE` gates it.
