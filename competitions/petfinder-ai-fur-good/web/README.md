@@ -67,6 +67,15 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
    Design, training pipeline and the fail-closed gate:
    `../docs/v4_design_and_gate.md`.
 
+6. **v4.1 judge add-ons (`judge_v41.js`)**, zero backend, zero upload, EN / BM:
+   - **Shelter Cost-Sensitivity Calculator** (section 8): 100-10,000 pets per month
+     (slider + number input, clamped, non-numeric input resets to 1,000), comparing $0
+     edge inference vs an always-on server GPU vs a per-call cloud VLM with every
+     formula line shown. Prices are illustrative assumptions printed on the page.
+   - **Printable Shelter Action Card** (section 9): one A4 page for the pet in the form
+     (care to-dos, photo / description targets, top three model tips). Print or save as
+     PDF from the browser; `@media print` prints only the card.
+
 ## Run Locally
 
 From the `competitions/petfinder-ai-fur-good/web` directory:

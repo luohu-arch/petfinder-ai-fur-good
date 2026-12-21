@@ -123,7 +123,14 @@ header.hero p {
   }
 }
 
+.grid-2 > *,
+.form-grid > *,
+.kpi-grid > * {
+  min-width: 0;
+}
+
 .card {
+  min-width: 0; /* v4.1 N5: grid items default to min-width: auto, letting wide BM table headers overflow on mobile */
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -666,4 +673,92 @@ footer {
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* ------------------------------------------------------------------ */
+/* v4.1: cost-sensitivity calculator + printable shelter action card   */
+/* ------------------------------------------------------------------ */
+.calc-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem;
+  gap: 6px 12px;
+  align-items: center;
+}
+.calc-controls label:first-child { grid-column: 1 / -1; }
+.calc-controls input[type="range"] { width: 100%; accent-color: var(--primary); }
+.calc-controls input[type="number"] { width: 100%; }
+.calc-controls .small-note { grid-column: 1 / -1; margin: 0; }
+.calc-table tr.calc-row-best td { background: var(--ok-bg); font-weight: 600; }
+#calc-formula li { font-family: var(--font-mono); font-size: 0.8rem; overflow-wrap: anywhere; }
+
+.action-card {
+  margin-top: 14px;
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  background: var(--surface-alt);
+  overflow-wrap: anywhere;
+}
+.ac-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.ac-head h3 { margin: 0; font-size: 1.05rem; }
+.action-card h4 { margin: 12px 0 4px; font-size: 0.9rem; }
+.ac-title { margin: 8px 0 2px; font-size: 1.15rem; font-weight: 700; }
+.ac-facts, .ac-risk { margin: 2px 0; font-size: 0.9rem; }
+.ac-risk { font-weight: 600; color: var(--primary-dark); }
+.ac-checklist { list-style: none; padding-left: 0; margin: 0; font-size: 0.88rem; }
+.ac-checklist li { padding: 3px 0 3px 26px; position: relative; }
+.ac-checklist li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  width: 13px;
+  height: 13px;
+  border: 1.5px solid var(--ink);
+  border-radius: 3px;
+}
+.ac-tips { margin: 0; padding-left: 22px; font-size: 0.88rem; }
+.ac-footer { margin: 12px 0 0; font-size: 0.75rem; color: var(--ink-muted); }
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+  html,
+  body {
+    background: #ffffff;
+    color: #000000;
+  }
+  .container {
+    max-width: none;
+    padding: 0;
+  }
+  /* Print only the action card: every other page block is removed from layout. */
+  .container > *:not(#v41-section),
+  #v41-section > *:not(#action-card-panel),
+  #action-card-panel > *:not(#action-card) {
+    display: none !important;
+  }
+  #v41-section {
+    display: block;
+    margin: 0;
+  }
+  #action-card-panel {
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+  }
+  .action-card {
+    margin: 0;
+    border: 1.5px solid #000000;
+    background: #ffffff;
+    font-size: 11pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .ac-title { font-size: 16pt; }
+  .ac-risk { color: #000000; }
+  .ac-checklist li::before { border-color: #000000; }
 }

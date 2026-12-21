@@ -686,7 +686,7 @@ class TestV4ShelterUX(unittest.TestCase):
         self.assertNotRegex(html, r"\son[a-z]+=")  # no inline event handlers
         order = [html.index(f'src="{f}"') for f in ("app.js", "fur_good_v2.js", "fur_good_v3.js", "micro_cnn.js", "shelter_v4.js")]
         self.assertEqual(order, sorted(order))
-        self.assertEqual(len(re.findall(r"<script\b", html)), 5)
+        self.assertEqual(len(re.findall(r"<script\b", html)), 6)  # + judge_v41.js (v4.1)
         self.assertNotRegex(html, r"<script>[^<]")  # no inline script bodies
         for el in ("lang-en", "lang-bm", "bcp-drop", "bcp-input", "bcp-list", "bcp-reco", "bcp-model-status",
                    "csv-input", "csv-sample", "csv-download", "csv-tbody", "csv-status"):

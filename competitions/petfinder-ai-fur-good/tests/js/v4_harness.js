@@ -271,6 +271,12 @@ function snapshot(step) {
     if (step.do === "download") fire("csv-download", "click");
     if (step.do === "mainUpload") fire("local-photo-input", "change", { target: { files: step.files.map((n) => fileObj(n)) } });
     await wait(step.do === "picker" || step.do === "drop" || step.do === "mainUpload" || step.do === "csvFile" ? 250 : 40);
+    // Under heavy CPU load decoding + scoring can outlast the fixed wait: poll (max 10 s)
+    // until the picker leaves its "analyzing" state instead of snapshotting mid-run.
+    if (step.do === "picker" || step.do === "drop") {
+      const busy = [ctx.FurGoodV4.STRINGS.en["bcp.analyzing"], ctx.FurGoodV4.STRINGS.bm["bcp.analyzing"]];
+      for (let ms = 0; ms < 10000 && busy.includes(els["bcp-reco"].textContent); ms += 50) await wait(50);
+    }
     out.push(snapshot(step.do));
   }
   console.log(JSON.stringify(out));

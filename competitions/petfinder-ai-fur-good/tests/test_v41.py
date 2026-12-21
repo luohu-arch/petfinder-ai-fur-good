@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""v4.1 tests: subgroup fairness & calibration audit (stdlib), cost-sensitivity
+calculator and printable action card (Node, stubbed DOM), favicon / mobile
+overflow nits, and the fail-closed v4 writeup + storyboard drafts.
+
+Everything here is stdlib + Node, so it runs under a bare system python too.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+COMPETITION_DIR = Path(__file__).resolve().parent.parent
+if str(COMPETITION_DIR) not in sys.path:
+    sys.path.insert(0, str(COMPETITION_DIR))
+
+from src import fairness_audit as fa  # noqa: E402
+from src import model_pipeline as mp  # noqa: E402
+
+NODE = shutil.which("node")
+WEB_DIR = COMPETITION_DIR / "web"
+DOCS = COMPETITION_DIR / "docs"
+JUDGE_JS = WEB_DIR / "judge_v41.js"
+V41_HARNESS = COMPETITION_DIR / "tests" / "js" / "v41_harness.js"
+PLACEHOLDER = "[PENDING_REAL_T4_RUN]"
+
+
+def _rows(spec):
+    """spec: list of (Type, Breed1, Breed2, Age, State, RescuerID, AdoptionSpeed)."""
+    out = []
+    for i, (typ, b1, b2, age, state, rid, speed) in enumerate(spec):
+        out.append({"PetID": f"P{i:04d}", "Type": typ, "Breed1": b1, "Breed2": b2, "Age": age,
+                    "State": state, "RescuerID": rid, "AdoptionSpeed": speed})
+    return out
+
+
+class TestFairnessAuditUnits(unittest.TestCase):
+    def test_subgroup_keys_cover_every_dimension_and_hide_rescuer_ids(self) -> None:
+        recs = _rows([(1, 307, 0, 2, 41326, "secret_r1", 4), (2, 266, 0, 10, 41401, "secret_r2", 1),
+                      (1, 179, 307, 30, 41326, "secret_r2", 2), (2, 0, 0, 100, 99, "secret_r3", 3)])
+        keys = fa.subgroup_keys(recs, state_names={41326: "Selangor"}, breed_names={266: "Domestic Short Hair"})
+        self.assertEqual(set(keys), set(fa.DIMENSIONS))
+        self.assertEqual(keys["species"], ["Dog", "Cat", "Dog", "Cat"])
+        self.assertEqual(keys["breed_group"], ["mixed_or_cross", "single_breed", "mixed_or_cross", "unknown"])
+        self.assertEqual(keys["age_band"], ["00-03m", "04-12m", "13-72m", "73m+"])
+        self.assertEqual(keys["state"], ["Selangor", "State=41401", "Selangor", "State=99"])
+        self.assertEqual(keys["rescuer_volume"], ["1 listing", "2-5 listings", "2-5 listings", "1 listing"])
+        self.assertIn("Domestic Short Hair", keys["breed1"])
+        self.assertNotIn("secret", json.dumps(keys))
+
+    def test_rescuer_volume_buckets(self) -> None:
+        self.assertEqual([fa.rescuer_volume_bucket(c) for c in (1, 2, 5, 6, 20, 21, 100, 101)],
+                         ["1 listing", "2-5 listings", "2-5 listings", "6-20 listings", "6-20 listings",
+                          "21-100 listings", "21-100 listings", "101+ listings"])
+
+    def test_ece_and_perfect_separation(self) -> None:
+        self.assertAlmostEqual(fa.expected_calibration_error([0, 1], [0.0, 1.0]), 0.0)
+        self.assertAlmostEqual(fa.expected_calibration_error([0, 0, 1, 1], [0.9, 0.9, 0.9, 0.9]), 0.4)
+        self.assertAlmostEqual(fa.expected_calibration_error([1], [1.0]), 0.0)  # p == 1 lands in the last bin
+        m = fa.group_metrics([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9], min_samples=1, min_class=1)
+        self.assertEqual((m["roc_auc"], m["macro_f1"]), (1.0, 1.0))
+        self.assertAlmostEqual(m["brier"], 0.025, places=4)
+
+    def test_minimum_sample_guard_suppresses_metrics(self) -> None:
+        small = fa.group_metrics([0, 1, 1], [0.2, 0.7, 0.9], min_samples=5, min_class=1)
+        self.assertEqual(small["status"], "insufficient_sample")
+        for k in ("roc_auc", "macro_f1", "brier", "ece", "observed_slow_rate", "mean_pred"):
+            self.assertIsNone(small[k])
+        one_class = fa.group_metrics([1] * 10, [0.6] * 10, min_samples=5, min_class=2)
+        self.assertEqual(one_class["status"], "auc_suppressed_single_class")
+        self.assertIsNone(one_class["roc_auc"])
+        self.assertIsNotNone(one_class["brier"])
+
+    def test_audit_flags_a_miscalibrated_subgroup(self) -> None:
+        spec, probs = [], []
+        for i in range(200):
+            dog = i < 100
+            y = i % 2
+            spec.append((1 if dog else 2, 307, 0, 24, 41326, f"r{i}", 4 if y else 1))
+            # dogs: well ranked + calibrated; cats: always predicted 0.95
+            probs.append((0.95 if y else 0.05) if dog else 0.95)
+        recs = _rows(spec)
+        labels = [mp.adoption_speed_to_urgency(r["AdoptionSpeed"]) for r in recs]
+        rep = fa.audit_predictions(recs, labels, probs, min_samples=20, min_class=5)
+        sp = {g["group"]: g for g in rep["dimensions"]["species"]["groups"]}
+        self.assertEqual(sp["Dog"]["roc_auc"], 1.0)
+        self.assertEqual(sp["Cat"]["roc_auc"], 0.5)
+        self.assertIn("Cat", rep["dimensions"]["species"]["flagged_groups"])
+        self.assertNotIn("Dog", rep["dimensions"]["species"]["flagged_groups"])
+        self.assertAlmostEqual(sp["Cat"]["ece"], 0.45, places=4)
+        self.assertEqual(rep["dimensions"]["species"]["auc_gap"], 0.5)
+
+    def test_audit_rejects_bad_inputs(self) -> None:
+        recs = _rows([(1, 307, 0, 2, 41326, "r", 4), (2, 307, 0, 2, 41326, "r", 1)])
+        for probs in ([0.5, float("nan")], [0.5, 1.5], [0.5, -0.1], [0.5]):
+            with self.assertRaises(ValueError):
+                fa.audit_predictions(recs, [1, 0][: len(recs)], probs)
+        with self.assertRaises(ValueError):
+            fa.audit_predictions(recs, [1, 2], [0.5, 0.5])
+        with self.assertRaises(ValueError):
+            fa.audit_predictions(recs, [1, 0], [0.5, 0.5], min_samples=0)
+
+    def test_groupcv_oof_is_deterministic_and_rescuer_disjoint(self) -> None:
+        recs = mp.generate_synthetic_dataset(n_samples=240, seed=7)
+        a = fa.groupcv_baseline_oof(recs, seed=7)
+        b = fa.groupcv_baseline_oof(recs, seed=7)
+        self.assertEqual(a, b)
+        self.assertEqual(len(a), 240)
+        self.assertTrue(all(0.0 <= p <= 1.0 for p in a))
+        labels = [mp.adoption_speed_to_urgency(r["AdoptionSpeed"]) for r in recs]
+        for tr, va in mp.stratified_group_kfold_indices(labels, [r["RescuerID"] for r in recs], n_splits=5, seed=7):
+            self.assertFalse({recs[i]["RescuerID"] for i in tr} & {recs[i]["RescuerID"] for i in va})
+
+    def test_run_audit_tags_synthetic_and_markdown(self) -> None:
+        recs = mp.generate_synthetic_dataset(n_samples=240, seed=3)
+        rep = fa.run_audit(recs, is_synthetic=True, min_samples=30)
+        self.assertEqual(rep["tag"], fa.SYNTHETIC_TAG)
+        self.assertEqual(rep["data_source"], "synthetic_fixture")
+        self.assertEqual(set(rep["dimensions"]), set(fa.DIMENSIONS))
+        md = fa.format_markdown(rep)
+        self.assertIn("SYNTHETIC VERIFICATION ONLY", md)
+        self.assertNotIn("SYN_RESC_", md + json.dumps(rep))
+
+    def test_external_oof_csv_join(self) -> None:
+        recs = mp.generate_synthetic_dataset(n_samples=60, seed=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "oof.csv"
+            with p.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["PetID", "prob"])
+                for r in reversed(recs):
+                    w.writerow([r["PetID"], 0.25])
+            self.assertEqual(fa.load_oof_csv(p, recs), [0.25] * 60)
+            p.write_text("PetID,prob\nSYN_00001,0.5\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                fa.load_oof_csv(p, recs)
+            p.write_text("PetID,score\nSYN_00001,0.5\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                fa.load_oof_csv(p, recs)
+
+
+class TestFairnessAuditCli(unittest.TestCase):
+    def test_cli_smoke_synthetic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            j, m = Path(tmp) / "a.json", Path(tmp) / "a.md"
+            out = subprocess.run([sys.executable, "-m", "src.fairness_audit", "--synthetic", "--n", "300",
+                                  "--min-samples", "30", "--json-out", str(j), "--md-out", str(m)],
+                                 cwd=COMPETITION_DIR, capture_output=True, text=True, check=True)
+            line = json.loads(out.stdout.strip().splitlines()[-1])
+            self.assertEqual(line["tag"], fa.SYNTHETIC_TAG)
+            rep = json.loads(j.read_text(encoding="utf-8"))
+            self.assertEqual(rep["schema"], fa.SCHEMA)
+            self.assertEqual(rep["n_records"], 300)
+            self.assertIn("## rescuer_volume", m.read_text(encoding="utf-8"))
+            again = subprocess.run([sys.executable, "-m", "src.fairness_audit", "--synthetic", "--n", "300",
+                                    "--min-samples", "30"], cwd=COMPETITION_DIR, capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout, again.stdout)
+
+    def test_cli_errors_fail_closed(self) -> None:
+        bad = subprocess.run([sys.executable, "-m", "src.fairness_audit", "--csv", "no/such/train.csv"],
+                             cwd=COMPETITION_DIR, capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 2)
+        self.assertNotIn("/Users/", bad.stderr)
+        zero = subprocess.run([sys.executable, "-m", "src.fairness_audit", "--synthetic", "--min-samples", "0"],
+                              cwd=COMPETITION_DIR, capture_output=True, text=True)
+        self.assertEqual(zero.returncode, 2)
+
+
+def _judge(steps):
+    with tempfile.TemporaryDirectory() as tmp:
+        scen = Path(tmp) / "s.json"
+        scen.write_text(json.dumps({"steps": steps}), encoding="utf-8")
+        out = subprocess.run([NODE, str(V41_HARNESS), str(WEB_DIR), str(scen)], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+@unittest.skipUnless(NODE, "node not installed")
+class TestCostCalculator(unittest.TestCase):
+    def _costs(self, pets):
+        out = subprocess.run([NODE, "-e", "const j=require(process.argv[1]);"
+                              "console.log(JSON.stringify(JSON.parse(process.argv[2]).map(p=>j.computeCosts(p))));",
+                              str(JUDGE_JS), json.dumps(pets)], capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_formula_and_clamping(self) -> None:
+        a = self._costs([100, 1000, 10000])
+        for r in a:
+            self.assertEqual(r["edge"]["total"], 0)
+        lo, mid, hi = a
+        self.assertEqual(lo["pets"], 100)
+        self.assertEqual(hi["inferences"], 10000 * hi["assumptions"]["inferences_per_pet"])
+        per_call = hi["assumptions"]["vlm_usd_per_call"]
+        self.assertAlmostEqual(per_call, 1800 / 1e6 * 0.15 + 600 / 1e6 * 0.60 + 0.0002, places=12)
+        self.assertAlmostEqual(hi["vlm"]["total"], hi["inferences"] * per_call + hi["assumptions"]["vlm_backend_usd_month"], places=9)
+        self.assertGreater(hi["vlm"]["total"], mid["vlm"]["total"])
+        self.assertEqual(lo["gpu"]["total"], hi["gpu"]["total"])  # always-on GPU is a flat monthly bill
+        self.assertGreater(lo["gpu"]["total"], 0)
+
+    def test_clamp_rejects_non_finite(self) -> None:
+        out = subprocess.run([NODE, "-e", "const j=require(process.argv[1]);console.log(JSON.stringify("
+                              "['50','100','2500.7','10000','99999','-5','abc','',null,'Infinity','NaN','1e3','0x10']"
+                              ".map(v=>j.clampPets(v))));", str(JUDGE_JS)], capture_output=True, text=True, check=True)
+        got = json.loads(out.stdout)
+        vals = [g["value"] for g in got]
+        self.assertEqual(vals, [100, 100, 2501, 10000, 10000, 100, 1000, 1000, 1000, 1000, 1000, 1000, 1000])
+        self.assertEqual([g["note"] for g in got][:2], ["clamped_low", None])
+        self.assertEqual(got[6]["note"], "invalid")
+        self.assertEqual(got[4]["note"], "clamped_high")
+
+    def test_dom_en_bm_slider_sync_and_no_inner_html(self) -> None:
+        snaps = _judge([{"do": "pets", "id": "calc-pets-input", "value": "250"},
+                        {"do": "pets", "id": "calc-pets-range", "value": "10000"},
+                        {"do": "pets", "id": "calc-pets-input", "value": "abc"},
+                        {"do": "lang", "to": "bm"},
+                        {"do": "pets", "id": "calc-pets-input", "value": "99999"}])
+        self.assertEqual(snaps[0]["input"], "250")
+        self.assertEqual(snaps[0]["range"], "250")
+        self.assertEqual(snaps[1]["input"], "10000")
+        self.assertEqual(snaps[2]["input"], "1000")
+        self.assertIn("Invalid", snaps[2]["note"])
+        self.assertIn("$0.00", snaps[0]["edge"])
+        bm = snaps[3]
+        self.assertIn("sebulan", bm["formula"])
+        self.assertIn("Dihadkan", snaps[4]["note"])
+        self.assertEqual(snaps[4]["input"], "10000")
+        for s in snaps:
+            self.assertEqual(s["innerHtml"], [])
+
+    def test_action_card_builds_from_form_en_bm(self) -> None:
+        snaps = _judge([{"do": "card"}, {"do": "lang", "to": "bm"}, {"do": "card"}, {"do": "print"}])
+        en, bm = snaps[0]["card"], snaps[2]["card"]
+        self.assertIn("Shelter Dog #104", en["title"])
+        self.assertIn("62.5%", en["risk"])
+        self.assertTrue(any("vaccinat" in x.lower() for x in en["todo"]))
+        self.assertTrue(any("Add a clearer photo" in x for x in en["tips"]))
+        self.assertIn("Kad Tindakan", bm["heading"])
+        self.assertIn("(high urgency)", en["risk"])
+        self.assertIn("(keutamaan tinggi)", bm["risk"])
+        self.assertTrue(any("vaksin" in x.lower() for x in bm["todo"]))
+        self.assertEqual(snaps[3]["printed"], 1)
+        self.assertFalse(snaps[0]["cardHidden"])
+        for s in snaps:
+            self.assertEqual(s["innerHtml"], [])
+
+
+class TestV41WebHygiene(unittest.TestCase):
+    def test_favicon_is_data_uri_and_csp_unchanged(self) -> None:
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertRegex(html, r'<link rel="icon" href="data:image/svg\+xml,[^"]+"')
+        self.assertIn("img-src 'self' data: blob:", html)
+        self.assertNotIn("unsafe-inline", html)
+        self.assertNotRegex(html, r"\sstyle=")
+        self.assertNotRegex(html, r"https?://(?!www\.w3\.org/2000/svg)")
+        self.assertIn('src="judge_v41.js"', html)
+        self.assertGreater(html.index('src="judge_v41.js"'), html.index('src="shelter_v4.js"'))
+
+    def test_judge_js_is_offline_and_textcontent_only(self) -> None:
+        src = JUDGE_JS.read_text(encoding="utf-8")
+        self.assertNotRegex(src, r"https?://")
+        for banned in ("fetch(", "XMLHttpRequest", "eval(", "new Function", "document.write", "innerHTML",
+                       "insertAdjacentHTML", "outerHTML", "localStorage", "sessionStorage", "sendBeacon", "WebSocket"):
+            self.assertNotIn(banned, src, banned)
+
+    def test_card_min_width_and_print_css(self) -> None:
+        css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+        card = re.search(r"\n\.card \{([^}]*)\}", css).group(1)
+        self.assertIn("min-width: 0", card)
+        self.assertRegex(css, r"\.grid-2 > \*,[^{]*\{[^}]*min-width: 0")
+        self.assertIn("@media print", css)
+        self.assertIn("@page", css)
+        self.assertIn("size: A4", css)
+
+
+class TestV41Docs(unittest.TestCase):
+    def test_writeup_is_fail_closed_and_under_1500_words(self) -> None:
+        text = (DOCS / "v4_writeup_draft.md").read_text(encoding="utf-8")
+        words = len(re.findall(r"\S+", text))
+        self.assertLessEqual(words, 1500)
+        self.assertGreaterEqual(text.count(PLACEHOLDER), 8)
+        # The only numbers allowed next to v4 metrics are the placeholder; the deployed
+        # v3_cover gate and repo constants are allowed verbatim.
+        for m in re.finditer(r"(?i)v4[^\n]{0,60}?(0\.\d{3,})", text):
+            self.assertEqual(m.group(1), "0.6895", m.group(0))
+
+    def test_storyboard_is_150_seconds_and_fail_closed(self) -> None:
+        text = (DOCS / "v4_video_storyboard.md").read_text(encoding="utf-8")
+        self.assertIn(PLACEHOLDER, text)
+        ends = [int(a) * 60 + int(b) for a, b in re.findall(r"\| \d+:\d\d-(\d+):(\d\d) \|", text)]
+        self.assertTrue(ends)
+        self.assertEqual(max(ends), 150)
+
+    def test_no_pii_or_local_paths_in_new_files(self) -> None:
+        files = [DOCS / "v4_writeup_draft.md", DOCS / "v4_video_storyboard.md", JUDGE_JS,
+                 COMPETITION_DIR / "src" / "fairness_audit.py", V41_HARNESS]
+        for f in files:
+            text = f.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"/Users/|/home/|C:\\\\Users", f.name)
+            self.assertNotRegex(text, r"[A-Za-z0-9._%+-]+@(?!media|page|keyframes)[A-Za-z0-9-]+\.[A-Za-z]{2,}", f.name)
+
+
+if __name__ == "__main__":
+    unittest.main()
