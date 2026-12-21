@@ -23,13 +23,32 @@
   const MAX_CSV_BYTES = 2 * 1024 * 1024;
   const MAX_CSV_ROWS = 2000;
   const GATE_AUC = 0.6895;
-  const FORMULA_LEADS = ["=", "+", "-", "@", "\t", "\r"];
+  const FORMULA_LEADS = ["=", "+", "-", "@", "\t", "\r", "\n"];
 
   /* ------------------------------ i18n ------------------------------ */
 
   const STRINGS = {
     en: {
       "ui.pts_risk": "pts risk (est.)",
+      "ui.no_cf": "No single listing edit lowers the estimated risk further; fundamentals look strong.",
+      "ui.no_rewrite": "No rewrite in the listing's language lowers the estimate further.",
+      "ui.lang_en": "English",
+      "ui.lang_ms": "Malay",
+      "ui.lang_zh": "Chinese",
+      "ui.append_desc": "Append to description (edit to keep it true)",
+      "album.empty": "Upload 1-5 photos to rank them as the cover (Photo #1).",
+      "album.cover_tag": " (cover)",
+      "album.quality": "quality {q}/100",
+      "album.estimate": "estimate as cover {p}",
+      "album.recommended": "recommended cover",
+      "album.make_cover": "Make cover",
+      "album.first_best_model": "Photo #1 is already the best cover for this model.",
+      "album.first_best_quality": "Photo #1 already has the best heuristic quality.",
+      "album.promote_scored":
+        "Promote photo #{k} to Photo #1: estimated slow-adoption risk {d} pts (model re-score), heuristic quality +{q} pts.",
+      "album.promote_quality": "Promote photo #{k} to Photo #1: heuristic quality +{q} pts. ",
+      "album.set_count": "Set Photo Count >= 1 to see the model estimate for each cover.",
+      "album.untrained": "The loaded model was trained without photos, so the estimate does not change.",
       "lang.label": "Language / Bahasa",
       "photo.prefix": "[Heuristic check]",
       "photo.pass": "Photo passes all heuristic quality checks.",
@@ -78,6 +97,25 @@
     },
     bm: {
       "ui.pts_risk": "mata risiko (anggaran)",
+      "ui.no_cf": "Tiada satu suntingan iklan yang menurunkan lagi anggaran risiko; asas iklan sudah kukuh.",
+      "ui.no_rewrite": "Tiada tulisan semula dalam bahasa iklan yang menurunkan lagi anggaran.",
+      "ui.lang_en": "Inggeris",
+      "ui.lang_ms": "Melayu",
+      "ui.lang_zh": "Cina",
+      "ui.append_desc": "Tambah pada huraian (sunting supaya kekal benar)",
+      "album.empty": "Muat naik 1-5 foto untuk menyusunnya sebagai foto muka depan (Foto #1).",
+      "album.cover_tag": " (muka depan)",
+      "album.quality": "kualiti {q}/100",
+      "album.estimate": "anggaran sebagai muka depan {p}",
+      "album.recommended": "foto muka depan disyorkan",
+      "album.make_cover": "Jadikan muka depan",
+      "album.first_best_model": "Foto #1 sudah pun foto muka depan terbaik untuk model ini.",
+      "album.first_best_quality": "Foto #1 sudah pun mempunyai kualiti heuristik terbaik.",
+      "album.promote_scored":
+        "Jadikan foto #{k} sebagai Foto #1: anggaran risiko lambat diambil {d} mata (skor semula model), kualiti heuristik +{q} mata.",
+      "album.promote_quality": "Jadikan foto #{k} sebagai Foto #1: kualiti heuristik +{q} mata. ",
+      "album.set_count": "Tetapkan Bilangan Foto >= 1 untuk melihat anggaran model bagi setiap foto muka depan.",
+      "album.untrained": "Model yang dimuat dilatih tanpa foto, jadi anggaran tidak berubah.",
       "lang.label": "Language / Bahasa",
       "photo.prefix": "[Semakan heuristik]",
       "photo.pass": "Foto lulus semua semakan kualiti heuristik.",
@@ -247,8 +285,9 @@
     const app = root.FurGoodApp;
     if (app && typeof app.rerender === "function" && app.getWeights && app.getWeights()) app.rerender();
     renderPickerStatus();
-    if (picker.photos.length) renderPicker();
+    if (picker.photos.length || picker.notes.length) renderPicker();
     if (triage.rows.length) renderTriage();
+    else if (triage.statusKey) renderTriageStatusOnly();
     return lang;
   }
 
@@ -396,6 +435,11 @@
     };
   }
 
+  /** picker.notes holds {key, vars} entries so a language switch re-formats them. */
+  function pickerNotes() {
+    return picker.notes.map((n) => fmt(n.key, n.vars));
+  }
+
   function renderPicker() {
     const list = byId("bcp-list");
     const reco = byId("bcp-reco");
@@ -404,7 +448,7 @@
     const w = weights();
     const app = root.FurGoodApp;
     if (picker.photos.length < MIN_PICKER_PHOTOS) {
-      reco.textContent = [t("bcp.need_two")].concat(picker.notes).join(" ");
+      reco.textContent = [t("bcp.need_two")].concat(pickerNotes()).join(" ");
       return;
     }
     const base = app && app.collectFormRecord ? app.collectFormRecord() : {};
@@ -467,7 +511,7 @@
         res.reason === "untrained" ? "bcp.untrained" : "bcp.count_zero"
       )}`;
     }
-    reco.textContent = [msg].concat(picker.notes).join(" ");
+    reco.textContent = [msg].concat(pickerNotes()).join(" ");
   }
 
   async function handlePickerFiles(fileList) {
@@ -483,8 +527,8 @@
     for (const p of picker.photos) URL.revokeObjectURL(p.url);
     picker.photos = loaded;
     picker.notes = [];
-    if (selected.length > files.length) picker.notes.push(fmt("bcp.capped", { n: selected.length - files.length }));
-    if (files.length > loaded.length) picker.notes.push(fmt("bcp.skipped", { n: files.length - loaded.length }));
+    if (selected.length > files.length) picker.notes.push({ key: "bcp.capped", vars: { n: selected.length - files.length } });
+    if (files.length > loaded.length) picker.notes.push({ key: "bcp.skipped", vars: { n: files.length - loaded.length } });
     renderPickerStatus();
     renderPicker();
     return picker;
@@ -492,7 +536,7 @@
 
   /* --------------------------- CSV triage --------------------------- */
 
-  const triage = { rows: [], ignored: [], truncated: false, note: "" };
+  const triage = { rows: [], ignored: [], truncated: false, noteKey: "", statusKey: "" };
 
   /** RFC 4180-style parser (quotes, doubled quotes, CRLF / LF, BOM). */
   function parseCsv(text) {
@@ -621,31 +665,48 @@
     const parts = [fmt("csv.intro_loaded", { n: triage.rows.length, h: high })];
     if (triage.ignored.length) parts.push(fmt("csv.ignored_cols", { cols: triage.ignored.join(", ") }));
     if (triage.truncated) parts.push(fmt("csv.truncated", { n: MAX_CSV_ROWS }));
-    if (triage.note) parts.push(triage.note);
+    if (triage.noteKey) parts.push(t(triage.noteKey));
     status.textContent = parts.join(" ");
     const dl = byId("csv-download");
     if (dl) dl.disabled = triage.rows.length === 0;
   }
 
-  function triageText(text, note) {
+  /** Error / info states without rows keep a message key so a language switch re-renders them. */
+  function renderTriageStatusOnly() {
     const status = byId("csv-status");
+    if (status && triage.statusKey) status.textContent = t(triage.statusKey);
+  }
+
+  /** Clears rows and the table, disables the download button and shows a keyed message. */
+  function resetTriage(statusKey) {
+    triage.rows = [];
+    triage.ignored = [];
+    triage.truncated = false;
+    triage.noteKey = "";
+    triage.statusKey = statusKey;
+    const tbody = byId("csv-tbody");
+    if (tbody) tbody.innerHTML = "";
+    const dl = byId("csv-download");
+    if (dl) dl.disabled = true;
+    renderTriageStatusOnly();
+  }
+
+  function triageText(text, noteKey) {
     const w = weights();
     if (!w || !engine()) {
-      if (status) status.textContent = t("csv.no_model");
+      resetTriage("csv.no_model");
       return null;
     }
     const parsed = rowsToRecords(parseCsv(text));
     if (!parsed) {
-      triage.rows = [];
-      if (status) status.textContent = t("csv.bad");
-      const tbody = byId("csv-tbody");
-      if (tbody) tbody.innerHTML = "";
+      resetTriage("csv.bad");
       return null;
     }
     triage.rows = triageRecords(parsed, w);
     triage.ignored = parsed.ignored;
     triage.truncated = parsed.truncated;
-    triage.note = note || "";
+    triage.noteKey = noteKey && Object.prototype.hasOwnProperty.call(STRINGS.en, noteKey) ? noteKey : "";
+    triage.statusKey = "";
     renderTriage();
     return triage;
   }
@@ -653,9 +714,10 @@
   /** Neutralizes spreadsheet formula / DDE injection, then RFC 4180-quotes the cell. */
   function guardCell(value) {
     let s = String(value === null || value === undefined ? "" : value);
-    const lead = s.replace(/^[ \u00A0]+/, "").charAt(0);
+    const lead = s.replace(/^[\s\u00A0]+/, "").charAt(0);
     if (FORMULA_LEADS.indexOf(s.charAt(0)) >= 0 || FORMULA_LEADS.indexOf(lead) >= 0) s = "'" + s;
-    s = s.replace(/[\t\r]/g, " ");
+    // Line breaks / tabs become spaces, so no physical line inside a cell can start with a formula lead.
+    s = s.replace(/[\t\r\n]/g, " ");
     if (/[",\n]/.test(s) || s !== s.trim()) s = '"' + s.replace(/"/g, '""') + '"';
     return s;
   }
@@ -703,10 +765,9 @@
   ].join("\n");
 
   function handleCsvFile(file) {
-    const status = byId("csv-status");
     if (!file) return Promise.resolve(null);
     if (Number(file.size) > MAX_CSV_BYTES) {
-      if (status) status.textContent = t("csv.too_big");
+      resetTriage("csv.too_big");
       return Promise.resolve(null);
     }
     const read = typeof file.text === "function"
@@ -718,7 +779,7 @@
           fr.readAsText(file);
         });
     return read.then((text) => triageText(text), () => {
-      if (status) status.textContent = t("csv.bad");
+      resetTriage("csv.bad");
       return null;
     });
   }
@@ -758,7 +819,7 @@
       });
     }
     on("csv-input", "change", (e) => handleCsvFile(e.target.files && e.target.files[0]));
-    on("csv-sample", "click", () => triageText(SAMPLE_CSV, t("csv.sample_note")));
+    on("csv-sample", "click", () => triageText(SAMPLE_CSV, "csv.sample_note"));
     on("csv-download", "click", () => downloadTriage());
     // Re-rank the picker when listing fields change (e.g. Photo Count).
     on("listing-form", "input", () => {

@@ -425,6 +425,11 @@ if (typeof document !== "undefined") {
     return i18n && typeof i18n.t === "function" ? i18n.t(key, fallback) : fallback;
   }
 
+  /** tr() for a template with {name} placeholders (English fallback stays byte-identical). */
+  function trf(key, fallback, vars) {
+    return String(tr(key, fallback)).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] !== undefined ? String(vars[k]) : m));
+  }
+
   function readNumberField(id, fallback, minVal, maxVal) {
     const el = byId(id);
     if (!el) return fallback;
@@ -580,7 +585,7 @@ if (typeof document !== "undefined") {
       const cf = res.counterfactual_tips || [];
       if (cf.length === 0) {
         const li = document.createElement("li");
-        li.textContent = "No single listing edit lowers the estimated risk further; fundamentals look strong.";
+        li.textContent = tr("ui.no_cf", "No single listing edit lowers the estimated risk further; fundamentals look strong.");
         tipsList.appendChild(li);
       }
       for (const tip of cf) {
@@ -614,14 +619,15 @@ if (typeof document !== "undefined") {
     const fallbackLabels = (window.FurGoodV3 && window.FurGoodV3.REWRITE_LABELS) || {};
     if (suggestions.length === 0) {
       const li = document.createElement("li");
-      li.textContent = "No rewrite in the listing's language lowers the estimate further.";
+      li.textContent = tr("ui.no_rewrite", "No rewrite in the listing's language lowers the estimate further.");
       list.appendChild(li);
       return;
     }
     for (const sug of suggestions) {
       const li = document.createElement("li");
       const strong = document.createElement("strong");
-      strong.textContent = `${(sug.delta * 100).toFixed(1)} pts risk (est.) [${LANG_NAMES[sug.lang] || sug.lang}]: `;
+      const langName = LANG_NAMES[sug.lang] ? tr("ui.lang_" + sug.lang, LANG_NAMES[sug.lang]) : sug.lang;
+      strong.textContent = `${(sug.delta * 100).toFixed(1)} ${tr("ui.pts_risk", "pts risk (est.)")} [${langName}]: `;
       li.appendChild(strong);
       li.appendChild(document.createTextNode(tr("cf." + sug.key, labels[sug.key] || fallbackLabels[sug.key] || sug.key)));
       const quote = document.createElement("div");
@@ -631,7 +637,7 @@ if (typeof document !== "undefined") {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-secondary btn-small";
-      btn.textContent = "Append to description (edit to keep it true)";
+      btn.textContent = tr("ui.append_desc", "Append to description (edit to keep it true)");
       btn.addEventListener("click", () => {
         const desc = byId("pet-desc");
         const cur = trimText(desc.value);
@@ -650,7 +656,7 @@ if (typeof document !== "undefined") {
     if (!list || !recoEl) return;
     list.innerHTML = "";
     if (!reco || state.album.length === 0) {
-      recoEl.textContent = "Upload 1-5 photos to rank them as the cover (Photo #1).";
+      recoEl.textContent = tr("album.empty", "Upload 1-5 photos to rank them as the cover (Photo #1).");
       return;
     }
     const pct = (p) => `${(p * 100).toFixed(1)}%`;
@@ -665,15 +671,15 @@ if (typeof document !== "undefined") {
       const txt = document.createElement("span");
       txt.className = "small-note";
       txt.textContent =
-        `#${k + 1}${k === 0 ? " (cover)" : ""} | quality ${(cand.quality * 100).toFixed(0)}/100` +
-        (cand.probability !== null ? ` | estimate as cover ${pct(cand.probability)}` : "") +
-        (k === reco.best_index ? " | recommended cover" : "");
+        `#${k + 1}${k === 0 ? tr("album.cover_tag", " (cover)") : ""} | ${trf("album.quality", "quality {q}/100", { q: (cand.quality * 100).toFixed(0) })}` +
+        (cand.probability !== null ? ` | ${trf("album.estimate", "estimate as cover {p}", { p: pct(cand.probability) })}` : "") +
+        (k === reco.best_index ? ` | ${tr("album.recommended", "recommended cover")}` : "");
       li.appendChild(txt);
       if (k !== 0) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "btn btn-secondary btn-small";
-        btn.textContent = "Make cover";
+        btn.textContent = tr("album.make_cover", "Make cover");
         btn.addEventListener("click", () => promoteCover(k));
         li.appendChild(btn);
       }
@@ -683,18 +689,20 @@ if (typeof document !== "undefined") {
     const qLift = (reco.quality_lift * 100).toFixed(1);
     if (best === 0) {
       recoEl.textContent = reco.scoring_active
-        ? "Photo #1 is already the best cover for this model."
-        : "Photo #1 already has the best heuristic quality.";
+        ? tr("album.first_best_model", "Photo #1 is already the best cover for this model.")
+        : tr("album.first_best_quality", "Photo #1 already has the best heuristic quality.");
     } else if (reco.scoring_active) {
-      recoEl.textContent =
-        `Promote photo #${best + 1} to Photo #1: estimated slow-adoption risk ${(reco.probability_delta * 100).toFixed(1)} pts ` +
-        `(model re-score), heuristic quality +${qLift} pts.`;
+      recoEl.textContent = trf(
+        "album.promote_scored",
+        "Promote photo #{k} to Photo #1: estimated slow-adoption risk {d} pts (model re-score), heuristic quality +{q} pts.",
+        { k: best + 1, d: (reco.probability_delta * 100).toFixed(1), q: qLift }
+      );
     } else {
       recoEl.textContent =
-        `Promote photo #${best + 1} to Photo #1: heuristic quality +${qLift} pts. ` +
+        trf("album.promote_quality", "Promote photo #{k} to Photo #1: heuristic quality +{q} pts. ", { k: best + 1, q: qLift }) +
         (state.weights && state.weights.image_features_trained === true
-          ? "Set Photo Count >= 1 to see the model estimate for each cover."
-          : "The loaded model was trained without photos, so the estimate does not change.");
+          ? tr("album.set_count", "Set Photo Count >= 1 to see the model estimate for each cover.")
+          : tr("album.untrained", "The loaded model was trained without photos, so the estimate does not change."));
     }
   }
 

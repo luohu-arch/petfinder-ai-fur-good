@@ -155,6 +155,68 @@ class TestMicroCNN(unittest.TestCase):
             with self.assertRaises(Exception):
                 mc.dequantize(broken)
 
+    @unittest.skipUnless(NODE, "Node.js not installed")
+    def test_js_decode_forward_squash_fail_closed(self) -> None:
+        """Review I3: canonical shapes + channel continuity in decode, finite pixels in forward, finite dims in squash."""
+        art = mc.export_student(mc.init_params(0, seed=2))
+
+        def tweak(fn):
+            a = json.loads(json.dumps(art))
+            fn(a)
+            return a
+
+        def shrink_stem(a):  # self-consistent payload, but stem.cout=1 breaks dw1.cin=16
+            st = a["layers"][0]
+            st["shape"], st["cout"], st["scale"], st["bias"] = [3, 3, 3, 1], 1, st["scale"][:1], st["bias"][:1]
+            import base64
+            st["q"] = base64.b64encode(bytes(27)).decode()
+
+        bad = {
+            "stem_shape_8": tweak(lambda a: a["layers"][0].__setitem__("shape", [3, 3, 3, 8])),
+            "stem_cout_1": tweak(shrink_stem),
+            "dw1_cin_8": tweak(lambda a: a["layers"][1].__setitem__("cin", 8)),
+            "pw3_cout_64": tweak(lambda a: a["layers"][6].__setitem__("cout", 64)),
+            "swapped_order": tweak(lambda a: a["layers"].__setitem__(slice(1, 3), [a["layers"][2], a["layers"][1]])),
+            "extra_layer": tweak(lambda a: a["layers"].append(dict(a["layers"][-1]))),
+            "missing_layer": tweak(lambda a: a["layers"].pop()),
+            "shape_not_list": tweak(lambda a: a["layers"][0].__setitem__("shape", "3,3,3,16")),
+            "nan_input_scale": tweak(lambda a: a.__setitem__("input", {"mean": 0.5, "scale": "nan"})),
+        }
+        script = r"""
+const cnn=require('./web/micro_cnn.js');const p=JSON.parse(require('fs').readFileSync(0,'utf8'));
+const tryit=(f)=>{try{const r=f();return {ok:true,r};}catch(e){return {ok:false,err:String(e.message)};}};
+const out={bad:{}};
+for(const [k,a] of Object.entries(p.bad)) out.bad[k]=tryit(()=>{cnn.decode(a);return 1;});
+const m=cnn.decode(p.art);
+const px=new Array(64*64*3).fill(128);
+out.okForward=tryit(()=>cnn.forward(m,Uint8Array.from(px)).logit);
+out.okArray=tryit(()=>cnn.forward(m,px).logit);
+for(const [k,v] of [['nan',NaN],['inf',Infinity],['ninf',-Infinity],['str','x'],['undef',undefined]]){
+  const q=px.slice();q[777]=v;out['px_'+k]=tryit(()=>cnn.forward(m,q).logit);
+}
+const buf=new Uint8Array(12);
+out.sq={nanW:tryit(()=>cnn.squashAreaRgb(buf,NaN,2,3,64).length),nanH:tryit(()=>cnn.squashAreaRgb(buf,2,NaN,3,64).length),
+  infW:tryit(()=>cnn.squashAreaRgb(buf,Infinity,1,3,64).length),zero:tryit(()=>cnn.squashAreaRgb(buf,0,2,3,64).length),
+  neg:tryit(()=>cnn.squashAreaRgb(buf,2,-2,3,64).length),strW:tryit(()=>cnn.squashAreaRgb(buf,'abc',2,3,64).length),
+  nullBuf:tryit(()=>cnn.squashAreaRgb(null,2,2,3,64).length),one:tryit(()=>cnn.squashAreaRgb(new Uint8Array([9,8,7,255]),1,1,4,64).length),
+  ok:tryit(()=>cnn.squashAreaRgb(buf,2,2,3,64).length)};
+console.log(JSON.stringify(out));
+"""
+        out = t3._node(script, {"art": art, "bad": bad})
+        for name, res in out["bad"].items():
+            self.assertFalse(res["ok"], name)
+        self.assertTrue(out["okForward"]["ok"])
+        _e, z = mc.reference_forward(art, np.full((1, 64, 64, 3), 128, dtype=np.uint8))
+        self.assertAlmostEqual(out["okForward"]["r"], float(z[0]), places=12)
+        self.assertAlmostEqual(out["okArray"]["r"], float(z[0]), places=12)
+        for k in ("nan", "inf", "ninf", "str", "undef"):
+            self.assertFalse(out["px_" + k]["ok"], k)
+            self.assertIn("finite", out["px_" + k]["err"])
+        for k in ("nanW", "nanH", "infW", "zero", "neg", "strW", "nullBuf"):
+            self.assertFalse(out["sq"][k]["ok"], k)
+        self.assertEqual(out["sq"]["one"], {"ok": True, "r": 64 * 64 * 3})
+        self.assertEqual(out["sq"]["ok"], {"ok": True, "r": 64 * 64 * 3})
+
     def test_squash_numpy_equals_pure_python_reference(self) -> None:
         rng = np.random.default_rng(9)
         for h, w in ((64, 64), (100, 77), (480, 640), (31, 90), (5, 3)):
@@ -188,6 +250,57 @@ class TestMicroCNN(unittest.TestCase):
         self.assertLess(out["ms"]["p95"], 25.0)
         print(f"\n[v4 micro-cnn] bytes={mc.student_bytes(art):,} js_mean_ms={out['ms']['mean']:.3f} "
               f"js_p95_ms={out['ms']['p95']:.3f} py_js_max_abs_logit_err={logit_err:.3e}")
+
+
+@unittest.skipUnless(NUMPY, "numpy not installed")
+class TestV4ReviewNits(unittest.TestCase):
+    def test_teacher_targets_eigh_matches_svd_pca(self) -> None:
+        """Review N2: covariance eigh gives the same standardized PCA targets as the dense SVD (up to sign)."""
+        rng = np.random.default_rng(5)
+        T = rng.normal(size=(300, 40)) @ rng.normal(size=(40, 40)) + rng.normal(size=40)
+        T[:, 7] = 3.0  # a constant column is handled (sd -> 1)
+        got = v4.fit_teacher_targets(T, 6)
+        mu, sd = T.mean(axis=0), T.std(axis=0)
+        Z = (T - mu) / np.where(sd > 1e-8, sd, 1.0)
+        _u, sv, vh = np.linalg.svd(Z, full_matrices=False)
+        ref = (Z @ vh[:6].T) / (sv[:6] / math.sqrt(len(Z) - 1))
+        self.assertEqual(got.shape, (300, 6))
+        for j in range(6):
+            sign = 1.0 if float(got[:, j] @ ref[:, j]) >= 0 else -1.0
+            self.assertLess(float(np.abs(got[:, j] - sign * ref[:, j]).max()), 1e-8, j)
+        self.assertTrue(np.allclose(got.std(axis=0, ddof=1), 1.0, atol=1e-9))
+        self.assertTrue(np.array_equal(got, v4.fit_teacher_targets(T, 6)))  # deterministic signs
+        self.assertEqual(v4.fit_teacher_targets(T[:3], 16).shape, (3, 2))  # k clipped to N - 1
+        src = Path(v4.__file__).read_text(encoding="utf-8")
+        body = src[src.index("def fit_teacher_targets"):src.index("def torch_available")]
+        self.assertNotIn("linalg.svd", body)
+        self.assertIn("linalg.eigh", body)
+
+    def test_torch_trainer_has_no_global_seed_and_safe_empty_loss(self) -> None:
+        """Review N1: no process-global torch.manual_seed in the threaded trainer; loss defined for n == 0."""
+        src = Path(v4.__file__).read_text(encoding="utf-8")
+        body = src[src.index("def train_student_torch"):src.index("class StudentTrainer")]
+        self.assertNotIn("torch.manual_seed(seed)", body.replace("# No global torch.manual_seed", ""))
+        self.assertNotRegex(re.sub(r"#.*", "", body), r"torch\.manual_seed\(")
+        self.assertIn("torch.Generator(device=\"cpu\").manual_seed(seed + 1)", body)
+        self.assertIn("loss: Any = 0.0", body)
+        self.assertLess(body.index("loss: Any = 0.0"), body.index("for ep in range(epochs)"))
+
+    def test_student_trainer_run_counters_are_thread_safe(self) -> None:
+        """Review N1: StudentTrainer.runs updates go through a lock (train_many runs one thread per GPU)."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        trainer = v4.StudentTrainer(v4.make_config(trainer="numpy"), log=lambda *_: None)
+        self.assertIsInstance(trainer._runs_lock, type(threading.Lock()))
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda _i: [trainer._count("numpy") for _ in range(2000)], range(8)))
+        self.assertEqual(trainer.runs["numpy"], 16000)
+        src = Path(v4.__file__).read_text(encoding="utf-8")
+        body = src[src.index("class StudentTrainer"):src.index("def _student_job")]
+        increments = re.findall(r"\n(\s*)with self\._runs_lock:\n\s*self\.runs\[key\] \+= 1", body)
+        self.assertEqual(len(increments), 1)  # the only increment sits under the lock
+        self.assertEqual(len(re.findall(r"self\.runs\[[^\]]+\]\s*\+=", body)), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +385,19 @@ class TestV4DistillPipeline(unittest.TestCase):
         z = v4.cover_logits(data, art, rows)
         _e, ref = mc.reference_forward(art, data.photos.pixels[data.photos.cover[rows]])
         self.assertTrue(np.allclose(z, ref, atol=0, rtol=0))
+
+    def test_summary_bundle_bytes_is_the_final_serialized_bundle(self) -> None:
+        """Review N2: bundle_bytes is measured after metadata.v4_gate is attached (gate JSON agrees)."""
+        b = self.res["bundle"]
+        self.assertIn("v4_gate", b["metadata"])
+        final = v4.bundle_bytes(b)
+        self.assertEqual(self.res["summary"]["bundle_bytes"], final)
+        self.assertEqual(final, len(v4.vt.dump_artifact(b).encode("utf-8")))
+        self.assertIn(f"bundle {final} bytes", self.res["report"])  # the report quotes the final size too
+        # A bundle that only crosses 250 KB once the gate block is attached must be rejected.
+        summary = dict(self.res["summary"], bundle_bytes=v4.MAX_BUNDLE_BYTES)
+        failed = {c["check"] for c in v4.promotion_gate(summary)["checks"] if not c["passed"]}
+        self.assertIn("bundle_under_250kb", failed)
 
     def test_candidate_export_parity_and_budgets(self) -> None:
         s = self.res["summary"]
@@ -727,7 +853,28 @@ class TestV4ShelterUX(unittest.TestCase):
             "console.log(JSON.stringify(p.map(v.guardCell)));",
             ["=x", "+x", "-x", "@x", "\tx", "\rx", " =x", "plain", "a,b", 'q"uote', "line\nbreak", "12.5", "", None],
         )
-        self.assertEqual(out, ["'=x", "'+x", "'-x", "'@x", "' x", "' x", "' =x", "plain", '"a,b"', '"q""uote"', '"line\nbreak"', "12.5", "", ""])
+        self.assertEqual(out, ["'=x", "'+x", "'-x", "'@x", "' x", "' x", "' =x", "plain", '"a,b"', '"q""uote"', "line break", "12.5", "", ""])
+
+    def test_guard_cell_neutralizes_newline_led_and_embedded_formulas(self) -> None:
+        """Review I1: newline is a formula lead, any leading whitespace is skipped, no line starts a formula."""
+        probes = ["\n=1+1", " \n=1+1", "safe\n=1+1", "\r\n@SUM(1)", "\u00a0\t+cmd", "\v=x", "ok\r-2", "a\n\n=b", "x\ty"]
+        out = t3._node(
+            "const v=require('./web/shelter_v4.js');const p=JSON.parse(require('fs').readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify({g:p.map(v.guardCell),leads:v.FORMULA_LEADS}));",
+            probes,
+        )
+        self.assertIn("\n", out["leads"])
+        self.assertEqual(out["g"][0], "' =1+1")
+        self.assertEqual(out["g"][1], "'  =1+1")
+        self.assertEqual(out["g"][2], "safe =1+1")
+        for raw, cell in zip(probes, out["g"]):
+            self.assertNotRegex(cell, r"[\t\r\n]", repr(raw))
+            body = cell[1:-1].replace('""', '"') if cell.startswith('"') else cell
+            # No physical line of the cell may start with a formula lead once leading whitespace is skipped.
+            for line in body.split("\n"):
+                self.assertNotIn(line.lstrip(" \u00a0\v\f")[:1], ("=", "+", "-", "@"), repr(raw))
+            if raw.lstrip(" \u00a0\t\r\n\v\f")[:1] in ("=", "+", "-", "@"):
+                self.assertTrue(body.startswith("'"), repr(raw))
 
     def test_csv_rejects_bad_header_and_big_files(self) -> None:
         bad = _harness([{"do": "csv", "text": "foo,bar\n1,2\n"}])[-1]
@@ -739,6 +886,68 @@ class TestV4ShelterUX(unittest.TestCase):
         self.assertEqual(len(sample["csvRows"]), 5)
         self.assertIn("SYNTHETIC sample", sample["csvStatus"])
         self.assertIn("HIGH RETENTION RISK", [r[3] for r in sample["csvRows"]])
+
+    def test_invalid_csv_after_valid_disables_download(self) -> None:
+        """Review N3: an invalid upload clears rows AND disables #csv-download (also the >2 MB path)."""
+        good = "Type,Age,PhotoAmt,Description\n1,24,2,Friendly dog\n2,3,4,Playful kitten\n"
+        snaps = _harness([{"do": "csv", "text": good}, {"do": "csvFile", "text": "foo,bar\n1,2\n"}, {"do": "download"},
+                          {"do": "csv", "text": good}, {"do": "csvFile", "text": good, "size": 3 * 1024 * 1024},
+                          {"do": "lang", "to": "bm"}])
+        self.assertFalse(snaps[1]["csvDownloadDisabled"])
+        bad = snaps[2]
+        self.assertTrue(bad["csvDownloadDisabled"])
+        self.assertEqual(bad["csvRows"], [])
+        self.assertIn("needs a header row", bad["csvStatus"])
+        self.assertIsNone(snaps[3]["download"])  # the click after the bad upload is a no-op
+        self.assertFalse(snaps[4]["csvDownloadDisabled"])
+        big = snaps[5]
+        self.assertTrue(big["csvDownloadDisabled"])
+        self.assertEqual(big["csvRows"], [])
+        self.assertIn("larger than 2 MB", big["csvStatus"])
+        self.assertIn("melebihi 2 MB", snaps[6]["csvStatus"])  # error message follows the language toggle
+
+    def test_bm_toggle_after_uploads_leaves_no_english_ui_text(self) -> None:
+        """Review I2: notes are stored as keys and re-formatted, so BM mode shows no cached English."""
+        snaps = _harness([
+            {"do": "mainUpload", "files": ["pet_dark.jpg", "b_bright.jpg"]},
+            {"do": "picker", "files": ["a.jpg", "corrupt.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"]},
+            {"do": "csvSample"},
+            {"do": "lang", "to": "bm"},
+            {"do": "lang", "to": "en"},
+        ], photos="3")
+        en0, bm, en1 = snaps[3], snaps[4], snaps[5]
+        out = t3._node("const v=require('./web/shelter_v4.js');console.log(JSON.stringify({bm:v.STRINGS.bm,en:v.STRINGS.en}));", {})
+        fragments = set()
+        for key, en in out["en"].items():
+            if out["bm"].get(key) == en:
+                continue
+            for seg in re.split(r"\{\w+\}", en):
+                seg = seg.strip(" .,:;()")
+                if len(seg) >= 8:
+                    fragments.add(seg)
+        for extra in ("pts risk (est.)", "[English]", "extra file(s) ignored", "could not be decoded", "SYNTHETIC sample",
+                      "Append to description", "Promote photo", "recommended cover", "estimate as cover"):
+            fragments.add(extra)
+        self.assertTrue(en0["rewrites"] and en0["albumTexts"] and en0["csvRows"])
+        rewrite_ui = []
+        for line in bm["rewrites"]:
+            head, _sep, _rest = line.partition(": ")
+            rewrite_ui.append(head)
+            rewrite_ui.append(line[-60:])  # button label (the quoted rewrite in the listing's language is content)
+        bm_texts = ([bm["bcpReco"], bm["modelStatus"], bm["csvStatus"], bm["coverReco"]] + bm["bcpItems"] + bm["tips"]
+                    + bm["photoTips"] + bm["meters"] + bm["albumTexts"] + rewrite_ui
+                    + [c for row in bm["csvRows"] for c in row[2:]])
+        leaks = sorted({f for f in fragments for txt in bm_texts if f in txt})
+        self.assertEqual(leaks, [])
+        self.assertIn("1 fail tambahan diabaikan", bm["bcpReco"])
+        self.assertIn("1 fail tidak dapat dibaca", bm["bcpReco"])
+        self.assertIn("Contoh SINTETIK", bm["csvStatus"])
+        self.assertTrue(all("mata risiko (anggaran) [Inggeris]" in r for r in bm["rewrites"]))
+        # Back to English is byte-identical to the original English render.
+        for k in ("bcpReco", "csvStatus", "coverReco", "albumTexts", "rewrites", "tips", "bcpItems", "csvRows"):
+            self.assertEqual(en1[k], en0[k], k)
+        self.assertIn("1 extra file(s) ignored (max 5 photos).", en1["bcpReco"])
+        self.assertEqual(bm["scoreProb"], en0["scoreProb"])
 
     def test_student_only_activates_for_a_promoted_real_bundle(self) -> None:
         base = json.loads(V4_FIXTURE.read_text(encoding="utf-8"))

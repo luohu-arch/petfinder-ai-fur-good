@@ -51,7 +51,8 @@ Loss per photo: `BCE(logit, label) + 1.0 * MSE(projection, teacher PCA target)`.
 2. **Outer RescuerID-grouped stratified 5-fold CV**, zero shared rescuers asserted on
    every outer and inner split. Inside each training fold:
    * teacher targets: standardize -> PCA(16) -> unit variance, fit on training-fold
-     photos only (label-free);
+     photos only (label-free); PCA uses the 576 x 576 covariance eigendecomposition
+     (same axes as an SVD, deterministic signs) instead of a dense (N, 576) SVD;
    * students: one per inner fold (the same `v2_train.inner_splits` folds the stacker
      uses) to give out-of-fold logits for training rows, plus one on the full training
      fold to score validation rows: 6 students per outer fold, 30 per scheme;
@@ -93,7 +94,9 @@ Defence in depth: the exported bundle records `metadata.v4_gate`; `write_outputs
 refuses to write a bundle whose own metadata does not say `promoted: true`; the browser
 (`shelter_v4.js studentStatus`) only runs the student for a non-synthetic Kaggle bundle
 whose `v4_gate.promoted` is true with `group_auc > 0.6895`; and a repo test fails if any
-file in `web/data/` carries a student without a passed gate.
+file in `web/data/` carries a student without a passed gate. `bundle_bytes` in the gate
+summary and report is measured on the final serialized bundle, after `metadata.v4_gate`
+is attached (the gate is re-evaluated on that size and fails closed if it is unstable).
 
 ## 5. Kaggle T4 x2 notebook (`notebooks/petfinder_v4_micro_cnn_student_t4.ipynb`)
 
@@ -125,16 +128,20 @@ about 61 KB; parity about 3e-9; decision **KEEP_V3_COVER** (`real_kaggle_data` a
   strictly exceed 0.6895) and does not change any score". `PhotoAmt <= 0` guard: the
   model ignores photos, so ranking falls back to heuristic quality with an explanation.
 * **EN / BM toggle**: switches section headings, form labels, buttons, coaching tips
-  (all counterfactual and rewrite keys), photo warnings and meter names, the picker, and
-  the CSV triage table and export (headers, tiers, flags, checklist). Scores never change
-  with language; switching back restores the exact English text.
+  (all counterfactual and rewrite keys, rewrite deltas and language names), photo
+  warnings and meter names, the main-form album coach, the picker (including its
+  capped / skipped-file notes, kept as message keys and re-formatted on every switch),
+  and the CSV triage status, table and export (headers, tiers, flags, checklist). Scores
+  never change with language; switching back restores the exact English text.
 * **Batch Shelter CSV Triage**: local CSV (<= 2 MB, <= 2,000 rows, official PetFinder.my
   column names) scored in the tab; `RescuerID`, `PetID` and `AdoptionSpeed` columns are
   ignored and never displayed; rows are sorted by risk, flagged `HIGH RETENTION RISK` at
   the bundle's high threshold (0.65), with the top 3 counterfactual edits as a checklist.
-  The downloadable CSV prefixes any cell whose first (or first non-space) character is
-  `=`, `+`, `-`, `@`, tab or CR with `'`, replaces embedded tabs/CRs, and RFC 4180-quotes
-  the rest. Every value is rendered with `textContent`.
+  The downloadable CSV prefixes any cell whose first (or first non-whitespace) character
+  is `=`, `+`, `-`, `@`, tab, CR or LF with `'`, turns embedded tabs, CRs and LFs into
+  spaces (so no line inside a cell can start a formula), and RFC 4180-quotes the rest.
+  An invalid or oversized upload clears the table and disables the download button.
+  Every value is rendered with `textContent`.
 * **Security**: the CSP is unchanged (`script-src 'self'`, no `'unsafe-inline'`, no
   inline handlers or styles); the new scripts contain no `fetch`, XHR, URLs, `eval`,
   storage or non-empty `innerHTML`.
@@ -146,6 +153,11 @@ about 61 KB; parity about 3e-9; decision **KEEP_V3_COVER** (`real_kaggle_data` a
 * Browser canvas decoding (colour management, EXIF handling) can differ slightly from
   Pillow, so the student input in the page is close to, not bit-identical with, the
   training input; the parity guarantee is on identical pixel buffers.
+* `web/micro_cnn.js` fails closed like Python's `dequantize`: `decode` checks the exact
+  canonical layer order, shapes and channel continuity; `forward` rejects non-finite
+  pixels; `squashAreaRgb` rejects non-finite or non-positive dimensions.
+* The main-form photo status line ("Analyzed locally in ... ms") and the donation /
+  pledge simulator cards stay English-only (unchanged from v3).
 * The main listing form still feeds the training-median student logit (it does not run
   the student on its own uploads); only the Best Cover Picker runs the student once a
   promoted bundle exists.

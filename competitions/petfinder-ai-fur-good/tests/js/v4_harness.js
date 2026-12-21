@@ -221,6 +221,7 @@ function snapshot(step) {
     },
     langPressed: { en: els["lang-en"] ? els["lang-en"].attrs["aria-pressed"] : null, bm: els["lang-bm"] ? els["lang-bm"].attrs["aria-pressed"] : null },
     tips: listTexts("tips-list"),
+    rewrites: listTexts("rewrite-list"),
     photoTips: listTexts("photo-tips"),
     meters: listTexts("photo-meters"),
     modelStatus: els["bcp-model-status"] ? els["bcp-model-status"].textContent : "",
@@ -247,6 +248,8 @@ function snapshot(step) {
     createdScriptCount: created.filter((t) => t === "script").length,
     nonEmptyInnerHtml,
     albumItems: els["album-list"] ? els["album-list"].children.length : 0,
+    albumTexts: listTexts("album-list"),
+    coverReco: els["cover-reco"] ? els["cover-reco"].textContent : "",
     localPhotoStatus: els["local-photo-status"] ? els["local-photo-status"].textContent : "",
   };
 }

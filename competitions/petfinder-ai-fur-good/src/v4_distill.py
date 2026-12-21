@@ -34,6 +34,7 @@ import json
 import math
 import statistics
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -314,9 +315,16 @@ def fit_teacher_targets(teacher_rows, k: int):
     sd = np.where(sd > 1e-8, sd, 1.0)
     Z = (T - mu) / sd
     k = int(max(1, min(k, Z.shape[0] - 1, Z.shape[1])))
-    _u, s, vh = np.linalg.svd(Z, full_matrices=False)
-    comps = vh[:k]
-    scale = s[:k] / math.sqrt(max(1, Z.shape[0] - 1))
+    # Covariance eigendecomposition (D x D, D = 576) instead of a dense (N, D) SVD:
+    # same principal axes and singular values (s_i^2 = eigval_i), far less memory.
+    evals, evecs = np.linalg.eigh(Z.T @ Z)
+    top = np.argsort(evals)[::-1][:k]
+    comps = evecs[:, top].T
+    # Deterministic sign (eigenvectors are defined up to +-1): largest-|loading| entry positive.
+    signs = np.sign(comps[np.arange(k), np.argmax(np.abs(comps), axis=1)])
+    comps = comps * np.where(signs == 0, 1.0, signs)[:, None]
+    sv = np.sqrt(np.clip(evals[top], 0.0, None))
+    scale = sv / math.sqrt(max(1, Z.shape[0] - 1))
     scale = np.where(scale > 1e-8, scale, 1.0)
     return (Z @ comps.T) / scale
 
@@ -339,7 +347,8 @@ def train_student_torch(pixels_u8, labels, targets, cfg: Mapping[str, Any], seed
     import torch  # type: ignore
     import torch.nn.functional as F  # type: ignore
 
-    torch.manual_seed(seed)
+    # No global torch.manual_seed here: T4 x2 runs this in two threads at once. All
+    # randomness is thread-local (numpy init_params(seed) + the CPU torch.Generator below).
     k = 0 if targets is None else int(np.asarray(targets).shape[1])
     init = mc.init_params(k, seed=seed)
     P = {}
@@ -391,6 +400,7 @@ def train_student_torch(pixels_u8, labels, targets, cfg: Mapping[str, Any], seed
     n = X.shape[0]
     epochs = int(cfg["epochs"])
     bs = int(cfg["batch_size"])
+    loss: Any = 0.0  # defined even when n == 0 (no batches)
     for ep in range(epochs):
         if ep == max(1, (2 * epochs) // 3):
             for g in opt.param_groups:
@@ -409,7 +419,8 @@ def train_student_torch(pixels_u8, labels, targets, cfg: Mapping[str, Any], seed
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
-        if not math.isfinite(float(loss.detach().cpu())):
+        last = float(loss.detach().cpu()) if torch.is_tensor(loss) else float(loss)
+        if not math.isfinite(last):
             raise FloatingPointError("non-finite torch student loss")
     out: Dict[str, Any] = {}
     for name, kind, cin, cout in mc.LAYERS:
@@ -446,6 +457,11 @@ class StudentTrainer:
         self.use_torch = choice == "torch" or (choice == "auto" and torch_available(require_cuda=True))
         self.devices = list(devices) or (["cuda:0"] if self.use_torch else ["cpu"])
         self.runs: Dict[str, int] = {"torch": 0, "numpy": 0, "torch_fallbacks": 0}
+        self._runs_lock = threading.Lock()  # train_many runs one thread per GPU
+
+    def _count(self, key: str) -> None:
+        with self._runs_lock:
+            self.runs[key] += 1
 
     def backend(self) -> str:
         return "torch" if self.use_torch else "numpy"
@@ -454,17 +470,17 @@ class StudentTrainer:
         if self.use_torch:
             try:
                 params = train_student_torch(pixels_u8, labels, targets, self.cfg, seed, device or self.devices[0])
-                self.runs["torch"] += 1
+                self._count("torch")
                 return params
             except Exception as exc:  # fail-safe: fall back to the tested numpy reference
-                self.runs["torch_fallbacks"] += 1
+                self._count("torch_fallbacks")
                 self.log(f"    torch trainer failed ({type(exc).__name__}); using the numpy reference trainer")
         params, _hist = mc.train_student_numpy(
             pixels_u8, labels, targets,
             epochs=self.cfg["epochs"], batch_size=self.cfg["batch_size"], lr=self.cfg["lr"],
             proj_weight=self.cfg["proj_weight"], weight_decay=self.cfg["weight_decay"], flip=self.cfg["flip"], seed=seed,
         )
-        self.runs["numpy"] += 1
+        self._count("numpy")
         return params
 
     def train_many(self, jobs: Sequence[Tuple[Any, Any, Any, int]]):
@@ -921,9 +937,8 @@ def run_v4(
         log(f"v4 pipeline error -> promotion rejected: {error}")
         summary = {"is_synthetic": bool(is_synthetic), "error": error}
     gate = promotion_gate(summary)
-    if error:
-        gate["error"] = error
-    if bundle is not None:
+
+    def attach_gate() -> None:
         g = summary.get("group") or {}
         # The browser only enables the student when this block says promoted (fail-closed twice).
         bundle["metadata"]["v4_gate"] = {
@@ -932,6 +947,26 @@ def run_v4(
             "group_auc": g.get("roc_auc"),
             "threshold_group_auc": V3_COVER_GROUP_AUC,
         }
+
+    if bundle is not None and not error:
+        # bundle_bytes must describe the FINAL serialized bundle, metadata.v4_gate included:
+        # attach the verdict, re-measure, re-gate until the verdict is stable (fail closed if not).
+        for _ in range(3):
+            attach_gate()
+            summary["bundle_bytes"] = bundle_bytes(bundle)
+            regate = promotion_gate(summary)
+            stable = regate["promoted"] == gate["promoted"]
+            gate = regate
+            if stable:
+                break
+        else:
+            gate["promoted"], gate["decision"] = False, "KEEP_V3_COVER"
+        attach_gate()
+        summary["bundle_bytes"] = bundle_bytes(bundle)
+    elif bundle is not None:
+        attach_gate()
+    if error:
+        gate["error"] = error
     report = format_v4_report(ablation or {"stages": {s: {"label": l} for s, l in STAGE_LABELS_V4.items()}}, gate,
                               summary, photos.public_stats()) if ablation else (
         "# v4 Micro-CNN Student Report\n\nPipeline error; promotion rejected: " + str(error) + "\n")

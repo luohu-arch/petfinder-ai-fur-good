@@ -17,6 +17,17 @@
   const INPUT_SIZE = 64;
   const LAYER_ORDER = ["stem", "dw1", "pw1", "dw2", "pw2", "dw3", "pw3", "logit"];
   const KINDS = { stem: "conv", dw1: "dw", pw1: "pw", dw2: "dw", pw2: "pw", dw3: "dw", pw3: "pw", logit: "dense" };
+  // Canonical layer geometry (mirrors micro_cnn.LAYERS / param_shapes): [cin, cout, weight shape].
+  const CANON = {
+    stem: [3, 16, [3, 3, 3, 16]],
+    dw1: [16, 16, [9, 16]],
+    pw1: [16, 32, [16, 32]],
+    dw2: [32, 32, [9, 32]],
+    pw2: [32, 64, [32, 64]],
+    dw3: [64, 64, [9, 64]],
+    pw3: [64, 128, [64, 128]],
+    logit: [128, 1, [128, 1]],
+  };
 
   function b64ToInt8(b64) {
     let bin;
@@ -42,10 +53,20 @@
   /** Validates and dequantizes an exported student (returns a reusable model object). */
   function decode(art) {
     if (!art || art.schema !== SCHEMA || !Array.isArray(art.layers)) throw new Error("unknown micro-cnn schema");
+    if (art.layers.length !== LAYER_ORDER.length) throw new Error("micro-cnn artifact must have " + LAYER_ORDER.length + " layers");
     const layers = {};
-    for (const layer of art.layers) {
-      if (KINDS[layer.name] !== layer.kind) throw new Error("unexpected layer " + String(layer.name));
-      const shape = layer.shape.map((s) => Math.trunc(Number(s)));
+    art.layers.forEach((layer, idx) => {
+      if (!layer || layer.name !== LAYER_ORDER[idx] || KINDS[layer.name] !== layer.kind) {
+        throw new Error("unexpected layer " + String(layer && layer.name));
+      }
+      const [cinWant, coutWant, shapeWant] = CANON[layer.name];
+      if (!Array.isArray(layer.shape) || layer.shape.length !== shapeWant.length
+          || !layer.shape.every((v, i) => Number(v) === shapeWant[i])
+          || Number(layer.cin) !== cinWant || Number(layer.cout) !== coutWant) {
+        throw new Error("non-canonical shape for " + layer.name);
+      }
+      if (!Array.isArray(layer.scale) || !Array.isArray(layer.bias)) throw new Error("bad scale/bias for " + layer.name);
+      const shape = shapeWant.slice();
       const q = b64ToInt8(String(layer.q));
       const n = prod(shape);
       const cout = shape[shape.length - 1];
@@ -55,17 +76,25 @@
       for (let i = 0; i < n; i += 1) w[i] = q[i] * Number(layer.scale[i % cout]);
       const b = Float64Array.from(layer.bias.map(Number));
       if (!w.every(Number.isFinite) || !b.every(Number.isFinite)) throw new Error("non-finite weights in " + layer.name);
-      layers[layer.name] = { w, b, shape, cin: Number(layer.cin), cout };
+      layers[layer.name] = { w, b, shape, cin: cinWant, cout };
+    });
+    // Channel continuity: every layer consumes exactly what the previous one produced.
+    for (let i = 1; i < LAYER_ORDER.length; i += 1) {
+      if (layers[LAYER_ORDER[i]].cin !== layers[LAYER_ORDER[i - 1]].cout) {
+        throw new Error("channel mismatch at " + LAYER_ORDER[i]);
+      }
     }
-    for (const name of LAYER_ORDER) if (!layers[name]) throw new Error("micro-cnn artifact is missing " + name);
     const input = art.input || {};
-    return {
+    const model = {
       layers,
       mean: Number(input.mean === undefined ? 0.5 : input.mean),
       scale: Number(input.scale === undefined ? 4.0 : input.scale),
       clamp: Number(art.logit_clamp || 20),
       embedDim: Number(art.embed_dim || 128),
     };
+    for (const k of ["mean", "scale", "clamp"]) if (!Number.isFinite(model[k])) throw new Error("non-finite " + k);
+    if (model.embedDim !== CANON.logit[0]) throw new Error("unexpected embed_dim");
+    return model;
   }
 
   function outSize(h) {
@@ -162,7 +191,12 @@
     const size = INPUT_SIZE;
     if (!pixels || pixels.length < size * size * 3) throw new Error("micro-cnn expects a 64x64x3 pixel buffer");
     const x0 = new Float64Array(size * size * 3);
-    for (let i = 0; i < size * size * 3; i += 1) x0[i] = (pixels[i] / 255.0 - model.mean) * model.scale;
+    for (let i = 0; i < size * size * 3; i += 1) {
+      const v = Number(pixels[i]);
+      // Fail closed: NaN would otherwise vanish through ReLU and yield a finite garbage logit.
+      if (!Number.isFinite(v)) throw new Error("micro-cnn pixel values must be finite");
+      x0[i] = (v / 255.0 - model.mean) * model.scale;
+    }
     const L = model.layers;
     let t = conv3x3s2(x0, size, size, 3, L.stem);
     for (const k of [1, 2, 3]) {
@@ -175,6 +209,7 @@
     for (let ch = 0; ch < t.c; ch += 1) emb[ch] /= n;
     let z = L.logit.b[0];
     for (let ch = 0; ch < t.c; ch += 1) z += emb[ch] * L.logit.w[ch];
+    if (!Number.isFinite(z)) throw new Error("micro-cnn produced a non-finite logit");
     z = Math.max(-model.clamp, Math.min(model.clamp, z));
     return { embedding: emb, logit: z };
   }
@@ -185,7 +220,9 @@
     const out = outSizeArg || INPUT_SIZE;
     const w = Math.trunc(width);
     const h = Math.trunc(height);
-    if (w <= 0 || h <= 0 || buf.length < w * h * st) throw new Error("pixel buffer smaller than width*height*channels");
+    if (!Number.isFinite(w) || !Number.isFinite(h) || !(w > 0 && h > 0)) throw new Error("image width and height must be finite and positive");
+    if (!Number.isInteger(st) || st < 3 || !Number.isInteger(out) || out <= 0) throw new Error("bad squash stride or output size");
+    if (!buf || buf.length < w * h * st) throw new Error("pixel buffer smaller than width*height*channels");
     const res = new Uint8Array(out * out * 3);
     let o = 0;
     for (let oy = 0; oy < out; oy += 1) {
