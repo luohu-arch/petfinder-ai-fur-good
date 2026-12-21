@@ -1,0 +1,57 @@
+{
+  "promoted": true,
+  "decision": "PROMOTE_V4_STUDENT",
+  "threshold_group_auc": 0.6895,
+  "checks": [
+    {
+      "check": "real_kaggle_data",
+      "passed": true,
+      "detail": "trained on the official historical Kaggle train.csv + train_images (never synthetic)"
+    },
+    {
+      "check": "teacher_embeddings_present",
+      "passed": true,
+      "detail": "student distilled from frozen MobileNetV3-Small embeddings (local weights, no downloads)"
+    },
+    {
+      "check": "enough_real_covers",
+      "passed": true,
+      "detail": "at least 10,000 listings with a decoded cover photo"
+    },
+    {
+      "check": "zero_rescuer_overlap",
+      "passed": true,
+      "detail": "max shared RescuerIDs between any train and validation fold is 0"
+    },
+    {
+      "check": "group_auc_strictly_above_v3_cover",
+      "passed": true,
+      "detail": "v4_student GroupCV ROC-AUC strictly > 0.6895 (deployed v3_cover)"
+    },
+    {
+      "check": "beats_same_run_v3_cover",
+      "passed": true,
+      "detail": "paired same-fold comparison: AUC higher, Brier not worse, ECE within +0.002"
+    },
+    {
+      "check": "student_under_200kb",
+      "passed": true,
+      "detail": "int8 student JSON < 200,000 bytes"
+    },
+    {
+      "check": "bundle_under_250kb",
+      "passed": true,
+      "detail": "full v4 bundle < 250,000 bytes"
+    },
+    {
+      "check": "export_parity",
+      "passed": true,
+      "detail": "native vs exported max |dp| <= 1e-06"
+    },
+    {
+      "check": "trainer_ok",
+      "passed": true,
+      "detail": "student trainer finished (torch self-check or numpy reference)"
+    }
+  ]
+}

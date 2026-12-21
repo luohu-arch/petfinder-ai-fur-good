@@ -6,18 +6,24 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
 
 ## Features
 
-1. **Shelter Listing Urgency & Quality Optimizer (v3_cover)**: Runs the promoted
-   schema-3.0 `v3_cover` ensemble (`data/model_weights.json`, 137.6 KB:
-   multilingual TF-IDF text logit + logistic + compact GBDT, inner-CV
-   calibrated) entirely client-side via `fur_good_v2.js` + `fur_good_v3.js`,
+1. **Shelter Listing Urgency & Quality Optimizer (v4_student)**: Runs the promoted
+   schema-3.1 `v4_student` bundle (`data/model_weights.json`, 157,912 bytes: the
+   `v3_cover` multilingual TF-IDF text logit + logistic + compact GBDT plus the
+   int8 Micro-CNN cover logit, 27,072-byte student; native vs exported max
+   `|dp|` 7.201e-09) entirely client-side via `fur_good_v2.js` + `fur_good_v3.js`,
    with Python-vs-JS parity `<= 1e-12` across ASCII, CJK, Malay and emoji text.
    Edits re-score instantly. Ranked tips come from real counterfactual model
    deltas. Any local photo is analyzed on a Canvas (never uploaded) and shown
    as quality meters plus retake tips. The shipped bundle is photo-trained
    (`image_features_trained: true`, `album_features_trained: false`; 14,652 of
-   14,993 historical listings from the Kaggle GPU T4 x2 run, PlainCV `0.7080` /
-   GroupCV `0.6895`, vs historical v2.1 `0.7074 / 0.6894`). With Photo Count
-   >= 1 the photo's metrics re-score the listing live; with Photo Count 0 the
+   14,993 historical listings with a decoded cover from the Kaggle GPU T4 x2
+   run). Paired RescuerID GroupCV on the same folds (`../docs/v4_cv_report.md`):
+   `v3_cover` ROC-AUC `0.6895` / Macro-F1 `0.6398` / Brier `0.2230` / ECE
+   `0.0089` -> `v4_student` `0.6907` / `0.6449` / `0.2227` / `0.0063` (5-bin ECE;
+   the 10-bin subgroup audit `../docs/fairness_audit_v4.md` gives `0.0146` for the
+   same predictions and flags smaller breed / state cohorts). Gate:
+   `PROMOTE_V4_STUDENT`, 10/10 checks. With Photo Count >= 1 the cover photo's
+   metrics and its Micro-CNN logit re-score the listing live; with Photo Count 0 the
    meters update but the estimate does not (no Photo Count 0 training listing
    had a photo). Uploading never edits Photo Count. With a bundle trained
    without photos, the meters are heuristic coaching only and do not change the
@@ -53,11 +59,11 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
    - **Best Cover Picker** (section 6): drag-and-drop or choose 2-5 photos of the
      same pet; each is scored locally as the cover with the loaded bundle and the
      listing's form fields, ranked by estimated slow-adoption risk with the lift
-     vs photo #1. The status line says which model scores: today the deployed
-     `v3_cover` photo-quality features; the int8 **Micro-CNN student** (about
-     27 KB, about 1 ms per 64x64 forward pass in JS) is experimental and only
-     runs for a real bundle that passed the Kaggle T4 RescuerID GroupCV gate
-     (strictly > 0.6895). Photo Count 0 keeps the estimate photo-free.
+     vs photo #1. The status line says which model scores: with the shipped
+     bundle the int8 **Micro-CNN student** (27,072 bytes, about 1 ms per 64x64
+     forward pass in JS) is active because the bundle passed the Kaggle T4
+     RescuerID GroupCV gate (0.6907 > 0.6895). Any bundle without a passed gate
+     never runs it. Photo Count 0 keeps the estimate photo-free.
    - **EN / BM toggle**: English / Bahasa Melayu labels, coaching tips, photo
      warnings, picker text and CSV export.
    - **Batch Shelter CSV Triage** (section 7): local CSV (PetFinder.my column

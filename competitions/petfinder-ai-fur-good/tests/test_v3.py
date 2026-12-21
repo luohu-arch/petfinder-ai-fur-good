@@ -46,7 +46,10 @@ except ImportError:  # pragma: no cover
 NODE = shutil.which("node")
 WEB_DIR = COMPETITION_DIR / "web"
 FIXTURES = COMPETITION_DIR / "tests" / "fixtures"
-SHIPPED = WEB_DIR / "data" / "model_weights.json"
+# web/data now ships the promoted v4_student bundle (audited in test_v4.py). The real
+# v3_cover bundle shipped until that promotion, byte-identical to
+# `main`; every v3 engine / model-card regression below keeps auditing it unchanged.
+V3_COVER = FIXTURES / "v3_cover_deployed_model_weights.json"
 UNTRAINED_V2 = FIXTURES / "v2_untrained_model_weights.json"
 V3_ALBUM_FIXTURE = FIXTURES / "v3_synthetic_album_model_weights.json"
 V3_CSV_FIXTURE = FIXTURES / "v3_csv_only_model_weights.json"
@@ -252,7 +255,7 @@ class TestTextFamiliesAndScoring(unittest.TestCase):
             self.assertNotIn(n.lower(), ("petid", "rescuerid", "name", "adoptionspeed"))
 
     def test_v3_engine_scores_v2_bundles_exactly(self) -> None:
-        for path in (SHIPPED, UNTRAINED_V2):
+        for path in (V3_COVER, UNTRAINED_V2):
             art = json.loads(path.read_text(encoding="utf-8"))
             for row in parity_records():
                 if "photo_album" in row:
@@ -263,7 +266,7 @@ class TestTextFamiliesAndScoring(unittest.TestCase):
                 )
 
     def test_rewrite_coach_language_truthfulness_and_exact_deltas(self) -> None:
-        art = json.loads(SHIPPED.read_text(encoding="utf-8"))
+        art = json.loads(V3_COVER.read_text(encoding="utf-8"))
         self.assertEqual(v3f.detect_language(vf.normalize_text("Kucing comel dan manja")), "ms")
         self.assertEqual(v3f.detect_language(vf.normalize_text("很亲人的小猫 cat")), "zh")
         self.assertEqual(v3f.detect_language(vf.normalize_text("Friendly dog")), "en")
@@ -292,7 +295,7 @@ class TestTextFamiliesAndScoring(unittest.TestCase):
             self.assertLess(sug["delta"], -0.001)
 
     def test_cover_recommender_semantics(self) -> None:
-        art = json.loads(SHIPPED.read_text(encoding="utf-8"))
+        art = json.loads(V3_COVER.read_text(encoding="utf-8"))
         self.assertTrue(art["image_features_trained"])
         rng = random.Random(9)
         album = [_metrics(rng) for _ in range(4)]
@@ -323,7 +326,7 @@ class TestPythonVsJsV3Parity(unittest.TestCase):
     """max |Python - JS| <= 1e-12 on ASCII, CJK, Malay, emoji, PhotoAmt 0, single- and multi-photo inputs."""
 
     def test_shipped_v2_bundle(self) -> None:
-        score_parity(self, json.loads(SHIPPED.read_text(encoding="utf-8")))
+        score_parity(self, json.loads(V3_COVER.read_text(encoding="utf-8")))
 
     def test_untrained_v2_bundle(self) -> None:
         score_parity(self, json.loads(UNTRAINED_V2.read_text(encoding="utf-8")))
@@ -393,7 +396,7 @@ class TestV3WebShellAndArtifacts(unittest.TestCase):
             subprocess.run([NODE, "--check", str(js)], check=True)
 
     def test_shipped_bundle_unchanged_and_v3_fixtures_audited(self) -> None:
-        shipped_raw = SHIPPED.read_bytes()
+        shipped_raw = V3_COVER.read_bytes()
         shipped_text = shipped_raw.decode("utf-8")
         shipped = json.loads(shipped_text)
         self.assertEqual(shipped["schema_version"], "3.0")
@@ -663,7 +666,7 @@ class TestModelCardV2V3(unittest.TestCase):
     """Cross-review I1: the Model Card renders v2 AND v3 ablation/subgroup tables."""
 
     BUNDLES = {
-        "v3_cover_deployed": "",
+        "v3_cover_deployed": str(V3_COVER),
         "v2_untrained": str(UNTRAINED_V2),
         "v3_csv_only": str(V3_CSV_FIXTURE),
         "v3_synth_album": str(V3_ALBUM_FIXTURE),
@@ -672,7 +675,7 @@ class TestModelCardV2V3(unittest.TestCase):
     def test_ablation_and_subgroup_rows_for_every_bundle(self) -> None:
         for name, path in self.BUNDLES.items():
             out = _dom(path)
-            art = json.loads((Path(path) if path else SHIPPED).read_text(encoding="utf-8"))
+            art = json.loads(Path(path).read_text(encoding="utf-8"))
             with self.subTest(bundle=name):
                 self.assertGreaterEqual(out["ablationRows"], 3)
                 self.assertEqual(out["ablationRows"], len(art["metadata"]["ablation"]))
@@ -687,7 +690,7 @@ class TestModelCardV2V3(unittest.TestCase):
         v2_out = _dom(str(UNTRAINED_V2))
         self.assertEqual(v2_out["ablationRows"], 5)
         self.assertEqual(v2_out["subgroupRows"], 5)
-        deployed = _dom("")
+        deployed = _dom(str(V3_COVER))
         self.assertEqual(deployed["ablationRows"], 7)
         self.assertEqual(deployed["subgroupRows"], 5)
         self.assertTrue(all(PHOTOS_ABSENT_TEXT not in " ".join(r) for r in deployed["ablationTexts"]))
@@ -704,10 +707,17 @@ class TestModelCardV2V3(unittest.TestCase):
         self.assertIn("v3_cover", deployed["subgroupNote"])
 
     def test_subgroup_headers_reflect_compared_stage(self) -> None:
-        # Live v3_cover bundle compares v3_distilled subgroups -> headers must NOT say "Deployed".
-        for mode in ("ok", "fail"):
-            args = [NODE, str(COMPETITION_DIR / "tests" / "js" / "dom_harness.js"), str(WEB_DIR), mode, ""]
-            out = json.loads(subprocess.run(args, capture_output=True, text=True, check=True).stdout)
+        # The real v3_cover bundle compares v3_distilled subgroups -> headers must NOT say "Deployed".
+        with tempfile.TemporaryDirectory() as tmp:
+            fb = Path(tmp) / "fallback_bundle.js"
+            cost = json.loads((WEB_DIR / "data" / "cost_summary.json").read_text(encoding="utf-8"))
+            ew.write_fallback_bundle(json.loads(V3_COVER.read_text(encoding="utf-8")), cost, fb)
+            outs = {}
+            for mode in ("ok", "fail"):
+                args = [NODE, str(COMPETITION_DIR / "tests" / "js" / "dom_harness.js"), str(WEB_DIR), mode, str(V3_COVER), str(fb)]
+                outs[mode] = json.loads(subprocess.run(args, capture_output=True, text=True, check=True).stdout)
+        for mode, out in outs.items():
+            self.assertEqual(out["injectedScripts"], ["data/fallback_bundle.js"] if mode == "fail" else [], mode)
             self.assertEqual(out["subgroupErrHeader"], "v3_distilled Error", mode)
             self.assertEqual(out["subgroupPredHeader"], "v3_distilled Mean Pred", mode)
             self.assertNotEqual(out["subgroupErrHeader"], "Deployed Error", mode)

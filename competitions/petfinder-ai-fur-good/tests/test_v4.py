@@ -44,7 +44,12 @@ NODE = shutil.which("node")
 WEB_DIR = COMPETITION_DIR / "web"
 FIXTURES = COMPETITION_DIR / "tests" / "fixtures"
 V4_FIXTURE = FIXTURES / "v4_synthetic_student_bundle.json"
-SHIPPED = WEB_DIR / "data" / "model_weights.json"
+SHIPPED = WEB_DIR / "data" / "model_weights.json"  # promoted v4_student bundle (real Kaggle T4 x2 run)
+SHIPPED_BYTES = 157_912
+SHIPPED_SHA256 = "3776db3b243031c0a13760643f04d962824168796914a2af5abed78470df556b"
+# The v3_cover bundle shipped before the promotion, byte-identical to `main`.
+V3_COVER = FIXTURES / "v3_cover_deployed_model_weights.json"
+DOCS = COMPETITION_DIR / "docs"
 NOTEBOOK = COMPETITION_DIR / "notebooks" / "petfinder_v4_micro_cnn_student_t4.ipynb"
 BUILDER = COMPETITION_DIR / "scripts" / "build_v4_notebook.py"
 V4_HARNESS = COMPETITION_DIR / "tests" / "js" / "v4_harness.js"
@@ -578,7 +583,9 @@ class TestPromotionGate(unittest.TestCase):
 
     def test_threshold_is_the_deployed_v3_cover_number(self) -> None:
         self.assertEqual(v4.V3_COVER_GROUP_AUC, 0.6895)
-        self.assertEqual(v4.V3_COVER_BYTES, len(SHIPPED.read_bytes()))
+        self.assertEqual(v4.V3_COVER_BYTES, len(V3_COVER.read_bytes()))
+        gate = json.loads(SHIPPED.read_text(encoding="utf-8"))["metadata"]["v4_gate"]
+        self.assertEqual(gate["threshold_group_auc"], v4.V3_COVER_GROUP_AUC)
 
 
 # ---------------------------------------------------------------------------
@@ -711,13 +718,63 @@ class TestV4BundleParity(unittest.TestCase):
                          v4.score_components_v4(dict(zero, **{v4.STUDENT_COL: 5.0}), art)["probability"])
 
     def test_v3_bundles_ignore_the_student_logit(self) -> None:
-        shipped = json.loads(SHIPPED.read_text(encoding="utf-8"))
+        v3_cover = json.loads(V3_COVER.read_text(encoding="utf-8"))
         rec = dict(t3.parity_records()[2])
-        p0 = v3f.probability(rec, shipped)
+        p0 = v3f.probability(rec, v3_cover)
         rec[v4.STUDENT_COL] = 5.0
-        self.assertEqual(v3f.probability(rec, shipped), p0)
-        self.assertEqual(v4.score_components_v4(rec, shipped)["probability"], p0)
-        self.assertNotIn(v4.STUDENT_COL, shipped["feature_names"])
+        self.assertEqual(v3f.probability(rec, v3_cover), p0)
+        self.assertEqual(v4.score_components_v4(rec, v3_cover)["probability"], p0)
+        self.assertNotIn(v4.STUDENT_COL, v3_cover["feature_names"])
+
+    def test_shipped_v4_bundle_python_js_parity_with_student_logits(self) -> None:
+        art = json.loads(SHIPPED.read_text(encoding="utf-8"))
+        self.assertEqual(art["feature_names"][-1], v4.STUDENT_COL)
+        rng = random.Random(47)
+        rows = []
+        for i, r in enumerate(t3.parity_records()):
+            r = dict(r)
+            if i % 4 == 0:
+                r[v4.STUDENT_COL] = rng.uniform(-4, 4)
+            elif i % 4 == 1:
+                r[v4.STUDENT_COL] = 99.0  # clamped
+            elif i % 4 == 2:
+                r[v4.STUDENT_COL] = "x"  # invalid -> training median
+            rows.append(r)
+        out = t3._node(
+            "const fs=require('fs');const v3=require('./web/fur_good_v3.js');const p=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify(p.rows.map(r=>v3.scoreComponents(r,p.art).probability)));",
+            {"rows": rows, "art": art},
+        )
+        worst = max(abs(v4.score_components_v4(r, art)["probability"] - js) for r, js in zip(rows, out))
+        self.assertLessEqual(worst, 1e-12)
+        # The real student column moves the real score for Photo Count > 0, never for Photo Count 0.
+        base = dict(t3.parity_records()[2], PhotoAmt=2)
+        lo = v4.score_components_v4(dict(base, **{v4.STUDENT_COL: -3.0}), art)["probability"]
+        hi = v4.score_components_v4(dict(base, **{v4.STUDENT_COL: 3.0}), art)["probability"]
+        self.assertNotEqual(lo, hi)
+        zero = dict(base, PhotoAmt=0)
+        self.assertEqual(v4.score_components_v4(dict(zero, **{v4.STUDENT_COL: -3.0}), art)["probability"],
+                         v4.score_components_v4(dict(zero, **{v4.STUDENT_COL: 3.0}), art)["probability"])
+
+    def test_shipped_v4_student_decodes_and_runs_in_js(self) -> None:
+        art = json.loads(SHIPPED.read_text(encoding="utf-8"))
+        out = t3._node(
+            "const fs=require('fs');const mc=require('./web/micro_cnn.js');const p=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "const m=mc.decode(p.model);const px=new Float64Array(64*64*3);"
+            "for(let i=0;i<px.length;i+=1)px[i]=(i*37)%256;"
+            "const a=mc.forward(m,px);const b=mc.forward(m,px.map(v=>255-v));"
+            "console.log(JSON.stringify({a:a.logit,b:b.logit,e:Array.from(a.embedding)}));",
+            {"model": art["student_cnn"]["model"]},
+        )
+        self.assertTrue(all(isinstance(out[k], float) and abs(out[k]) <= 20.0 for k in ("a", "b")))
+        self.assertNotEqual(out["a"], out["b"])
+        self.assertEqual(len(out["e"]), 128)
+        self.assertEqual(mc.student_bytes(art["student_cnn"]["model"]), 27_072)
+        if NUMPY:  # Python float64 reference forward of the same shipped int8 weights
+            px = np.asarray([(i * 37) % 256 for i in range(64 * 64 * 3)], dtype=np.uint8).reshape(64, 64, 3)
+            emb, z = mc.reference_forward(art["student_cnn"]["model"], px)
+            self.assertLess(abs(float(z) - out["a"]), 1e-9)
+            self.assertLess(float(np.abs(np.asarray(out["e"]) - emb).max()), 1e-9)
 
 
 # ---------------------------------------------------------------------------
@@ -755,13 +812,24 @@ class TestV4ShelterUX(unittest.TestCase):
                 self.assertEqual(m.group(1).strip(), '""', js)
 
     def test_best_cover_picker_ranks_and_recommends_honestly(self) -> None:
-        snaps = _harness([{"do": "picker", "files": ["a_dark.jpg", "b.jpg", "c_bright.jpg"]}], photos="3")
+        # v3_cover (no student block): fail-closed "pending" wording, student never used.
+        self._check_picker(str(V3_COVER), student=False)
+        # Shipped v4_student bundle (gate passed on the real T4 run): student active.
+        self._check_picker("", student=True)
+
+    def _check_picker(self, weights: str, student: bool) -> None:
+        snaps = _harness([{"do": "picker", "files": ["a_dark.jpg", "b.jpg", "c_bright.jpg"]}], photos="3", weights=weights)
         before, after = snaps
-        self.assertIn("pending the Kaggle T4 RescuerID GroupCV gate", after["modelStatus"])
         self.assertIn("0.6895", after["modelStatus"])
+        if student:
+            self.assertEqual(after["modelStatus"],
+                             "Micro-CNN student active: this bundle passed the T4 RescuerID GroupCV gate (AUC 0.6907 > 0.6895; "
+                             "same-fold v3_cover 0.6895); each photo's 64x64 student logit joins the photo-quality features.")
+        else:
+            self.assertIn("pending the Kaggle T4 RescuerID GroupCV gate", after["modelStatus"])
         rk = after["ranking"]
         self.assertTrue(rk["scoring_active"])
-        self.assertFalse(rk["student_used"])
+        self.assertEqual(rk["student_used"], student)
         self.assertEqual(sorted(rk["order"]), [0, 1, 2])
         self.assertEqual(rk["probs"], sorted(rk["probs"]))
         p_first = rk["probs"][rk["order"].index(0)]
@@ -797,13 +865,22 @@ class TestV4ShelterUX(unittest.TestCase):
         self.assertEqual(plain["scoreProb"], zero["scoreProb"])
 
     def test_en_bm_toggle_switches_labels_tips_and_photo_warnings(self) -> None:
+        self._check_en_bm(str(V3_COVER), student=False)
+        self._check_en_bm("", student=True)
+
+    def _check_en_bm(self, weights: str, student: bool) -> None:
         snaps = _harness([
             {"do": "mainUpload", "files": ["pet_dark.jpg"]},
             {"do": "picker", "files": ["a_dark.jpg", "b.jpg"]},
             {"do": "lang", "to": "bm"},
             {"do": "lang", "to": "en"},
-        ], photos="3")
+        ], photos="3", weights=weights)
         en0, bm, en1 = snaps[2], snaps[3], snaps[4]
+        if student:
+            self.assertIn("Pelajar Micro-CNN aktif", bm["modelStatus"])
+            self.assertIn("AUC 0.6907 > 0.6895; v3_cover lipatan sama 0.6895", bm["modelStatus"])
+            self.assertIn("Micro-CNN student active", en1["modelStatus"])
+            self.assertEqual(en1["modelStatus"], en0["modelStatus"])
         self.assertEqual(bm["lang"], "bm")
         self.assertEqual(bm["htmlLang"], "ms")
         self.assertEqual(bm["langPressed"], {"en": "false", "bm": "true"})
@@ -814,7 +891,8 @@ class TestV4ShelterUX(unittest.TestCase):
         self.assertTrue(all(t.startswith("[Semakan heuristik]") for t in bm["photoTips"]))
         self.assertIn("Ambil semula dalam cahaya siang", " ".join(bm["photoTips"]))
         self.assertIn("Kedudukan 1", bm["bcpItems"][0])
-        self.assertIn("menunggu ujian GroupCV RescuerID", bm["modelStatus"])
+        if not student:
+            self.assertIn("menunggu ujian GroupCV RescuerID", bm["modelStatus"])
         self.assertTrue(any(m.startswith("Pendedahan cahaya") for m in bm["meters"]))
         # Back to English restores the original English text exactly.
         self.assertEqual(en1["tips"], en0["tips"])
@@ -1026,6 +1104,41 @@ class TestV4ShelterUX(unittest.TestCase):
                 else:
                     self.assertIn("pending the Kaggle T4", s["modelStatus"])
 
+    def test_main_upload_runs_the_promoted_student_on_each_cover(self) -> None:
+        steps = [{"do": "mainUpload", "files": ["a_dark.jpg", "b_bright.jpg"]},
+                 {"do": "picker", "files": ["a_dark.jpg", "b_bright.jpg"]}]
+        loaded, up, pick = _harness(steps, photos="3")
+        self.assertIn("int8 Micro-CNN cover logit", up["localPhotoStatus"])
+        self.assertIn("(v4 student, gate passed)", up["localPhotoStatus"])
+        self.assertNotEqual(loaded["scoreProb"], up["scoreProb"])
+        self.assertTrue(pick["ranking"]["student_used"])
+        # The in-form cover recommender scores each photo with its OWN student logit: its
+        # per-photo estimates equal the Best Cover Picker's (same photos, same rule), and
+        # photo #1's estimate is the main score.
+        prob = dict(zip(pick["ranking"]["order"], pick["ranking"]["probs"]))
+        for k, text in enumerate(up["albumTexts"]):
+            self.assertIn(f"estimate as cover {prob[k] * 100:.1f}%", text, k)
+        self.assertIn(f"estimate as cover {up['scoreProb']}", up["albumTexts"][0])
+        self.assertEqual(up["nonEmptyInnerHtml"], [])
+        # Fail closed: the v3_cover bundle never runs the student and never says so.
+        v3 = _harness(steps[:1], photos="3", weights=str(V3_COVER))[-1]
+        self.assertNotIn("Micro-CNN", v3["localPhotoStatus"])
+        # Photo Count 0: the student is gated off exactly like the photo features.
+        zero = _harness(steps[:1], photos="0")
+        self.assertNotIn("Micro-CNN", zero[-1]["localPhotoStatus"])
+        self.assertEqual(zero[0]["scoreProb"], zero[-1]["scoreProb"])
+
+    def test_model_card_renders_the_paired_v4_rows(self) -> None:
+        out = t3._dom("")
+        rows = {r[0]: r for r in out["ablationTexts"]}
+        self.assertEqual(out["ablationRows"], 2)
+        cover = rows["v3_cover re-fit in this run (paired baseline: same folds, same text logits)"]
+        student = rows["+ int8 Micro-CNN cover logit distilled from the frozen MobileNetV3-Small teacher"]
+        self.assertEqual(cover[1:], ["PlainCV not run", "--", "--", "--", "0.6895", "0.6398", "0.2230", "0.0089"])
+        self.assertEqual(student[1:], ["PlainCV not run", "--", "--", "--", "0.6907", "0.6449", "0.2227", "0.0063"])
+        self.assertIn("14993 historical listings", out["modelCardNote"])
+        self.assertIn("max shared rescuers between train and validation folds: 0", out["modelCardNote"])
+
     def test_existing_v3_flows_still_work_with_v4_scripts_loaded(self) -> None:
         snaps = _harness([{"do": "mainUpload", "files": ["a.jpg", "b_bright.jpg"]}], photos="3")
         s = snaps[-1]
@@ -1042,18 +1155,78 @@ class TestV4ShelterUX(unittest.TestCase):
 
 
 class TestV4DeploymentGuards(unittest.TestCase):
-    def test_deployed_v3_cover_bundle_untouched(self) -> None:
+    def test_deployed_bundle_is_the_promoted_t4_v4_student(self) -> None:
         raw = SHIPPED.read_bytes()
-        self.assertEqual(len(raw), 137_596)
+        self.assertEqual(len(raw), SHIPPED_BYTES)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), SHIPPED_SHA256)  # exact Kaggle T4 x2 export
+        self.assertEqual(v4.bundle_bytes(json.loads(raw)), SHIPPED_BYTES)
         shipped = json.loads(raw)
-        self.assertEqual(shipped["deployable_stage"], "v3_cover")
-        self.assertNotIn("student_cnn", shipped)
+        self.assertEqual(shipped["deployable_stage"], "v4_student")
+        self.assertEqual(shipped["schema_version"], v4.SCHEMA_VERSION)
+        self.assertEqual(shipped["verification_tag"], "KAGGLE_HISTORICAL_CSV_TRAINED_V4_CANDIDATE")
+        self.assertFalse(shipped["is_synthetic"])
+        self.assertEqual(shipped["data_source"], "kaggle_historical_csv")
+        self.assertTrue(shipped["image_features_trained"])
+        self.assertIn("student_cnn", shipped)
+        self.assertEqual(shipped["feature_names"][-1], v4.STUDENT_COL)
+        meta = shipped["metadata"]
+        self.assertEqual(meta["group_overlap"]["max_shared_rescuers_between_train_and_val"], 0)
+        self.assertEqual(meta["photo_stats"]["photos"], 46503)
+        self.assertEqual(meta["photo_stats"]["rows_with_cover"], 14652)
+        self.assertEqual(meta["photo_stats"]["photos_failed"], 0)
+        self.assertEqual(meta["photo_stats"]["rows_skipped_photo_count_zero"], 341)
+        self.assertLessEqual(meta["native_vs_export_max_abs_prob_diff"], 1e-6)
+        self.assertEqual(meta["trainer_runs"]["numpy"], 0)
+        self.assertEqual(meta["trainer_runs"]["torch_fallbacks"], 0)
+        self.assertEqual(meta["v4_gate"], {"promoted": True, "decision": "PROMOTE_V4_STUDENT", "group_auc": 0.6907,
+                                           "threshold_group_auc": 0.6895})
+        # The synced gate JSON is the same 10/10 decision, and the real paired metrics pass it again.
+        gate = json.loads((DOCS / "v4_promotion_gate.json").read_text(encoding="utf-8"))
+        self.assertIs(gate["promoted"], True)
+        self.assertEqual(gate["decision"], meta["v4_gate"]["decision"])
+        self.assertEqual(len(gate["checks"]), 10)
+        self.assertTrue(all(c["passed"] is True for c in gate["checks"]))
+        abl = meta["ablation"]
+        summary = {
+            "data_source": shipped["data_source"], "is_synthetic": shipped["is_synthetic"],
+            "teacher_present": meta["photo_stats"]["teacher_dim"] == 576,
+            "rows_with_cover": meta["photo_stats"]["rows_with_cover"],
+            "group_overlap": meta["group_overlap"]["max_shared_rescuers_between_train_and_val"],
+            "group": abl["v4_student"]["group"], "group_v3_cover": abl["v3_cover"]["group"],
+            "student_bytes": mc.student_bytes(shipped["student_cnn"]["model"]), "bundle_bytes": len(raw),
+            "parity": meta["native_vs_export_max_abs_prob_diff"], "trainer_ok": True,
+        }
+        regate = v4.promotion_gate(summary)
+        self.assertEqual(regate["checks"], gate["checks"])
+        self.assertTrue(regate["promoted"], regate)
+        # Every paired number in the synced report matches the bundle metadata.
+        report = (DOCS / "v4_cv_report.md").read_text(encoding="utf-8")
+        for stage in ("v3_cover", "v4_student"):
+            g = abl[stage]["group"]
+            row = f"| group | {g['roc_auc']:.4f} | {g['macro_f1']:.4f} | {g['brier_score']:.4f} | {g['calibration_ece']:.4f} |"
+            self.assertIn(row, report, stage)
+        self.assertIn("Student: 27072 bytes int8 JSON; bundle 157912 bytes; native vs exported max |dp| 7.201e-09", report)
+        self.assertIn("Decision: **PROMOTE_V4_STUDENT**", report)
+
+    def test_previous_v3_cover_bundle_preserved_as_fixture(self) -> None:
+        raw = V3_COVER.read_bytes()
+        self.assertEqual(len(raw), 137_596)
+        art = json.loads(raw)
+        self.assertEqual(art["deployable_stage"], "v3_cover")
+        self.assertNotIn("student_cnn", art)
         git = shutil.which("git")
         if git:
             proc = subprocess.run([git, "show", "main:competitions/petfinder-ai-fur-good/web/data/model_weights.json"],
                                   capture_output=True, cwd=str(COMPETITION_DIR))
             if proc.returncode == 0:
                 self.assertEqual(proc.stdout, raw)
+
+    def test_fallback_bundle_mirrors_the_promoted_bundle(self) -> None:
+        js = (WEB_DIR / "data" / "fallback_bundle.js").read_text(encoding="utf-8")
+        prefix = "window.__FUR_GOOD_FALLBACK__ = "
+        payload = json.loads(js[js.index(prefix) + len(prefix):].rstrip().rstrip(";"))
+        self.assertEqual(payload["model_weights"], json.loads(SHIPPED.read_text(encoding="utf-8")))
+        self.assertEqual(payload["model_weights"]["deployable_stage"], "v4_student")
 
     def test_any_deployed_student_requires_a_passed_gate(self) -> None:
         for path in (WEB_DIR / "data").glob("*.json"):

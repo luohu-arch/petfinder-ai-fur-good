@@ -53,6 +53,10 @@ GOLDEN_METRICS = {
 }
 WEB_DIR = COMPETITION_DIR / "web"
 WEIGHTS_PATH = WEB_DIR / "data" / "model_weights.json"
+# The real v3_cover bundle that web/data shipped until the v4_student promotion,
+# byte-identical to `main` (same git blob). The v2/v3 engine regression tests below
+# keep auditing it at full strength; the shipped v4 bundle is covered in test_v4.py.
+V3_COVER_FIXTURE = COMPETITION_DIR / "tests" / "fixtures" / "v3_cover_deployed_model_weights.json"
 # Real v2 bundle trained WITHOUT historical photos (image_features_trained: false);
 # keeps the heuristic-only (B1) regression path covered after the shipped bundle
 # became photo-trained.
@@ -73,7 +77,8 @@ MULTILINGUAL_DESCRIPTIONS = [
 
 
 def _load_committed() -> dict:
-    return json.loads(WEIGHTS_PATH.read_text(encoding="utf-8"))
+    """The real photo-trained v3_cover bundle (historically web/data, now a fixture)."""
+    return json.loads(V3_COVER_FIXTURE.read_text(encoding="utf-8"))
 
 
 def _write_csv(rows, path: Path) -> None:
@@ -196,7 +201,7 @@ class TestGroupSplits(unittest.TestCase):
 
 class TestCommittedV2Artifact(unittest.TestCase):
     def test_schema_size_honesty_and_no_paths(self) -> None:
-        raw = WEIGHTS_PATH.read_bytes()
+        raw = V3_COVER_FIXTURE.read_bytes()
         self.assertLessEqual(len(raw), 350_000)
         text = raw.decode("utf-8")
         self.assertIsNone(FORBIDDEN_PATH_PATTERN.search(text))
@@ -238,7 +243,7 @@ class TestCommittedV2Artifact(unittest.TestCase):
         js = (WEB_DIR / "data" / "fallback_bundle.js").read_text(encoding="utf-8")
         prefix = "window.__FUR_GOOD_FALLBACK__ = "
         payload = json.loads(js[js.index(prefix) + len(prefix) :].rstrip().rstrip(";"))
-        self.assertEqual(payload["model_weights"], _load_committed())
+        self.assertEqual(payload["model_weights"], json.loads(WEIGHTS_PATH.read_text(encoding="utf-8")))
 
     def test_counterfactual_tips_reduce_risk_and_are_sorted(self) -> None:
         art = _load_committed()
@@ -665,6 +670,15 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
         cls.art = _load_committed()
         if not cls.art["image_features_trained"]:  # pragma: no cover - guards a future untrained re-export
             raise unittest.SkipTest("shipped bundle is not photo-trained")
+        # The DOM harness loads this bundle both via fetch() and via the file:// fallback.
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.fallback = Path(cls._tmp.name) / "fallback_bundle.js"
+        cost = json.loads((WEB_DIR / "data" / "cost_summary.json").read_text(encoding="utf-8"))
+        ew.write_fallback_bundle(cls.art, cost, cls.fallback)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
 
     def test_shipped_bundle_audit(self) -> None:
         art = self.art
@@ -705,7 +719,8 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
                 self.assertNotEqual(pct(p_before), pct(p_after))
             p_count1 = vf.score_v2(dict(rec, PhotoAmt=1, image_quality=metrics), self.art, False)["urgency_probability"]
             for mode in ("ok", "fail"):
-                out = _run_dom_harness(mode, photos=photos, photos_after="1" if photos == "0" else "")
+                out = _run_dom_harness(mode, str(V3_COVER_FIXTURE), str(self.fallback), photos=photos,
+                                       photos_after="1" if photos == "0" else "")
                 key = (mode, photos)
                 self.assertEqual(out["photosBefore"], photos, key)
                 self.assertEqual(out["photosAfter"], photos, key)
@@ -775,12 +790,12 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
         if str(self.art["schema_version"]).startswith("3"):
             from src import v3_train as v3t
 
-            trained = v3t.format_v3_report(self.art, len(WEIGHTS_PATH.read_bytes()), ["provenance line"])
+            trained = v3t.format_v3_report(self.art, len(V3_COVER_FIXTURE.read_bytes()), ["provenance line"])
             self.assertIn("- provenance line", trained)
             self.assertIn("`image_features_trained: true`", trained)
             self.assertIn("`vision_distill_enabled: true`", trained)
             self.assertIn("| + cover photo quality (`-1.jpg`, v2.1 photo features) | 0.7080 |", trained)
-            self.assertIn(f"{len(WEIGHTS_PATH.read_bytes()):,} bytes", trained)
+            self.assertIn(f"{len(V3_COVER_FIXTURE.read_bytes()):,} bytes", trained)
             shipped_v3_doc = (COMPETITION_DIR / "docs" / "v3_cv_report.md").read_text(encoding="utf-8")
             self.assertEqual(
                 shipped_v3_doc.split("\n- `local_train_images_present")[1],
@@ -789,12 +804,12 @@ class TestPhotoTrainedShippedBundle(unittest.TestCase):
             historical_v2_doc = (COMPETITION_DIR / "docs" / "v2_cv_report.md").read_text(encoding="utf-8")
             self.assertIn("| + real historical image-quality features | 0.7074 |", historical_v2_doc)
         else:
-            trained = vt.format_cv_report(self.art, len(WEIGHTS_PATH.read_bytes()), ["provenance line"])
+            trained = vt.format_cv_report(self.art, len(V3_COVER_FIXTURE.read_bytes()), ["provenance line"])
             self.assertIn("- provenance line", trained)
             self.assertIn("`image_features_trained: true`", trained)
             self.assertIn("v2 columns use the photo (`full_image`) stage.", trained)
             self.assertIn("| + real historical image-quality features | 0.7074 |", trained)
-            self.assertIn(f"{len(WEIGHTS_PATH.read_bytes()):,} bytes", trained)
+            self.assertIn(f"{len(V3_COVER_FIXTURE.read_bytes()):,} bytes", trained)
             shipped_doc = (COMPETITION_DIR / "docs" / "v2_cv_report.md").read_text(encoding="utf-8")
             self.assertEqual(shipped_doc.split("\n- `local_train_images_present")[1], trained.split("\n- `local_train_images_present")[1])
         untrained = vt.format_cv_report(json.loads(UNTRAINED_FIXTURE.read_text(encoding="utf-8")), 118983)

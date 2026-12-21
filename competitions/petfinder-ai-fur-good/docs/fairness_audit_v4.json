@@ -1,0 +1,584 @@
+{
+  "data_source": "kaggle_historical_csv",
+  "dimensions": {
+    "age_band": {
+      "auc_gap": 0.0498,
+      "flagged_groups": [],
+      "groups": [
+        {
+          "brier": 0.2258,
+          "ece": 0.0138,
+          "flags": [],
+          "group": "00-03m",
+          "macro_f1": 0.584,
+          "mean_pred": 0.409,
+          "n": 7952,
+          "n_slow": 3259,
+          "observed_slow_rate": 0.4098,
+          "roc_auc": 0.6511,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2231,
+          "ece": 0.0128,
+          "flags": [],
+          "group": "04-12m",
+          "macro_f1": 0.5846,
+          "mean_pred": 0.5915,
+          "n": 4259,
+          "n_slow": 2532,
+          "observed_slow_rate": 0.5945,
+          "roc_auc": 0.6585,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2131,
+          "ece": 0.038,
+          "flags": [],
+          "group": "13-72m",
+          "macro_f1": 0.6369,
+          "mean_pred": 0.5943,
+          "n": 2518,
+          "n_slow": 1509,
+          "observed_slow_rate": 0.5993,
+          "roc_auc": 0.7009,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2156,
+          "ece": 0.0796,
+          "flags": [],
+          "group": "73m+",
+          "macro_f1": 0.6632,
+          "mean_pred": 0.5631,
+          "n": 264,
+          "n_slow": 156,
+          "observed_slow_rate": 0.5909,
+          "roc_auc": 0.6993,
+          "status": "ok"
+        }
+      ],
+      "max_ece": 0.0796,
+      "n_groups": 4,
+      "n_reported": 4,
+      "n_suppressed": 0
+    },
+    "breed1": {
+      "auc_gap": 0.1086,
+      "flagged_groups": [
+        "Domestic Long Hair",
+        "Siamese",
+        "Persian"
+      ],
+      "groups": [
+        {
+          "brier": 0.2164,
+          "ece": 0.0351,
+          "flags": [],
+          "group": "Mixed Breed",
+          "macro_f1": 0.6488,
+          "mean_pred": 0.5421,
+          "n": 5927,
+          "n_slow": 3412,
+          "observed_slow_rate": 0.5757,
+          "roc_auc": 0.7019,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2265,
+          "ece": 0.0244,
+          "flags": [],
+          "group": "Domestic Short Hair",
+          "macro_f1": 0.635,
+          "mean_pred": 0.4582,
+          "n": 3634,
+          "n_slow": 1729,
+          "observed_slow_rate": 0.4758,
+          "roc_auc": 0.6766,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2314,
+          "ece": 0.0544,
+          "flags": [],
+          "group": "other",
+          "macro_f1": 0.6179,
+          "mean_pred": 0.4957,
+          "n": 2846,
+          "n_slow": 1256,
+          "observed_slow_rate": 0.4413,
+          "roc_auc": 0.6557,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2168,
+          "ece": 0.024,
+          "flags": [],
+          "group": "Domestic Medium Hair",
+          "macro_f1": 0.6319,
+          "mean_pred": 0.4188,
+          "n": 1258,
+          "n_slow": 539,
+          "observed_slow_rate": 0.4285,
+          "roc_auc": 0.6986,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2159,
+          "ece": 0.061,
+          "flags": [],
+          "group": "Tabby",
+          "macro_f1": 0.6652,
+          "mean_pred": 0.4602,
+          "n": 342,
+          "n_slow": 155,
+          "observed_slow_rate": 0.4532,
+          "roc_auc": 0.7148,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2245,
+          "ece": 0.0578,
+          "flags": [
+            "auc_below_overall_by_>0.05"
+          ],
+          "group": "Domestic Long Hair",
+          "macro_f1": 0.5718,
+          "mean_pred": 0.3804,
+          "n": 296,
+          "n_slow": 107,
+          "observed_slow_rate": 0.3615,
+          "roc_auc": 0.6127,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2363,
+          "ece": 0.1464,
+          "flags": [
+            "auc_below_overall_by_>0.05",
+            "ece_>0.10"
+          ],
+          "group": "Siamese",
+          "macro_f1": 0.6205,
+          "mean_pred": 0.4821,
+          "n": 264,
+          "n_slow": 91,
+          "observed_slow_rate": 0.3447,
+          "roc_auc": 0.632,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2282,
+          "ece": 0.1307,
+          "flags": [
+            "auc_below_overall_by_>0.05",
+            "ece_>0.10"
+          ],
+          "group": "Persian",
+          "macro_f1": 0.5678,
+          "mean_pred": 0.4358,
+          "n": 221,
+          "n_slow": 72,
+          "observed_slow_rate": 0.3258,
+          "roc_auc": 0.6062,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2367,
+          "ece": 0.0639,
+          "flags": [],
+          "group": "Labrador Retriever",
+          "macro_f1": 0.6193,
+          "mean_pred": 0.5246,
+          "n": 205,
+          "n_slow": 95,
+          "observed_slow_rate": 0.4634,
+          "roc_auc": 0.6412,
+          "status": "ok"
+        }
+      ],
+      "max_ece": 0.1464,
+      "n_groups": 9,
+      "n_reported": 9,
+      "n_suppressed": 0
+    },
+    "breed_group": {
+      "auc_gap": 0.0281,
+      "flagged_groups": [],
+      "groups": [
+        {
+          "brier": 0.2199,
+          "ece": 0.015,
+          "flags": [],
+          "group": "mixed_or_cross",
+          "macro_f1": 0.6461,
+          "mean_pred": 0.5318,
+          "n": 8256,
+          "n_slow": 4444,
+          "observed_slow_rate": 0.5383,
+          "roc_auc": 0.6968,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2261,
+          "ece": 0.0158,
+          "flags": [],
+          "group": "single_breed",
+          "macro_f1": 0.6274,
+          "mean_pred": 0.4492,
+          "n": 6737,
+          "n_slow": 3012,
+          "observed_slow_rate": 0.4471,
+          "roc_auc": 0.6687,
+          "status": "ok"
+        }
+      ],
+      "max_ece": 0.0158,
+      "n_groups": 2,
+      "n_reported": 2,
+      "n_suppressed": 0
+    },
+    "rescuer_volume": {
+      "auc_gap": 0.0713,
+      "flagged_groups": [],
+      "groups": [
+        {
+          "brier": 0.2259,
+          "ece": 0.0188,
+          "flags": [],
+          "group": "2-5 listings",
+          "macro_f1": 0.6349,
+          "mean_pred": 0.4906,
+          "n": 3836,
+          "n_slow": 1876,
+          "observed_slow_rate": 0.4891,
+          "roc_auc": 0.679,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2243,
+          "ece": 0.0603,
+          "flags": [],
+          "group": "1 listing",
+          "macro_f1": 0.6313,
+          "mean_pred": 0.526,
+          "n": 3783,
+          "n_slow": 2218,
+          "observed_slow_rate": 0.5863,
+          "roc_auc": 0.6745,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2204,
+          "ece": 0.0443,
+          "flags": [],
+          "group": "6-20 listings",
+          "macro_f1": 0.6451,
+          "mean_pred": 0.468,
+          "n": 3015,
+          "n_slow": 1293,
+          "observed_slow_rate": 0.4289,
+          "roc_auc": 0.6881,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2136,
+          "ece": 0.0402,
+          "flags": [],
+          "group": "21-100 listings",
+          "macro_f1": 0.6715,
+          "mean_pred": 0.4902,
+          "n": 2725,
+          "n_slow": 1287,
+          "observed_slow_rate": 0.4723,
+          "roc_auc": 0.7232,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2308,
+          "ece": 0.0343,
+          "flags": [],
+          "group": "101+ listings",
+          "macro_f1": 0.6139,
+          "mean_pred": 0.4885,
+          "n": 1634,
+          "n_slow": 782,
+          "observed_slow_rate": 0.4786,
+          "roc_auc": 0.6519,
+          "status": "ok"
+        }
+      ],
+      "max_ece": 0.0603,
+      "n_groups": 5,
+      "n_reported": 5,
+      "n_suppressed": 0
+    },
+    "species": {
+      "auc_gap": 0.0177,
+      "flagged_groups": [],
+      "groups": [
+        {
+          "brier": 0.221,
+          "ece": 0.0189,
+          "flags": [],
+          "group": "Dog",
+          "macro_f1": 0.6453,
+          "mean_pred": 0.5319,
+          "n": 8132,
+          "n_slow": 4363,
+          "observed_slow_rate": 0.5365,
+          "roc_auc": 0.6936,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2247,
+          "ece": 0.0114,
+          "flags": [],
+          "group": "Cat",
+          "macro_f1": 0.6317,
+          "mean_pred": 0.4505,
+          "n": 6861,
+          "n_slow": 3093,
+          "observed_slow_rate": 0.4508,
+          "roc_auc": 0.6759,
+          "status": "ok"
+        }
+      ],
+      "max_ece": 0.0189,
+      "n_groups": 2,
+      "n_reported": 2,
+      "n_suppressed": 0
+    },
+    "state": {
+      "auc_gap": 0.1265,
+      "flagged_groups": [
+        "Perak",
+        "Negeri Sembilan",
+        "Melaka",
+        "Kedah",
+        "Pahang"
+      ],
+      "groups": [
+        {
+          "brier": 0.2227,
+          "ece": 0.0159,
+          "flags": [],
+          "group": "Selangor",
+          "macro_f1": 0.6416,
+          "mean_pred": 0.4887,
+          "n": 8714,
+          "n_slow": 4156,
+          "observed_slow_rate": 0.4769,
+          "roc_auc": 0.6885,
+          "status": "ok"
+        },
+        {
+          "brier": 0.223,
+          "ece": 0.0253,
+          "flags": [],
+          "group": "Kuala Lumpur",
+          "macro_f1": 0.6481,
+          "mean_pred": 0.4967,
+          "n": 3845,
+          "n_slow": 1923,
+          "observed_slow_rate": 0.5001,
+          "roc_auc": 0.6916,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2169,
+          "ece": 0.084,
+          "flags": [],
+          "group": "Pulau Pinang",
+          "macro_f1": 0.6601,
+          "mean_pred": 0.5064,
+          "n": 843,
+          "n_slow": 497,
+          "observed_slow_rate": 0.5896,
+          "roc_auc": 0.7196,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2241,
+          "ece": 0.075,
+          "flags": [],
+          "group": "Johor",
+          "macro_f1": 0.6055,
+          "mean_pred": 0.5157,
+          "n": 507,
+          "n_slow": 235,
+          "observed_slow_rate": 0.4635,
+          "roc_auc": 0.6874,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2322,
+          "ece": 0.0798,
+          "flags": [
+            "auc_below_overall_by_>0.05"
+          ],
+          "group": "Perak",
+          "macro_f1": 0.6272,
+          "mean_pred": 0.5464,
+          "n": 420,
+          "n_slow": 258,
+          "observed_slow_rate": 0.6143,
+          "roc_auc": 0.6355,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2169,
+          "ece": 0.106,
+          "flags": [
+            "ece_>0.10"
+          ],
+          "group": "Negeri Sembilan",
+          "macro_f1": 0.6937,
+          "mean_pred": 0.51,
+          "n": 253,
+          "n_slow": 150,
+          "observed_slow_rate": 0.5929,
+          "roc_auc": 0.7252,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2099,
+          "ece": 0.1462,
+          "flags": [
+            "ece_>0.10"
+          ],
+          "group": "Melaka",
+          "macro_f1": 0.6547,
+          "mean_pred": 0.5495,
+          "n": 137,
+          "n_slow": 92,
+          "observed_slow_rate": 0.6715,
+          "roc_auc": 0.6879,
+          "status": "ok"
+        },
+        {
+          "brier": 0.2293,
+          "ece": 0.1046,
+          "flags": [
+            "ece_>0.10"
+          ],
+          "group": "Kedah",
+          "macro_f1": 0.6265,
+          "mean_pred": 0.4809,
+          "n": 110,
+          "n_slow": 59,
+          "observed_slow_rate": 0.5364,
+          "roc_auc": 0.6746,
+          "status": "ok"
+        },
+        {
+          "brier": 0.206,
+          "ece": 0.1391,
+          "flags": [
+            "ece_>0.10"
+          ],
+          "group": "Pahang",
+          "macro_f1": 0.6637,
+          "mean_pred": 0.404,
+          "n": 85,
+          "n_slow": 39,
+          "observed_slow_rate": 0.4588,
+          "roc_auc": 0.762,
+          "status": "ok"
+        },
+        {
+          "brier": null,
+          "ece": null,
+          "flags": [],
+          "group": "Terengganu",
+          "macro_f1": null,
+          "mean_pred": null,
+          "n": 26,
+          "n_slow": 15,
+          "observed_slow_rate": null,
+          "roc_auc": null,
+          "status": "insufficient_sample"
+        },
+        {
+          "brier": null,
+          "ece": null,
+          "flags": [],
+          "group": "Sabah",
+          "macro_f1": null,
+          "mean_pred": null,
+          "n": 22,
+          "n_slow": 12,
+          "observed_slow_rate": null,
+          "roc_auc": null,
+          "status": "insufficient_sample"
+        },
+        {
+          "brier": null,
+          "ece": null,
+          "flags": [],
+          "group": "Kelantan",
+          "macro_f1": null,
+          "mean_pred": null,
+          "n": 15,
+          "n_slow": 7,
+          "observed_slow_rate": null,
+          "roc_auc": null,
+          "status": "insufficient_sample"
+        },
+        {
+          "brier": null,
+          "ece": null,
+          "flags": [],
+          "group": "Sarawak",
+          "macro_f1": null,
+          "mean_pred": null,
+          "n": 13,
+          "n_slow": 11,
+          "observed_slow_rate": null,
+          "roc_auc": null,
+          "status": "insufficient_sample"
+        },
+        {
+          "brier": null,
+          "ece": null,
+          "flags": [],
+          "group": "Labuan",
+          "macro_f1": null,
+          "mean_pred": null,
+          "n": 3,
+          "n_slow": 2,
+          "observed_slow_rate": null,
+          "roc_auc": null,
+          "status": "insufficient_sample"
+        }
+      ],
+      "max_ece": 0.1462,
+      "n_groups": 14,
+      "n_reported": 9,
+      "n_suppressed": 5
+    }
+  },
+  "guards": {
+    "auc_gap_flag": 0.05,
+    "ece_bins": 10,
+    "ece_flag": 0.1,
+    "min_class_for_auc": 5,
+    "min_samples": 50,
+    "threshold": 0.5
+  },
+  "n_records": 14993,
+  "overall": {
+    "brier": 0.2227,
+    "ece": 0.0146,
+    "macro_f1": 0.6449,
+    "mean_pred": 0.4947,
+    "n": 14993,
+    "n_slow": 7456,
+    "observed_slow_rate": 0.4973,
+    "roc_auc": 0.6907,
+    "status": "ok"
+  },
+  "prediction_source": "external OOF file oof_predictions.csv",
+  "schema": "fairness_audit/1.0",
+  "tag": "offline_audit"
+}

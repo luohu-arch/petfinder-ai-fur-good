@@ -11,8 +11,10 @@
  * Zero uploads and zero network requests: files are read with FileReader / blob
  * URLs inside the page, every value is rendered with textContent, and the CSV
  * export neutralizes spreadsheet formulas. The v4 Micro-CNN student is used only
- * if the loaded bundle carries it AND records a passed promotion gate; otherwise
- * the page says it is experimental / pending the Kaggle T4 gate.
+ * if the loaded bundle carries it AND records a passed promotion gate (the shipped
+ * v4_student bundle does: PROMOTE_V4_STUDENT, GroupCV AUC 0.6907 > 0.6895); otherwise
+ * the page says it is experimental / pending the Kaggle T4 gate and never runs it.
+ * studentLogit() is shared with app.js so the main cover upload uses the same rule.
  * Code: MIT License.
  */
 "use strict";
@@ -60,7 +62,7 @@
       "bcp.status_pending":
         "Scores come from the deployed v3_cover model (cover-photo quality features). The v4 Micro-CNN student is experimental: it is pending the Kaggle T4 RescuerID GroupCV gate (must strictly exceed 0.6895) and does not change any score here.",
       "bcp.status_active":
-        "Micro-CNN student active: this bundle passed the T4 RescuerID GroupCV gate (AUC {auc} > 0.6895); each photo's 64x64 student logit joins the photo-quality features.",
+        "Micro-CNN student active: this bundle passed the T4 RescuerID GroupCV gate (AUC {auc} > 0.6895; same-fold v3_cover {base}); each photo's 64x64 student logit joins the photo-quality features.",
       "bcp.count_zero":
         "Photo Count is 0, so the model ignores photos (every Photo Count 0 training listing had no photo). Ranking uses heuristic photo quality only; set Photo Count to 1 or more to see the model-estimated lift.",
       "bcp.untrained": "The loaded model was trained without photos, so ranking uses heuristic photo quality only.",
@@ -127,7 +129,7 @@
       "bcp.status_pending":
         "Skor datang daripada model v3_cover yang sedang digunakan (ciri kualiti foto muka depan). Pelajar Micro-CNN v4 masih eksperimen: ia menunggu ujian GroupCV RescuerID pada Kaggle T4 (mesti melebihi 0.6895) dan tidak mengubah sebarang skor di sini.",
       "bcp.status_active":
-        "Pelajar Micro-CNN aktif: model ini lulus ujian GroupCV RescuerID T4 (AUC {auc} > 0.6895); logit pelajar 64x64 bagi setiap foto ditambah kepada ciri kualiti foto.",
+        "Pelajar Micro-CNN aktif: model ini lulus ujian GroupCV RescuerID T4 (AUC {auc} > 0.6895; v3_cover lipatan sama {base}); logit pelajar 64x64 bagi setiap foto ditambah kepada ciri kualiti foto.",
       "bcp.count_zero":
         "Bilangan Foto ialah 0, jadi model mengabaikan foto (setiap iklan latihan dengan 0 foto memang tiada foto). Kedudukan hanya berdasarkan kualiti foto heuristik; tetapkan Bilangan Foto kepada 1 atau lebih untuk melihat anggaran model.",
       "bcp.untrained": "Model yang dimuat dilatih tanpa foto, jadi kedudukan hanya berdasarkan kualiti foto heuristik.",
@@ -325,7 +327,9 @@
       auc > GATE_AUC &&
       Array.isArray(w.feature_names) &&
       w.feature_names.indexOf("student_cnn_logit") >= 0;
-    return { active, auc };
+    const abl = w && w.metadata && w.metadata.ablation;
+    const baseRaw = abl && abl.v3_cover && abl.v3_cover.group ? Number(abl.v3_cover.group.roc_auc) : NaN;
+    return { active, auc, base: Number.isFinite(baseRaw) ? baseRaw : null };
   }
 
   let decodedFor = null;
@@ -341,6 +345,18 @@
       decodedFor = w;
     }
     return decodedModel;
+  }
+
+  /** Student logit for one decoded image, or null (gate not passed, no model, decode error). */
+  function studentLogit(img, w) {
+    const model = studentModel(w);
+    if (!model) return null;
+    try {
+      const logit = root.FurGoodMicroCNN.forward(model, root.FurGoodMicroCNN.imageElementToPixels64(img)).logit;
+      return Number.isFinite(logit) ? logit : null;
+    } catch (_err) {
+      return null;
+    }
   }
 
   function photoWarnings(metrics, w) {
@@ -365,7 +381,9 @@
     const el = byId("bcp-model-status");
     if (!el) return;
     const st = studentStatus(weights());
-    el.textContent = st.active ? fmt("bcp.status_active", { auc: st.auc.toFixed(4) }) : t("bcp.status_pending");
+    el.textContent = st.active
+      ? fmt("bcp.status_active", { auc: st.auc.toFixed(4), base: st.base === null ? "n/a" : st.base.toFixed(4) })
+      : t("bcp.status_pending");
   }
 
   function loadPickerPhoto(file) {
@@ -376,9 +394,7 @@
         try {
           const buf = root.FurGoodV2.imageElementToRgb(img, 64);
           const metrics = root.FurGoodV2.computeImageQuality(buf.rgb, buf.width, buf.height, buf.origWidth, buf.origHeight);
-          const model = studentModel(weights());
-          let logit = null;
-          if (model) logit = root.FurGoodMicroCNN.forward(model, root.FurGoodMicroCNN.imageElementToPixels64(img)).logit;
+          const logit = studentLogit(img, weights());
           resolve({ name: String(file.name || "photo"), url, metrics, logit });
         } catch (_err) {
           URL.revokeObjectURL(url);
@@ -837,7 +853,7 @@
   const api = {
     STRINGS, UI_TEXT, FORMULA_LEADS, GATE_AUC,
     t, fmt, setLanguage, getLanguage: () => lang,
-    studentStatus, rankCovers, parseCsv, rowsToRecords, guardCell, triageCsv,
+    studentStatus, studentLogit, rankCovers, parseCsv, rowsToRecords, guardCell, triageCsv,
     handlePickerFiles, handleCsvFile, triageText, downloadTriage, SAMPLE_CSV,
     state: { picker, triage },
   };

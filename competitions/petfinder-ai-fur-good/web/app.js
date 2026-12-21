@@ -506,6 +506,8 @@ if (typeof document !== "undefined") {
     }
     if (state.album.length > 0) {
       record.photo_album = state.album.map((p) => Object.assign({}, p.metrics));
+      // v4 bundles read the cover's (Photo #1) student logit; v2/v3 bundles ignore it.
+      if (Number.isFinite(state.album[0].logit)) record.student_cnn_logit = state.album[0].logit;
     }
     return record;
   }
@@ -605,8 +607,29 @@ if (typeof document !== "undefined") {
     }
 
     renderRewriteCoach(v2 ? res.rewrite_suggestions || [] : []);
-    renderAlbum(v2 ? res.cover_recommendation || null : null);
+    renderAlbum(v2 ? studentCoverRecommendation(record, res.cover_recommendation || null) : null);
     updateCareCard();
+  }
+
+  // v4: with a gate-passed student bundle each candidate cover must be scored with its
+  // OWN Micro-CNN logit (the engine's recommender only sees photo-quality metrics), so
+  // re-rank with FurGoodV4.rankCovers (same ordering rule) and keep the engine's shape.
+  function studentCoverRecommendation(record, reco) {
+    const v4 = window.FurGoodV4;
+    if (!reco || !v4 || !v4.studentStatus(state.weights).active || reco.candidates.length !== state.album.length) return reco;
+    const ranked = v4.rankCovers(record, state.album, state.weights);
+    const prob = {};
+    for (const c of ranked.ranked) prob[c.index] = c.probability;
+    const candidates = reco.candidates.map((c, k) => ({ index: k, quality: c.quality, probability: prob[k] }));
+    const best = ranked.best.index;
+    return {
+      scoring_active: ranked.scoring_active,
+      current_index: 0,
+      best_index: best,
+      quality_lift: candidates[best].quality - candidates[0].quality,
+      probability_delta: ranked.scoring_active ? candidates[best].probability - candidates[0].probability : null,
+      candidates,
+    };
   }
 
   const LANG_NAMES = { en: "English", ms: "Malay", zh: "Chinese" };
@@ -1019,7 +1042,9 @@ if (typeof document !== "undefined") {
           const t0 = performance.now();
           const buf = window.FurGoodV2.imageElementToRgb(img, 64);
           const metrics = window.FurGoodV2.computeImageQuality(buf.rgb, buf.width, buf.height, buf.origWidth, buf.origHeight);
-          resolve({ metrics, url, name: String(file.name || "photo"), ms: performance.now() - t0, w: buf.origWidth, h: buf.origHeight });
+          // v4: int8 Micro-CNN cover logit, only when the loaded bundle passed the T4 gate (fail-closed: null).
+          const logit = window.FurGoodV4 && state.weights ? window.FurGoodV4.studentLogit(img, state.weights) : null;
+          resolve({ metrics, url, name: String(file.name || "photo"), ms: performance.now() - t0, w: buf.origWidth, h: buf.origHeight, logit });
         } catch (_err) {
           URL.revokeObjectURL(url);
           resolve(null);
@@ -1083,9 +1108,13 @@ if (typeof document !== "undefined") {
       photoCount === 0 && !trained ? " Want Photo Count to include this photo? Update the Photo Count field yourself." : "";
     const ms = loaded.reduce((acc, p) => acc + p.ms, 0);
     const what = loaded.length === 1 ? `${loaded[0].w}x${loaded[0].h}` : `${loaded.length} photos; #1 is the cover`;
+    const studentMsg =
+      Number.isFinite(loaded[0].logit) && trained && photoCount > 0
+        ? ` int8 Micro-CNN cover logit ${loaded[0].logit.toFixed(3)} (v4 student, gate passed).`
+        : "";
     statusEl.textContent = `Analyzed locally in ${ms.toFixed(1)} ms (${what}, nothing uploaded). ${
       trained ? (photoCount === 0 ? countZeroMsg : trainedMsg) : "Heuristic coaching only; adoption-risk estimate unchanged."
-    }${nudge}${batchNote}`;
+    }${studentMsg}${nudge}${batchNote}`;
     renderPhotoMeters(state.photoMetrics);
     renderPrediction();
     // v4.1: tell add-ons (judge_v41.js action card) that async photo scoring finished.

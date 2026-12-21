@@ -187,8 +187,8 @@
               </div>
               <div id="img-trained-note" class="banner banner-info banner-compact hidden">
                 <strong>Photo-trained model:</strong> the loaded model learned photo-quality features from each historical
-                listing's first valid photo (<code>image_features_trained: true</code>; shipped <code>v3_cover</code> bundle:
-                14,652 of 14,993 listings from the Kaggle GPU T4 x2 run). With Photo Count 1 or more, your photo's meters update the estimate live;
+                listing's first valid photo (<code>image_features_trained: true</code>; shipped <code>v4_student</code> bundle:
+                14,652 of 14,993 listings from the Kaggle GPU T4 x2 run, plus the int8 Micro-CNN logit of the cover photo). With Photo Count 1 or more, your photo's meters update the estimate live;
                 without an upload, the training-median photo quality is used. With Photo Count 0 the model ignores photo
                 metrics (every Photo Count 0 training listing had no photo), so the meters are shown but the estimate does
                 not change. Uploading never edits Photo Count.
@@ -253,7 +253,7 @@
       <div class="card">
         <h2 id="h-bcp">6. Best Cover Picker (2-5 photos, zero upload)</h2>
         <p class="subtitle" id="bcp-intro">Compare 2-5 candidate photos of the same pet. Each one is scored as the cover (Photo #1) with the loaded model and this listing's form fields; photos never leave your device.</p>
-        <div class="banner banner-info banner-compact" id="bcp-model-status" role="status">Scores come from the deployed v3_cover model (cover-photo quality features). The v4 Micro-CNN student is experimental: it is pending the Kaggle T4 RescuerID GroupCV gate (must strictly exceed 0.6895) and does not change any score here.</div>
+        <div class="banner banner-info banner-compact" id="bcp-model-status" role="status">Checking whether the loaded bundle passed the Kaggle T4 RescuerID GroupCV gate (must strictly exceed 0.6895) before the Micro-CNN student runs.</div>
         <div class="bcp-drop" id="bcp-drop" role="button" tabindex="0" aria-describedby="bcp-intro">
           <span id="bcp-drop-text">Drop 2-5 photos here, or click / press Enter to choose</span>
         </div>

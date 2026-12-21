@@ -30,7 +30,17 @@ WEB_DIR = COMPETITION_DIR / "web"
 DOCS = COMPETITION_DIR / "docs"
 JUDGE_JS = WEB_DIR / "judge_v41.js"
 V41_HARNESS = COMPETITION_DIR / "tests" / "js" / "v41_harness.js"
-PLACEHOLDER = "[PENDING_REAL_T4_RUN]"
+# Built from parts so this file itself never contains the literal placeholder token.
+PLACEHOLDER = "[PENDING_" + "REAL_T4_RUN]"
+T4_ARTIFACTS = ("v4_cv_report.md", "v4_promotion_gate.json", "fairness_audit_v4.json", "fairness_audit_v4.md")
+
+
+def _artifact_numbers() -> set:
+    """Every decimal printed by the real T4 artifacts (plus the v3 report for the old bundle)."""
+    nums = set()
+    for name in T4_ARTIFACTS + ("v3_cv_report.md",):
+        nums.update(re.findall(r"\d+\.\d+", (DOCS / name).read_text(encoding="utf-8")))
+    return nums
 
 
 def _rows(spec):
@@ -262,9 +272,10 @@ class TestCostCalculator(unittest.TestCase):
         self.assertIn("no print service, merchandise, warehousing or shipping", d["ui"]["action-intro"][0])
         for doc in ("v4_writeup_draft.md", "v4_video_storyboard.md"):
             self.assertNotRegex((DOCS / doc).read_text(encoding="utf-8"), r"Printable|[Pp]rint or save|print preview")
-        self.assertIn("v3_cover deployed", d["s"]["en"]["calc.edge"])
-        self.assertIn("Micro-CNN gated", d["s"]["en"]["calc.edge"])
-        self.assertIn("v3_cover", d["s"]["bm"]["calc.edge"])
+        self.assertIn("v4_student deployed", d["s"]["en"]["calc.edge"])
+        self.assertIn("Micro-CNN gate passed", d["s"]["en"]["calc.edge"])
+        self.assertIn("v4_student", d["s"]["bm"]["calc.edge"])
+        self.assertIn("lulus get", d["s"]["bm"]["calc.edge"])
 
     def test_action_card_builds_from_form_en_bm(self) -> None:
         snaps = _judge([{"do": "card"}, {"do": "lang", "to": "bm"}, {"do": "card"}, {"do": "savePdf"}])
@@ -312,25 +323,91 @@ class TestV41WebHygiene(unittest.TestCase):
 
 
 class TestV41Docs(unittest.TestCase):
-    def test_writeup_is_fail_closed_and_under_1500_words(self) -> None:
+    def test_no_placeholder_left_anywhere_in_the_competition(self) -> None:
+        for path in COMPETITION_DIR.rglob("*"):
+            if path.is_file() and path.suffix in {".md", ".py", ".js", ".html", ".json", ".ipynb", ".css", ".txt"}:
+                self.assertNotIn(PLACEHOLDER, path.read_text(encoding="utf-8", errors="replace"), str(path.name))
+
+    def test_synced_t4_artifacts_agree_and_hold_no_private_data(self) -> None:
+        fair = json.loads((DOCS / "fairness_audit_v4.json").read_text(encoding="utf-8"))
+        report = (DOCS / "v4_cv_report.md").read_text(encoding="utf-8")
+        ov = fair["overall"]
+        self.assertEqual((fair["n_records"], fair["data_source"], fair["schema"]), (14993, "kaggle_historical_csv", fa.SCHEMA))
+        # Same OOF predictions: the audit's overall AUC / Macro-F1 / Brier equal the report's v4 row.
+        self.assertIn(f"| group | {ov['roc_auc']:.4f} | {ov['macro_f1']:.4f} | {ov['brier']:.4f} |", report)
+        md = (DOCS / "fairness_audit_v4.md").read_text(encoding="utf-8")
+        self.assertIn(f"Overall: ROC-AUC {ov['roc_auc']:.4f}, Macro-F1 {ov['macro_f1']:.4f}, Brier {ov['brier']:.4f}, "
+                      f"ECE {ov['ece']:.4f}", md)
+        self.assertEqual(fair["guards"]["ece_bins"], 10)
+        for name in T4_ARTIFACTS:
+            text = (DOCS / name).read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"/Users/|/home/|/kaggle/|C:\\", name)
+            self.assertNotRegex(text, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}", name)
+            self.assertNotRegex(text, r"\b[0-9a-f]{32}\b", name)  # RescuerID / PetID hashes
+        git = shutil.which("git")
+        if git:
+            tracked = subprocess.run([git, "ls-files"], cwd=str(COMPETITION_DIR), capture_output=True, text=True, check=True).stdout
+            for banned in ("oof_predictions.csv", "train.csv"):
+                self.assertNotIn(banned, [Path(p).name for p in tracked.splitlines()])
+
+    def test_writeup_quotes_the_real_t4_run_verbatim_and_is_under_1500_words(self) -> None:
         text = (DOCS / "v4_writeup_draft.md").read_text(encoding="utf-8")
         words = len(re.findall(r"\S+", text))
         self.assertLessEqual(words, 1500)
-        self.assertGreaterEqual(text.count(PLACEHOLDER), 8)
-        # The only numbers allowed next to v4 metrics are the placeholder; the deployed
-        # v3_cover gate and repo constants are allowed verbatim.
-        for m in re.finditer(r"(?i)v4[^\n]{0,60}?(0\.\d{3,})", text):
-            self.assertEqual(m.group(1), "0.6895", m.group(0))
+        self.assertNotIn(PLACEHOLDER, text)
+        gate = json.loads((DOCS / "v4_promotion_gate.json").read_text(encoding="utf-8"))
+        fair = json.loads((DOCS / "fairness_audit_v4.json").read_text(encoding="utf-8"))
+        report = (DOCS / "v4_cv_report.md").read_text(encoding="utf-8")
+        rows = re.findall(r"\| group \| (0\.\d{4}) \| (0\.\d{4}) \| (0\.\d{4}) \| (0\.\d{4}) \|", report)
+        self.assertEqual(len(rows), 2)
+        (v3_auc, v3_f1, v3_brier, v3_ece), (v4_auc, v4_f1, v4_brier, v4_ece) = rows
+        # The paired table is copied cell for cell from the report.
+        for label, a, b in (("ROC-AUC", v3_auc, v4_auc), ("Macro-F1", v3_f1, v4_f1), ("Brier", v3_brier, v4_brier),
+                            ("ECE (5 bins, report)", v3_ece, v4_ece)):
+            self.assertIn(f"| {label} | {a} | {b} |", text)
+        self.assertIn(f"**{gate['decision']}**", text)
+        self.assertIn(f"{sum(c['passed'] for c in gate['checks'])} of {len(gate['checks'])} checks passed", text)
+        self.assertIn("| Listings with a decoded cover | 14,652 | 14,652 |", text)
+        self.assertIn("| Exported student bytes | n/a | 27,072 |", text)
+        self.assertIn("| Full bundle bytes | n/a | 157,912 |", text)
+        # The audit's 10-bin ECE and the report's 5-bin ECE are both stated and explained.
+        ov = fair["overall"]
+        self.assertIn(f"| Overall GroupCV ROC-AUC / ECE (10 bins) | {ov['roc_auc']:.4f} / {ov['ece']:.4f} |", text)
+        self.assertIn("5 equal-width bins", text)
+        # Every flagged and every suppressed subgroup is named honestly.
+        for dim in fair["dimensions"].values():
+            for g in dim["flagged_groups"]:
+                self.assertIn(g, text)
+            for g in dim["groups"]:
+                if g["status"] == "insufficient_sample":
+                    self.assertIn(g["group"], text)
+        # Every 4-decimal metric in the writeup is printed by a real artifact (or is the
+        # paired AUC difference); nothing is typed from memory.
+        allowed = _artifact_numbers() | {f"{float(v4_auc) - float(v3_auc):.4f}"}
+        for num in re.findall(r"(?<![\d.$])0\.\d{4}(?!\d)", text):  # $ prices are not metrics
+            self.assertIn(num, allowed, num)
 
-    def test_storyboard_is_150_seconds_and_fail_closed(self) -> None:
+    def test_storyboard_is_150_seconds_and_quotes_the_real_run(self) -> None:
         text = (DOCS / "v4_video_storyboard.md").read_text(encoding="utf-8")
-        self.assertIn(PLACEHOLDER, text)
+        self.assertNotIn(PLACEHOLDER, text)
+        gate = json.loads((DOCS / "v4_promotion_gate.json").read_text(encoding="utf-8"))
+        fair = json.loads((DOCS / "fairness_audit_v4.json").read_text(encoding="utf-8"))
+        self.assertIn(gate["decision"], text)
+        self.assertIn(f"{fair['overall']['roc_auc']:.4f} GroupCV ROC-AUC against {gate['threshold_group_auc']:.4f}", text)
+        self.assertIn(f"10-bin ECE {fair['overall']['ece']:.4f}", text)
+        for dim in fair["dimensions"].values():
+            for g in dim["flagged_groups"]:
+                self.assertIn(g, text)
+        allowed = _artifact_numbers()
+        for num in re.findall(r"(?<![\d.$])0\.\d{4}(?!\d)", text):  # $ prices are not metrics
+            self.assertIn(num, allowed, num)
         ends = [int(a) * 60 + int(b) for a, b in re.findall(r"\| \d+:\d\d-(\d+):(\d\d) \|", text)]
         self.assertTrue(ends)
         self.assertEqual(max(ends), 150)
 
     def test_no_pii_or_local_paths_in_new_files(self) -> None:
-        files = [DOCS / "v4_writeup_draft.md", DOCS / "v4_video_storyboard.md", JUDGE_JS,
+        files = [DOCS / "v4_writeup_draft.md", DOCS / "v4_video_storyboard.md", JUDGE_JS, DOCS / "v4_cv_report.md",
+                 DOCS / "fairness_audit_v4.md", DOCS / "fairness_audit_v4.json", DOCS / "v4_promotion_gate.json",
                  COMPETITION_DIR / "src" / "fairness_audit.py", V41_HARNESS]
         for f in files:
             text = f.read_text(encoding="utf-8")

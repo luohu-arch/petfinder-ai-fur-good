@@ -48,7 +48,7 @@
 
   const STRINGS = {
     en: {
-      "calc.edge": "Static browser edge bundle (v3_cover deployed; Micro-CNN gated)",
+      "calc.edge": "Static browser edge bundle (v4_student deployed; Micro-CNN gate passed)",
       "calc.gpu": "Server GPU API (always-on)",
       "calc.vlm": "Cloud VLM API (per call)",
       "calc.note.ok": "{pets} pets / month = {inf} photo inferences / month.",
@@ -83,7 +83,7 @@
       "card.footer": "Made in this browser on {date}. Nothing was uploaded. Risk and tips are model estimates, not guarantees; check every care fact before publishing.",
     },
     bm: {
-      "calc.edge": "Pakej tepi pelayar statik (v3_cover kini; Micro-CNN selepas lulus get)",
+      "calc.edge": "Pakej tepi pelayar statik (v4_student kini; Micro-CNN lulus get)",
       "calc.gpu": "API GPU pelayan (sentiasa hidup)",
       "calc.vlm": "API VLM awan (setiap panggilan)",
       "calc.note.ok": "{pets} haiwan sebulan = {inf} inferens foto sebulan.",
@@ -133,8 +133,8 @@
     "th-calc-total": ["Total / mo", "Jumlah / bulan"],
     "h-calc-formula": ["Formula breakdown", "Pecahan formula"],
     "calc-disclaimer": [
-      "Illustrative assumptions, not quotes: the GPU rate ($0.35 / hour) and VLM token prices are placeholders to replace with your provider's current prices. Hosting for the web page itself is excluded from all three rows. The edge row is today's in-browser v3_cover scoring, and the int8 Micro-CNN student only after it passes the Kaggle T4 GroupCV gate; both run on the device.",
-      "Andaian ilustrasi, bukan sebut harga: kadar GPU ($0.35 sejam) dan harga token VLM ialah nilai sementara untuk diganti dengan harga semasa pembekal anda. Hos untuk halaman web itu sendiri tidak dimasukkan dalam ketiga-tiga baris. Baris tepi ialah penilaian v3_cover dalam pelayar hari ini, dan pelajar Micro-CNN int8 hanya selepas ia lulus get GroupCV Kaggle T4; kedua-duanya berjalan pada peranti.",
+      "Illustrative assumptions, not quotes: the GPU rate ($0.35 / hour) and VLM token prices are placeholders to replace with your provider's current prices. Hosting for the web page itself is excluded from all three rows. The edge row is today's in-browser v4_student scoring: the v3_cover features plus the int8 Micro-CNN student, which passed the Kaggle T4 GroupCV gate (0.6907 > 0.6895); both run on the device.",
+      "Andaian ilustrasi, bukan sebut harga: kadar GPU ($0.35 sejam) dan harga token VLM ialah nilai sementara untuk diganti dengan harga semasa pembekal anda. Hos untuk halaman web itu sendiri tidak dimasukkan dalam ketiga-tiga baris. Baris tepi ialah penilaian v4_student dalam pelayar hari ini: ciri v3_cover serta pelajar Micro-CNN int8, yang lulus get GroupCV Kaggle T4 (0.6907 > 0.6895); kedua-duanya berjalan pada peranti.",
     ],
     "h-action": ["9. Shelter Action Card (Save as PDF)", "9. Kad Tindakan Perlindungan (Simpan sebagai PDF)"],
     "action-intro": [

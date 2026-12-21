@@ -1,10 +1,16 @@
 # v4 Design & Promotion Gate: int8 Micro-CNN Student + Shelter Impact UX
 
-> Status: **experimental, pending one real Kaggle GPU T4 x2 run.** The deployed
-> browser model is still the promoted `v3_cover` bundle (`web/data/model_weights.json`,
-> 137,596 bytes, PlainCV 0.7080 / RescuerID GroupCV **0.6895**), and it is
-> byte-identical to `main`. Every number in this document marked *synthetic* comes from
-> offline CPU verification on generated data and is **not** a competition result.
+> Status: **promoted after the real Kaggle GPU T4 x2 run.** The gate decided
+> `PROMOTE_V4_STUDENT` with 10 of 10 checks passed (`docs/v4_promotion_gate.json`), and
+> `web/data/model_weights.json` is now the `v4_student` bundle (157,912 bytes; student
+> 27,072 bytes int8 JSON; native vs exported max |dp| 7.201e-09). Paired RescuerID
+> GroupCV on the same folds and text logits (`docs/v4_cv_report.md`): `v3_cover`
+> ROC-AUC 0.6895 / Macro-F1 0.6398 / Brier 0.2230 / ECE 0.0089 -> `v4_student` 0.6907 /
+> 0.6449 / 0.2227 / 0.0063 (5-bin ECE; the 10-bin subgroup audit in
+> `docs/fairness_audit_v4.md` gives 0.0146 for the same predictions). The previous
+> `v3_cover` bundle (137,596 bytes, PlainCV 0.7080 / GroupCV 0.6895) is on `main` and in
+> git history. Every number in this document marked *synthetic* comes from offline CPU
+> verification on generated data and is **not** a competition result.
 
 License: documentation CC BY 4.0, code MIT.
 
@@ -75,7 +81,7 @@ per GPU (thread pool); the teacher embeds on `cuda:0`.
 The notebook writes a deployable `web_data_v4/model_weights.json` **only if every check
 passes**; a missing, non-numeric, NaN or boolean value fails its check, and any pipeline
 exception rejects promotion. Otherwise only `v4_candidate/v4_promotion_gate.json` and
-`v4_cv_report.md` are written, and `v3_cover` stays deployed.
+`v4_cv_report.md` are written, and the previous bundle stays deployed.
 
 | Check | Rule |
 |---|---|
@@ -123,9 +129,10 @@ about 61 KB; parity about 3e-9; decision **KEEP_V3_COVER** (`real_kaggle_data` a
   and Canvas (never uploaded), scored as the cover with the loaded bundle and the
   listing's own form fields, then ranked by estimated slow-adoption risk with the lift vs
   photo #1 and localized retake tips. The status line states which model produces the
-  scores: today "deployed v3_cover model (cover-photo quality features); the v4
-  Micro-CNN student is experimental, pending the Kaggle T4 RescuerID GroupCV gate (must
-  strictly exceed 0.6895) and does not change any score". `PhotoAmt <= 0` guard: the
+  scores. With the promoted bundle it reads "Micro-CNN student active: this bundle
+  passed the T4 RescuerID GroupCV gate (AUC 0.6907 > 0.6895; same-fold v3_cover
+  0.6895)". Any bundle without a passed gate falls back to the "pending the Kaggle T4
+  RescuerID GroupCV gate" wording and never runs the student. `PhotoAmt <= 0` guard: the
   model ignores photos, so ranking falls back to heuristic quality with an explanation.
 * **EN / BM toggle**: switches section headings, form labels, buttons, coaching tips
   (all counterfactual and rewrite keys, rewrite deltas and language names), photo
@@ -148,8 +155,13 @@ about 61 KB; parity about 3e-9; decision **KEEP_V3_COVER** (`real_kaggle_data` a
 
 ## 7. Known limitations
 
-* No real v4 number exists yet; the student may well fail the gate. The 64x64 input
-  discards detail the 224x224 teacher sees, and the cover-only feature ignores albums.
+* The real gain is small (+0.0012 GroupCV ROC-AUC; the student leads on 3 of 5 folds).
+  The 64x64 input discards detail the 224x224 teacher (0.7001) sees, and the cover-only
+  feature ignores albums.
+* The subgroup audit flags smaller cohorts: breed1 Domestic Long Hair (AUC 0.6127),
+  Siamese (AUC 0.6320, ECE 0.1464) and Persian (AUC 0.6062, ECE 0.1307); state Perak
+  (AUC 0.6355) and Negeri Sembilan, Melaka, Kedah and Pahang (ECE 0.1046-0.1462).
+  Terengganu, Sabah, Kelantan, Sarawak and Labuan are suppressed (n < 50).
 * Browser canvas decoding (colour management, EXIF handling) can differ slightly from
   Pillow, so the student input in the page is close to, not bit-identical with, the
   training input; the parity guarantee is on identical pixel buffers.
@@ -158,9 +170,9 @@ about 61 KB; parity about 3e-9; decision **KEEP_V3_COVER** (`real_kaggle_data` a
   pixels; `squashAreaRgb` rejects non-finite or non-positive dimensions.
 * The main-form photo status line ("Analyzed locally in ... ms") and the donation /
   pledge simulator cards stay English-only (unchanged from v3).
-* The main listing form still feeds the training-median student logit (it does not run
-  the student on its own uploads); only the Best Cover Picker runs the student once a
-  promoted bundle exists.
+* The main listing form runs the student on its cover upload (Photo #1) only when the
+  loaded bundle passed the gate, exactly as the Best Cover Picker does; with no upload
+  it feeds the training-median student logit, and Photo Count 0 feeds 0.
 
 ## 8. v4.1 judge polish (no model change)
 
@@ -187,5 +199,7 @@ about 61 KB; parity about 3e-9; decision **KEEP_V3_COVER** (`real_kaggle_data` a
   no RescuerID or text; malformed / duplicate PetIDs, bad labels or probabilities fail closed)
   for `--oof-csv`, whatever the gate decides.
 * **Drafts**: `docs/v4_writeup_draft.md` (under 1,500 words) and
-  `docs/v4_video_storyboard.md` (150 s) keep every T4-dependent number as
-  `[PENDING_REAL_T4_RUN]`.
+  `docs/v4_video_storyboard.md` (150 s) now quote the real T4 numbers verbatim from
+  `docs/v4_cv_report.md`, `docs/v4_promotion_gate.json` and
+  `docs/fairness_audit_v4.{json,md}`; `tests/test_v41.py` checks every decimal against
+  those files.

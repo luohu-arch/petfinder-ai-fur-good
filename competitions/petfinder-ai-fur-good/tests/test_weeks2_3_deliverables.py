@@ -103,7 +103,15 @@ class TestWeightExportAndParity(unittest.TestCase):
             self.assertIsNotNone(weights["banner_message"])
         else:
             self.assertEqual(weights["data_source"], "kaggle_historical_csv")
-            self.assertEqual(weights["verification_tag"], "KAGGLE_HISTORICAL_CSV_TRAINED")
+            if weights.get("deployable_stage") == "v4_student":
+                # A v4 bundle carries its own tag and may ship only behind a passed T4 gate.
+                self.assertEqual(weights["verification_tag"], "KAGGLE_HISTORICAL_CSV_TRAINED_V4_CANDIDATE")
+                gate = weights["metadata"]["v4_gate"]
+                self.assertIs(gate["promoted"], True)
+                self.assertEqual(gate["decision"], "PROMOTE_V4_STUDENT")
+                self.assertGreater(gate["group_auc"], gate["threshold_group_auc"])
+            else:
+                self.assertEqual(weights["verification_tag"], "KAGGLE_HISTORICAL_CSV_TRAINED")
             self.assertIsNone(weights["banner_message"])
 
         if str(weights.get("schema_version", "1")).startswith(("2", "3")):
