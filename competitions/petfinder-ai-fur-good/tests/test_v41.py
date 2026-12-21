@@ -252,9 +252,14 @@ class TestCostCalculator(unittest.TestCase):
         self.assertIn("41.0%", snaps[1]["card"]["risk"])
         self.assertEqual(snaps[1]["card"]["tips"][0], "Promote photo #2 to cover (-4.0 pts)")
         app = (WEB_DIR / "app.js").read_text(encoding="utf-8")
-        body = app[app.index("async function analyzeLocalPhotos"):]
-        body = body[: body.index("\n  }\n")]
-        self.assertLess(body.rindex("renderPrediction();"), body.index("onPhotoScored"))
+        # Both the upload and the "Make cover" paths re-render first, then notify the hooks.
+        for fn in ("async function analyzeLocalPhotos", "function promoteCover"):
+            body = app[app.index(fn):]
+            body = body[: body.index("\n  }\n")]
+            self.assertLess(body.rindex("renderPrediction();"), body.index("notifyPhotoScored();"), fn)
+        notify = app[app.index("function notifyPhotoScored"):]
+        notify = notify[: notify.index("\n  }\n")]
+        self.assertIn("for (const fn of window.FurGoodApp.onPhotoScored)", notify)
         self.assertIn("onPhotoScored: [],", app)
 
     def test_section9_is_save_as_pdf_copy_and_calc_row_names_deployed_bundle(self) -> None:

@@ -761,7 +761,9 @@ class TestModelCardV2V3(unittest.TestCase):
         html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
         for stale in ("v2 ensemble", "calibrated v2 blend", "v1 &rarr; v2 Ablation", ">v2 Error<", ">v2 Mean Pred<"):
             self.assertNotIn(stale, html)
-        self.assertIn("v1 &rarr; v2/v3 Ablation", html)
+        self.assertIn("v1 → v2/v3 → v4_student Ablation", html)
+        self.assertNotIn("v2/v3 ensemble engine", html)
+        self.assertNotIn("(v2/v3 bundles).", html)
 
 
 @unittest.skipUnless(NODE, "Node.js not installed")

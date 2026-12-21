@@ -731,13 +731,60 @@ if (typeof document !== "undefined") {
 
   function promoteCover(k) {
     if (k <= 0 || k >= state.album.length) return;
+    const v2Ready = state.weights && isV2Artifact(state.weights);
+    const probBefore = v2Ready ? engine().score(collectFormRecord(), state.weights, false).urgency_probability : null;
     const moved = state.album.splice(k, 1)[0];
     state.album.unshift(moved);
     state.photoMetrics = state.album[0].metrics;
+    state.photoUrl = state.album[0].url;
+    const probAfter = v2Ready ? engine().score(collectFormRecord(), state.weights, false).urgency_probability : null;
+    byId("local-photo-status").textContent = `Photo #${k + 1} is now the cover (Photo #1; local only, nothing uploaded). ${photoScoreMessage(
+      probBefore,
+      probAfter,
+      state.album[0]
+    )}`;
     renderPhotoMeters(state.photoMetrics);
     const preview = byId("photo-preview");
     preview.src = state.album[0].url;
     renderPrediction();
+    notifyPhotoScored(); // the Section 9 action card preview follows the new cover live
+  }
+
+  /**
+   * Status sentence for the current cover: how the estimate moved, and the cover's
+   * int8 Micro-CNN logit when a gate-passed v4 bundle used it. Shared by the
+   * upload and "Make cover" paths so #local-photo-status always matches #score-prob.
+   */
+  function photoScoreMessage(probBefore, probAfter, cover) {
+    const trained = state.weights && state.weights.image_features_trained === true;
+    const pct = (p) => `${(p * 100).toFixed(1)}%`;
+    if (!trained) return "Heuristic coaching only; adoption-risk estimate unchanged.";
+    const photoCount = readNumberField("pet-photos", 0, 0, 30);
+    // Photo Count 0: the model ignores photo metrics (as in training, where
+    // every Photo Count 0 listing had no photo), so the estimate stays put.
+    if (photoCount === 0) {
+      return "Photo quality meters updated; set Photo Count >= 1 to score this photo with the photo-trained model.";
+    }
+    const trainedMsg =
+      probBefore !== null && probAfter !== null
+        ? `Photo-quality features feed the photo-trained model: estimate ${pct(probBefore)} -> ${pct(probAfter)}.`
+        : "Photo-quality features feed the photo-trained model.";
+    const studentMsg =
+      cover && Number.isFinite(cover.logit)
+        ? ` int8 Micro-CNN cover logit ${cover.logit.toFixed(3)} (v4 student, gate passed).`
+        : "";
+    return trainedMsg + studentMsg;
+  }
+
+  /** v4.1: tell add-ons (judge_v41.js action card) that the scored cover photo changed. */
+  function notifyPhotoScored() {
+    for (const fn of window.FurGoodApp.onPhotoScored) {
+      try {
+        fn(state.photoMetrics);
+      } catch (_err) {
+        /* an add-on must never break the core app */
+      }
+    }
   }
 
   function updateCareCard() {
@@ -1094,37 +1141,19 @@ if (typeof document !== "undefined") {
     // album-trained model, the album aggregates) replace the training-median
     // imputation (or the no-photo default) and re-score.
     const trained = state.weights && state.weights.image_features_trained === true;
-    const pct = (p) => `${(p * 100).toFixed(1)}%`;
-    const trainedMsg =
-      probBefore !== null && probAfter !== null
-        ? `Photo-quality features feed the photo-trained model: estimate ${pct(probBefore)} -> ${pct(probAfter)}.`
-        : "Photo-quality features feed the photo-trained model.";
     const photoCount = readNumberField("pet-photos", 0, 0, 30);
-    // Photo Count 0: the model ignores photo metrics (as in training, where
-    // every Photo Count 0 listing had no photo), so the estimate stays put.
-    const countZeroMsg =
-      "Photo quality meters updated; set Photo Count >= 1 to score this photo with the photo-trained model.";
     const nudge =
       photoCount === 0 && !trained ? " Want Photo Count to include this photo? Update the Photo Count field yourself." : "";
     const ms = loaded.reduce((acc, p) => acc + p.ms, 0);
     const what = loaded.length === 1 ? `${loaded[0].w}x${loaded[0].h}` : `${loaded.length} photos; #1 is the cover`;
-    const studentMsg =
-      Number.isFinite(loaded[0].logit) && trained && photoCount > 0
-        ? ` int8 Micro-CNN cover logit ${loaded[0].logit.toFixed(3)} (v4 student, gate passed).`
-        : "";
-    statusEl.textContent = `Analyzed locally in ${ms.toFixed(1)} ms (${what}, nothing uploaded). ${
-      trained ? (photoCount === 0 ? countZeroMsg : trainedMsg) : "Heuristic coaching only; adoption-risk estimate unchanged."
-    }${studentMsg}${nudge}${batchNote}`;
+    statusEl.textContent = `Analyzed locally in ${ms.toFixed(1)} ms (${what}, nothing uploaded). ${photoScoreMessage(
+      probBefore,
+      probAfter,
+      loaded[0]
+    )}${nudge}${batchNote}`;
     renderPhotoMeters(state.photoMetrics);
     renderPrediction();
-    // v4.1: tell add-ons (judge_v41.js action card) that async photo scoring finished.
-    for (const fn of window.FurGoodApp.onPhotoScored) {
-      try {
-        fn(state.photoMetrics);
-      } catch (_err) {
-        /* an add-on must never break the core app */
-      }
-    }
+    notifyPhotoScored(); // async photo scoring finished
   }
 
   function fmt4(v) {

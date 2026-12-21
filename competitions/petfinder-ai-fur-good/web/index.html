@@ -30,12 +30,7 @@
 
     <header class="hero">
       <h1>AI Fur Good: Shelter Listing Optimizer &amp; Pure-Digital Care Micro-Sponsorship</h1>
-      <p>
-        Client-side v2/v3 ensemble engine (multilingual TF-IDF text model + logistic + compact GBDT, calibrated; &lt;250 KB JSON,
-        $0 per-request inference cost) with in-browser multi-photo quality checks, a Cover Photo Recommender, a
-        multilingual (English / Malay / Chinese) listing coach, ranked counterfactual listing tips,
-        transparent, pure-digital shelter care goals and an interactive demo of our edge anti-abuse rule set.
-      </p>
+      <p id="hero-intro">Client-side v4_student engine (int8 Micro-CNN cover-photo student + multilingual TF-IDF text model + logistic + compact GBDT, calibrated; 157.9 KB JSON under a 250 KB budget, $0 per-request inference cost) with in-browser multi-photo quality checks, a Cover Photo Recommender, a multilingual (English / Malay / Chinese) listing coach, ranked counterfactual listing tips, transparent, pure-digital shelter care goals and an interactive demo of our edge anti-abuse rule set.</p>
       <div class="lang-toggle" role="group" aria-labelledby="lang-toggle-label">
         <span id="lang-toggle-label" class="lang-label">Language / Bahasa</span>
         <button type="button" class="btn btn-lang lang-active" id="lang-en" aria-pressed="true">EN</button>
@@ -220,7 +215,7 @@
       <div class="card">
         <h2 id="h-prediction">Client-Side Urgency Prediction &amp; Checklist</h2>
         <p class="subtitle">
-          Predicts slow-adoption / high fundraising urgency (<code>AdoptionSpeed &gt;= 3</code>) with the calibrated ensemble blend (v2/v3 bundles). Bars show attributions from the interpretable logistic companion model (its blend weight is shown above); the ranked tips below use the full ensemble.
+          Predicts slow-adoption / high fundraising urgency (<code>AdoptionSpeed &gt;= 3</code>) with the calibrated ensemble blend (v4_student bundle: v3_cover features plus the int8 Micro-CNN cover logit; v2/v3 bundles also load). Bars show attributions from the interpretable logistic companion model (its blend weight is shown above); the ranked tips below use the full ensemble.
         </p>
 
         <div class="score-box">
@@ -487,7 +482,7 @@
 
     <!-- Feature 5: Model card -->
     <section class="card" aria-label="Model card and ablation">
-      <h2>5. Model Card: v1 &rarr; v2/v3 Ablation &amp; RescuerID GroupCV Honesty</h2>
+      <h2 id="h-model-card">5. Model Card: v1 → v2/v3 → v4_student Ablation &amp; RescuerID GroupCV Honesty</h2>
       <p class="subtitle" id="model-card-note">5-fold out-of-fold metrics on the official historical Kaggle data. Every scaler, TF-IDF vocabulary, text model, tree ensemble and calibrator is fit inside each training fold.</p>
       <div class="table-scroll">
         <table>

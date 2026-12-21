@@ -235,6 +235,11 @@
     ],
     "bcp-input-label": ["Choose photos", "Pilih foto"],
     "h-csv": ["7. Batch Shelter CSV Triage (zero upload)", "7. Saringan CSV Pukal Pusat Perlindungan (tiada muat naik)"],
+    "hero-intro": [
+      "Client-side v4_student engine (int8 Micro-CNN cover-photo student + multilingual TF-IDF text model + logistic + compact GBDT, calibrated; 157.9 KB JSON under a 250 KB budget, $0 per-request inference cost) with in-browser multi-photo quality checks, a Cover Photo Recommender, a multilingual (English / Malay / Chinese) listing coach, ranked counterfactual listing tips, transparent, pure-digital shelter care goals and an interactive demo of our edge anti-abuse rule set.",
+      "Enjin v4_student dalam pelayar (pelajar Micro-CNN int8 untuk foto muka depan + model teks TF-IDF pelbagai bahasa + logistik + GBDT padat, dikalibrasi; JSON 157.9 KB di bawah had 250 KB, kos inferens $0 setiap permintaan) dengan semakan kualiti pelbagai foto dalam pelayar, Pencadang Foto Muka Depan, jurulatih iklan pelbagai bahasa (Inggeris / Melayu / Cina), cadangan penambahbaikan iklan mengikut kedudukan, matlamat penjagaan digital yang telus dan demo interaktif peraturan anti-penyalahgunaan di tepi rangkaian.",
+    ],
+    "h-model-card": ["5. Model Card: v1 → v2/v3 → v4_student Ablation & RescuerID GroupCV Honesty", "5. Kad Model: Ablasi v1 → v2/v3 → v4_student & Kejujuran GroupCV RescuerID"],
     "csv-intro": [
       "Load a CSV of your current listings using PetFinder.my column names (Type, Age, Gender, Vaccinated, Fee, PhotoAmt, Description, ...). Every row is scored inside this browser tab; identifier columns such as RescuerID are ignored and never shown.",
       "Muat fail CSV iklan semasa anda dengan nama lajur PetFinder.my (Type, Age, Gender, Vaccinated, Fee, PhotoAmt, Description, ...). Setiap baris dinilai dalam tab pelayar ini; lajur pengenal seperti RescuerID diabaikan dan tidak dipaparkan.",
