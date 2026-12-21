@@ -300,6 +300,21 @@
     return feats;
   }
 
+  const STUDENT_COL = "student_cnn_logit";
+  const STUDENT_LOGIT_CLAMP = 20.0;
+
+  /** Mirrors v4_distill.student_feature_value (Photo Count gate; median when no scored cover). */
+  function studentFeatureValue(rec, artifact) {
+    const photo = v2.strictNumber(rec.PhotoAmt);
+    if (photo === null || photo <= 0.0) return 0.0;
+    const val = v2.strictNumber(rec[STUDENT_COL]);
+    if (val === null) {
+      const block = artifact.student_cnn || {};
+      return Number(block.median_logit === undefined ? 0.0 : block.median_logit);
+    }
+    return Math.max(-STUDENT_LOGIT_CLAMP, Math.min(STUDENT_LOGIT_CLAMP, val));
+  }
+
   /** Mirrors v3_features.score_components (v2 and v3 bundles). */
   function scoreComponents(rawRecord, artifact) {
     const imageTrained = artifact.image_features_trained === true;
@@ -316,6 +331,7 @@
       artifact.album_medians || null
     );
     const names = artifact.feature_names;
+    if (names.indexOf(STUDENT_COL) >= 0) feats[STUDENT_COL] = studentFeatureValue(rec, artifact); // v4 bundles only
     const x = names.map((n) => feats[n]);
     const lin = artifact.linear;
     let zLr = Number(lin.intercept);
@@ -555,6 +571,8 @@
     coverPhotoRecommendation,
     scoreV3,
     isV3Artifact,
+    STUDENT_COL,
+    studentFeatureValue,
   };
   if (isNode) {
     module.exports = api;

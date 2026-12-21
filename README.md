@@ -17,6 +17,7 @@ Clean, reproducible, compliance-first workspace for Kaggle prize competitions.
   - [Static Weight & Cost Exporter (`src/export_weights.py`)](competitions/petfinder-ai-fur-good/src/export_weights.py)
   - [Static Web Prototype (`web/`)](competitions/petfinder-ai-fur-good/web/README.md)
   - [Runnable Kaggle Notebook (`notebooks/petfinder_ai_fur_good_pipeline.ipynb`)](competitions/petfinder-ai-fur-good/notebooks/petfinder_ai_fur_good_pipeline.ipynb)
+  - [v4 Micro-CNN Student T4 x2 Notebook (experimental, fail-closed gate)](competitions/petfinder-ai-fur-good/notebooks/petfinder_v4_micro_cnn_student_t4.ipynb) and [v4 design & promotion gate](competitions/petfinder-ai-fur-good/docs/v4_design_and_gate.md)
   - [Writeup Draft (<=1,500 words)](competitions/petfinder-ai-fur-good/docs/writeup_draft.md)
   - [Demo Video Script (<=3 min)](competitions/petfinder-ai-fur-good/docs/demo_video_script.md)
 

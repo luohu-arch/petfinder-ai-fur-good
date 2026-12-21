@@ -1,0 +1,151 @@
+# v4 Design & Promotion Gate: int8 Micro-CNN Student + Shelter Impact UX
+
+> Status: **experimental, pending one real Kaggle GPU T4 x2 run.** The deployed
+> browser model is still the promoted `v3_cover` bundle (`web/data/model_weights.json`,
+> 137,596 bytes, PlainCV 0.7080 / RescuerID GroupCV **0.6895**), and it is
+> byte-identical to `main`. Every number in this document marked *synthetic* comes from
+> offline CPU verification on generated data and is **not** a competition result.
+
+License: documentation CC BY 4.0, code MIT.
+
+## 1. Why a student
+
+The v3 T4 x2 run showed a server-only frozen `MobileNetV3-Small` teacher at GroupCV
+**0.7001**, i.e. +0.0106 over the deployed `v3_cover` (0.6895). The teacher (a full ImageNet
+backbone at 224x224) cannot ship to the browser under the 250 KB budget, and the v3
+"distilled" stage (soft labels into the GBDT/logistic student, no pixels) did not beat
+`v3_cover` (GroupCV 0.6854). v4 tries the next step: a pixel-level student small enough
+to run in the page.
+
+## 2. Micro-CNN student (`src/micro_cnn.py`, `web/micro_cnn.js`)
+
+| Item | Value |
+|---|---|
+| Input | 64x64 RGB cover photo; exact integer box-average "squash" with round-half-up (identical Python `squash_area_rgb` / JS `squashAreaRgb`, tested bit-exact) |
+| Layers | stem 3x3/2 conv (16) -> [depthwise 3x3/2 + pointwise 1x1] x 3 (32, 64, 128) -> global average pool -> 128-d embedding -> 1 logit; ReLU everywhere, no batch norm |
+| Size | 12,673 exported parameters, 900,224 MACs per image; int8 per-output-channel symmetric weights (base64) + float scales/biases (9 significant digits): **about 27 KB JSON** (budget 200,000 B) |
+| Training-only head | a linear projection to the teacher's PCA space (never exported) |
+| Browser forward | pure JS, Float64, zero dependencies; Node benchmark mean **about 0.9 ms**, p95 under 1 ms per 64x64 image (budget 25 ms) |
+| Python vs JS | max abs logit error **about 3e-16** on trained weights (budget 1e-5); embeddings agree to about 2e-16 |
+
+Training: numpy forward + manual backward (finite-difference gradient check < 1e-4
+relative) + Adam, coupled L2 on weights, LR x0.3 after 2/3 of the epochs, horizontal
+flips. On a GPU the optional torch trainer (`v4_distill.train_student_torch`) mirrors
+the same initialization, layout, loss, L2 and LR schedule; it is converted back to the
+numpy layout and must agree with the numpy float forward to 1e-3 or it raises, and any
+torch failure falls back to the tested numpy trainer. Whatever trainer runs, every
+logit used for evaluation comes from the **exported int8 model** through
+`micro_cnn.reference_forward`, which is exactly what the browser runs.
+
+Loss per photo: `BCE(logit, label) + 1.0 * MSE(projection, teacher PCA target)`.
+
+## 3. Distillation pipeline (`src/v4_distill.py`)
+
+1. **One decode per photo** (`extract_photo_set`): for every listing with
+   `PhotoAmt > 0`, `<PetID>-1.jpg` .. `-5.jpg` (46,503 photos in the official data) are
+   decoded once (EXIF-aware), giving the 64x64 student input, the v2.1 cover quality
+   metrics (cover = first decodable photo), and a frozen-teacher embedding (576-d,
+   torchvision `MobileNetV3-Small` with `weights=None` filled from a LOCAL `.pth`; no
+   downloads). `PhotoAmt <= 0` rows are never read, so a stray `-1.jpg` cannot leak
+   in. PetID is a file key only.
+2. **Outer RescuerID-grouped stratified 5-fold CV**, zero shared rescuers asserted on
+   every outer and inner split. Inside each training fold:
+   * teacher targets: standardize -> PCA(16) -> unit variance, fit on training-fold
+     photos only (label-free);
+   * students: one per inner fold (the same `v2_train.inner_splits` folds the stacker
+     uses) to give out-of-fold logits for training rows, plus one on the full training
+     fold to score validation rows: 6 students per outer fold, 30 per scheme;
+   * feature `student_cnn_logit` = int8 cover logit; `PhotoAmt > 0` without a decodable
+     cover -> training-fold median; `PhotoAmt <= 0` -> 0.0 (same rule in
+     `v4_distill.student_feature_value` and `fur_good_v3.js studentFeatureValue`);
+   * stack: the unchanged v3 linear + GBDT + blend + Platt (`v2_train.fit_full_stack`)
+     on `v3_cover` features + `student_cnn_logit`;
+   * paired baseline: `v3_cover` is re-fit on the same folds with the same text logits.
+3. **Final candidate**: text model, students and stack re-fit on all rows (inner OOF
+   for the stacker), exported as a schema-`3.1` bundle (v3 format + a `student_cnn`
+   block, so the existing engines read it) and checked for native-vs-exported parity
+   (`<= 1e-6`; synthetic runs: about 3e-9).
+
+T4 x2: when two GPUs are visible the independent student trainings of a fold run one
+per GPU (thread pool); the teacher embeds on `cuda:0`.
+
+## 4. Fail-closed promotion gate (`v4_distill.promotion_gate`)
+
+The notebook writes a deployable `web_data_v4/model_weights.json` **only if every check
+passes**; a missing, non-numeric, NaN or boolean value fails its check, and any pipeline
+exception rejects promotion. Otherwise only `v4_candidate/v4_promotion_gate.json` and
+`v4_cv_report.md` are written, and `v3_cover` stays deployed.
+
+| Check | Rule |
+|---|---|
+| `real_kaggle_data` | `is_synthetic is False` and `data_source == "kaggle_historical_csv"` |
+| `teacher_embeddings_present` | frozen MobileNetV3-Small embeddings were extracted |
+| `enough_real_covers` | at least 10,000 listings with a decoded cover (official data: 14,652) |
+| `zero_rescuer_overlap` | max shared RescuerIDs between train and validation = 0 |
+| `group_auc_strictly_above_v3_cover` | v4 GroupCV ROC-AUC **> 0.6895** (equal fails) |
+| `beats_same_run_v3_cover` | paired same-fold v3_cover: AUC higher, Brier not worse, ECE within +0.002 |
+| `student_under_200kb` | int8 student JSON < 200,000 B |
+| `bundle_under_250kb` | full v4 bundle < 250,000 B |
+| `export_parity` | native vs exported max abs probability diff <= 1e-6 |
+| `trainer_ok` | a trainer finished (torch self-check passed, or numpy reference) |
+
+Defence in depth: the exported bundle records `metadata.v4_gate`; `write_outputs`
+refuses to write a bundle whose own metadata does not say `promoted: true`; the browser
+(`shelter_v4.js studentStatus`) only runs the student for a non-synthetic Kaggle bundle
+whose `v4_gate.promoted` is true with `group_auc > 0.6895`; and a repo test fails if any
+file in `web/data/` carries a student without a passed gate.
+
+## 5. Kaggle T4 x2 notebook (`notebooks/petfinder_v4_micro_cnn_student_t4.ipynb`)
+
+Built by `scripts/build_v4_notebook.py` (`--check` rc=0: the committed notebook equals
+a fresh build, all code cells parse and compile, **0 undefined names** by symtable
+analysis, all 12 embedded `src/` payloads decode to the current files, no home paths,
+emails, URLs, `pip install` or pretrained downloads). The human owner runs it once:
+GPU T4 x2, Internet off, attach `petfinder-adoption-prediction` and a dataset holding
+`mobilenet_v3_small*.pth`, Save & Run All. Env knobs: `FUR_GOOD_V4_EPOCHS` (default 10),
+`FUR_GOOD_V4_BATCH` (256), `FUR_GOOD_V4_TRAINER` (`auto|torch|numpy`),
+`FUR_GOOD_V4_PLAIN=1` to add PlainCV, `FUR_GOOD_VISION_WEIGHTS` to pin the weights file.
+Without Kaggle data it runs a tagged `SYNTHETIC_VERIFICATION_ONLY` smoke test (synthetic
+JPEGs + a mock teacher) that the gate always rejects; that path is executed by the test
+suite and never touches `web/data/`.
+
+Synthetic verification run (240 rows, 549 synthetic photos, CPU numpy trainer, 2
+epochs): GroupCV zero overlap; 30 student trainings; candidate student 27,188 B; bundle
+about 61 KB; parity about 3e-9; decision **KEEP_V3_COVER** (`real_kaggle_data` and
+`enough_real_covers` fail by design). These are pipeline checks, not results.
+
+## 6. Shelter impact UX (`web/shelter_v4.js`, sections 6 and 7 of `web/index.html`)
+
+* **Best Cover Picker**: drag-and-drop or choose 2-5 photos; each is read with a blob URL
+  and Canvas (never uploaded), scored as the cover with the loaded bundle and the
+  listing's own form fields, then ranked by estimated slow-adoption risk with the lift vs
+  photo #1 and localized retake tips. The status line states which model produces the
+  scores: today "deployed v3_cover model (cover-photo quality features); the v4
+  Micro-CNN student is experimental, pending the Kaggle T4 RescuerID GroupCV gate (must
+  strictly exceed 0.6895) and does not change any score". `PhotoAmt <= 0` guard: the
+  model ignores photos, so ranking falls back to heuristic quality with an explanation.
+* **EN / BM toggle**: switches section headings, form labels, buttons, coaching tips
+  (all counterfactual and rewrite keys), photo warnings and meter names, the picker, and
+  the CSV triage table and export (headers, tiers, flags, checklist). Scores never change
+  with language; switching back restores the exact English text.
+* **Batch Shelter CSV Triage**: local CSV (<= 2 MB, <= 2,000 rows, official PetFinder.my
+  column names) scored in the tab; `RescuerID`, `PetID` and `AdoptionSpeed` columns are
+  ignored and never displayed; rows are sorted by risk, flagged `HIGH RETENTION RISK` at
+  the bundle's high threshold (0.65), with the top 3 counterfactual edits as a checklist.
+  The downloadable CSV prefixes any cell whose first (or first non-space) character is
+  `=`, `+`, `-`, `@`, tab or CR with `'`, replaces embedded tabs/CRs, and RFC 4180-quotes
+  the rest. Every value is rendered with `textContent`.
+* **Security**: the CSP is unchanged (`script-src 'self'`, no `'unsafe-inline'`, no
+  inline handlers or styles); the new scripts contain no `fetch`, XHR, URLs, `eval`,
+  storage or non-empty `innerHTML`.
+
+## 7. Known limitations
+
+* No real v4 number exists yet; the student may well fail the gate. The 64x64 input
+  discards detail the 224x224 teacher sees, and the cover-only feature ignores albums.
+* Browser canvas decoding (colour management, EXIF handling) can differ slightly from
+  Pillow, so the student input in the page is close to, not bit-identical with, the
+  training input; the parity guarantee is on identical pixel buffers.
+* The main listing form still feeds the training-median student logit (it does not run
+  the student on its own uploads); only the Best Cover Picker runs the student once a
+  promoted bundle exists.

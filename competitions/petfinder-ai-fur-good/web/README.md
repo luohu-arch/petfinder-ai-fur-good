@@ -48,6 +48,25 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
    Chain like-for-like (including edge webhook/anti-abuse and both donor-only
    and with-match margins).
 
+5. **v4 Shelter Impact add-ons (`micro_cnn.js` + `shelter_v4.js`)**, all
+   zero-upload and rendered with `textContent` only:
+   - **Best Cover Picker** (section 6): drag-and-drop or choose 2-5 photos of the
+     same pet; each is scored locally as the cover with the loaded bundle and the
+     listing's form fields, ranked by estimated slow-adoption risk with the lift
+     vs photo #1. The status line says which model scores: today the deployed
+     `v3_cover` photo-quality features; the int8 **Micro-CNN student** (about
+     27 KB, about 1 ms per 64x64 forward pass in JS) is experimental and only
+     runs for a real bundle that passed the Kaggle T4 RescuerID GroupCV gate
+     (strictly > 0.6895). Photo Count 0 keeps the estimate photo-free.
+   - **EN / BM toggle**: English / Bahasa Melayu labels, coaching tips, photo
+     warnings, picker text and CSV export.
+   - **Batch Shelter CSV Triage** (section 7): local CSV (PetFinder.my column
+     names) scored in the tab, `HIGH RETENTION RISK` flags + top-3 improvement
+     checklist, `RescuerID` / `PetID` ignored, and a downloadable CSV whose
+     cells are guarded against spreadsheet formula injection.
+   Design, training pipeline and the fail-closed gate:
+   `../docs/v4_design_and_gate.md`.
+
 ## Run Locally
 
 From the `competitions/petfinder-ai-fur-good/web` directory:

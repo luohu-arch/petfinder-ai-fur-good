@@ -35,6 +35,11 @@
         multilingual (English / Malay / Chinese) listing coach, ranked counterfactual listing tips,
         transparent, pure-digital shelter care goals and an interactive demo of our edge anti-abuse rule set.
       </p>
+      <div class="lang-toggle" role="group" aria-labelledby="lang-toggle-label">
+        <span id="lang-toggle-label" class="lang-label">Language / Bahasa</span>
+        <button type="button" class="btn btn-lang lang-active" id="lang-en" aria-pressed="true">EN</button>
+        <button type="button" class="btn btn-lang" id="lang-bm" aria-pressed="false">BM</button>
+      </div>
       <div class="hero-badges">
         <span class="pill">Static CDN + Edge Target: $1.50 / 1,000 MAU</span>
         <span class="pill">Zero Server Inference Calls</span>
@@ -46,7 +51,7 @@
     <!-- Feature 1: Shelter Listing Urgency & Quality Optimizer -->
     <section class="grid-2" aria-label="Shelter Listing Optimizer">
       <div class="card">
-        <h2>1. Shelter Listing Urgency &amp; Quality Optimizer</h2>
+        <h2 id="h-optimizer">1. Shelter Listing Urgency &amp; Quality Optimizer</h2>
         <p class="subtitle">
           Edit any field or the description: the calibrated ensemble re-scores instantly in your browser. Photos are analyzed locally on a Canvas and never uploaded.
         </p>
@@ -60,30 +65,30 @@
         <form id="listing-form" novalidate>
           <div class="form-grid">
             <div class="field">
-              <label for="pet-label">Shelter Listing Label</label>
+              <label for="pet-label" id="lbl-pet-label">Shelter Listing Label</label>
               <input id="pet-label" type="text" maxlength="60" value="Shelter Dog #104" />
             </div>
             <div class="field">
-              <label for="pet-type">Species</label>
+              <label for="pet-type" id="lbl-pet-type">Species</label>
               <select id="pet-type">
                 <option value="1">Dog</option>
                 <option value="2">Cat</option>
               </select>
             </div>
             <div class="field">
-              <label for="pet-age">Age (months)</label>
+              <label for="pet-age" id="lbl-pet-age">Age (months)</label>
               <input id="pet-age" type="number" min="0" max="300" value="72" />
             </div>
 
             <div class="field">
-              <label for="pet-breed">Breed Group</label>
+              <label for="pet-breed" id="lbl-pet-breed">Breed Group</label>
               <select id="pet-breed">
                 <option value="mixed">Mixed / Local Breed</option>
                 <option value="pure">Single Listed Breed</option>
               </select>
             </div>
             <div class="field">
-              <label for="pet-gender">Gender</label>
+              <label for="pet-gender" id="lbl-pet-gender">Gender</label>
               <select id="pet-gender">
                 <option value="1">Male</option>
                 <option value="2">Female</option>
@@ -91,7 +96,7 @@
               </select>
             </div>
             <div class="field">
-              <label for="pet-size">Maturity Size</label>
+              <label for="pet-size" id="lbl-pet-size">Maturity Size</label>
               <select id="pet-size">
                 <option value="1">Small</option>
                 <option value="2">Medium</option>
@@ -101,7 +106,7 @@
             </div>
 
             <div class="field">
-              <label for="pet-vaccinated">Vaccinated</label>
+              <label for="pet-vaccinated" id="lbl-pet-vaccinated">Vaccinated</label>
               <select id="pet-vaccinated">
                 <option value="1">Yes</option>
                 <option value="2" selected>No</option>
@@ -109,7 +114,7 @@
               </select>
             </div>
             <div class="field">
-              <label for="pet-dewormed">Dewormed</label>
+              <label for="pet-dewormed" id="lbl-pet-dewormed">Dewormed</label>
               <select id="pet-dewormed">
                 <option value="1">Yes</option>
                 <option value="2" selected>No</option>
@@ -117,7 +122,7 @@
               </select>
             </div>
             <div class="field">
-              <label for="pet-sterilized">Sterilized</label>
+              <label for="pet-sterilized" id="lbl-pet-sterilized">Sterilized</label>
               <select id="pet-sterilized">
                 <option value="1">Yes</option>
                 <option value="2" selected>No</option>
@@ -126,7 +131,7 @@
             </div>
 
             <div class="field">
-              <label for="pet-health">Health Status</label>
+              <label for="pet-health" id="lbl-pet-health">Health Status</label>
               <select id="pet-health">
                 <option value="1">Healthy</option>
                 <option value="2" selected>Minor Care Needed</option>
@@ -134,27 +139,27 @@
               </select>
             </div>
             <div class="field">
-              <label for="pet-fee">Adoption Fee (MYR)</label>
+              <label for="pet-fee" id="lbl-pet-fee">Adoption Fee (MYR)</label>
               <input id="pet-fee" type="number" min="0" max="5000" value="100" />
             </div>
             <div class="field">
-              <label for="pet-quantity">Pets in Listing</label>
+              <label for="pet-quantity" id="lbl-pet-quantity">Pets in Listing</label>
               <input id="pet-quantity" type="number" min="1" max="20" value="1" />
             </div>
 
             <div class="field">
-              <label for="pet-photos">Photo Count</label>
+              <label for="pet-photos" id="lbl-pet-photos">Photo Count</label>
               <input id="pet-photos" type="number" min="0" max="30" value="0" />
             </div>
             <div class="field">
-              <label for="pet-video">Video Included</label>
+              <label for="pet-video" id="lbl-pet-video">Video Included</label>
               <select id="pet-video">
                 <option value="0" selected>No</option>
                 <option value="1">Yes</option>
               </select>
             </div>
             <div class="field">
-              <label for="pet-fur">Fur Length</label>
+              <label for="pet-fur" id="lbl-pet-fur">Fur Length</label>
               <select id="pet-fur">
                 <option value="1">Short</option>
                 <option value="2" selected>Medium</option>
@@ -162,7 +167,7 @@
               </select>
             </div>
             <div class="field">
-              <label for="pet-colors">Coat Colours</label>
+              <label for="pet-colors" id="lbl-pet-colors">Coat Colours</label>
               <select id="pet-colors">
                 <option value="1">1 colour</option>
                 <option value="2" selected>2 colours</option>
@@ -192,7 +197,7 @@
                 <ul class="meter-list" id="photo-meters"></ul>
               </div>
               <ul class="tips-list" id="photo-tips"></ul>
-              <h3 class="section-h3">Cover Photo Recommender</h3>
+              <h3 class="section-h3" id="h-cover-reco">Cover Photo Recommender</h3>
               <p class="small-note" id="cover-reco">Upload 1-5 photos to rank them as the cover (Photo #1).</p>
               <ol class="album-list" id="album-list"></ol>
             </div>
@@ -204,7 +209,7 @@
           </div>
 
           <div class="action-row">
-            <button type="submit" class="btn btn-primary">Score Listing Client-Side</button>
+            <button type="submit" class="btn btn-primary" id="btn-score">Score Listing Client-Side</button>
             <span class="small-note" id="inference-timing">Ready (0 ms server compute)</span>
           </div>
         </form>
@@ -212,7 +217,7 @@
 
       <!-- Score Output + Explainability -->
       <div class="card">
-        <h2>Client-Side Urgency Prediction &amp; Checklist</h2>
+        <h2 id="h-prediction">Client-Side Urgency Prediction &amp; Checklist</h2>
         <p class="subtitle">
           Predicts slow-adoption / high fundraising urgency (<code>AdoptionSpeed &gt;= 3</code>) with the calibrated ensemble blend (v2/v3 bundles). Bars show attributions from the interpretable logistic companion model (its blend weight is shown above); the ranked tips below use the full ensemble.
         </p>
@@ -232,13 +237,55 @@
         <h3 class="section-h3 section-h3-tight">Explainable Feature Contributions (logistic companion)</h3>
         <ul class="contrib-list" id="contrib-list"></ul>
 
-        <h3 class="section-h3">Ranked Listing Improvements (counterfactual model deltas)</h3>
+        <h3 class="section-h3" id="h-tips">Ranked Listing Improvements (counterfactual model deltas)</h3>
         <p class="small-note">Each tip re-scores an edited copy of this listing with the same model; the number is the estimated change in slow-adoption risk.</p>
         <ul class="tips-list" id="tips-list"></ul>
 
-        <h3 class="section-h3">Shelter Listing Coach: Multilingual Rewrites (exact model deltas)</h3>
+        <h3 class="section-h3" id="h-coach">Shelter Listing Coach: Multilingual Rewrites (exact model deltas)</h3>
         <p class="small-note">Suggestions are written in the listing's own language (English, Malay or Chinese). Each one is appended to a copy of the description and re-scored by the loaded model; care-status lines use only fields marked Yes in the form. Edit anything that is not true before publishing.</p>
         <ul class="tips-list" id="rewrite-list"></ul>
+      </div>
+    </section>
+
+    <!-- v4 Feature 6 & 7: Best Cover Picker + Batch Shelter CSV Triage (zero upload) -->
+    <section class="grid-2" aria-label="Best Cover Picker and Batch Shelter CSV Triage">
+      <div class="card">
+        <h2 id="h-bcp">6. Best Cover Picker (2-5 photos, zero upload)</h2>
+        <p class="subtitle" id="bcp-intro">Compare 2-5 candidate photos of the same pet. Each one is scored as the cover (Photo #1) with the loaded model and this listing's form fields; photos never leave your device.</p>
+        <div class="banner banner-info banner-compact" id="bcp-model-status" role="status">Scores come from the deployed v3_cover model (cover-photo quality features). The v4 Micro-CNN student is experimental: it is pending the Kaggle T4 RescuerID GroupCV gate (must strictly exceed 0.6895) and does not change any score here.</div>
+        <div class="bcp-drop" id="bcp-drop" role="button" tabindex="0" aria-describedby="bcp-intro">
+          <span id="bcp-drop-text">Drop 2-5 photos here, or click / press Enter to choose</span>
+        </div>
+        <label for="bcp-input" id="bcp-input-label" class="small-note">Choose photos</label>
+        <input id="bcp-input" type="file" accept="image/*" multiple />
+        <p class="small-note" id="bcp-reco" aria-live="polite">Choose at least 2 photos (up to 5) of the same pet to compare covers.</p>
+        <ol class="album-list bcp-list" id="bcp-list"></ol>
+      </div>
+
+      <div class="card">
+        <h2 id="h-csv">7. Batch Shelter CSV Triage (zero upload)</h2>
+        <p class="subtitle" id="csv-intro">Load a CSV of your current listings using PetFinder.my column names (Type, Age, Gender, Vaccinated, Fee, PhotoAmt, Description, ...). Every row is scored inside this browser tab; identifier columns such as RescuerID are ignored and never shown.</p>
+        <div class="action-row action-row-wrap">
+          <label for="csv-input" id="csv-input-label" class="small-note">Choose CSV file</label>
+          <input id="csv-input" type="file" accept=".csv,text/csv" />
+          <button type="button" class="btn btn-secondary" id="csv-sample">Load synthetic sample CSV</button>
+          <button type="button" class="btn btn-primary" id="csv-download" disabled>Download triage CSV</button>
+        </div>
+        <p class="small-note" id="csv-status" aria-live="polite"></p>
+        <div class="table-scroll">
+          <table class="csv-table">
+            <thead>
+              <tr>
+                <th id="th-csv-pet">Pet</th>
+                <th class="num" id="th-csv-risk">Slow-adoption risk</th>
+                <th id="th-csv-tier">Tier</th>
+                <th id="th-csv-flag">Flag</th>
+                <th id="th-csv-actions">Improvement checklist</th>
+              </tr>
+            </thead>
+            <tbody id="csv-tbody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -434,5 +481,7 @@
   <script src="app.js"></script>
   <script src="fur_good_v2.js"></script>
   <script src="fur_good_v3.js"></script>
+  <script src="micro_cnn.js"></script>
+  <script src="shelter_v4.js"></script>
 </body>
 </html>

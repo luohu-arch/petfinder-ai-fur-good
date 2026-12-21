@@ -418,6 +418,13 @@ if (typeof document !== "undefined") {
     return document.getElementById(id);
   }
 
+  // v4 EN / BM toggle (web/shelter_v4.js). Without it, or for English, the
+  // original English text is returned unchanged.
+  function tr(key, fallback) {
+    const i18n = window.FurGoodI18n;
+    return i18n && typeof i18n.t === "function" ? i18n.t(key, fallback) : fallback;
+  }
+
   function readNumberField(id, fallback, minVal, maxVal) {
     const el = byId(id);
     if (!el) return fallback;
@@ -579,9 +586,9 @@ if (typeof document !== "undefined") {
       for (const tip of cf) {
         const li = document.createElement("li");
         const strong = document.createElement("strong");
-        strong.textContent = `${(tip.delta * 100).toFixed(1)} pts risk (est.): `;
+        strong.textContent = `${(tip.delta * 100).toFixed(1)} ${tr("ui.pts_risk", "pts risk (est.)")}: `;
         li.appendChild(strong);
-        li.appendChild(document.createTextNode(labels[tip.key] || tip.key));
+        li.appendChild(document.createTextNode(tr("cf." + tip.key, labels[tip.key] || tip.key)));
         tipsList.appendChild(li);
       }
     } else {
@@ -616,7 +623,7 @@ if (typeof document !== "undefined") {
       const strong = document.createElement("strong");
       strong.textContent = `${(sug.delta * 100).toFixed(1)} pts risk (est.) [${LANG_NAMES[sug.lang] || sug.lang}]: `;
       li.appendChild(strong);
-      li.appendChild(document.createTextNode(labels[sug.key] || fallbackLabels[sug.key] || sug.key));
+      li.appendChild(document.createTextNode(tr("cf." + sug.key, labels[sug.key] || fallbackLabels[sug.key] || sug.key)));
       const quote = document.createElement("div");
       quote.className = "rewrite-text";
       quote.textContent = sug.text; // textContent only: never parsed as HTML
@@ -945,6 +952,18 @@ if (typeof document !== "undefined") {
     ["img_center_vibrancy", "Centre vibrancy"],
   ];
 
+  /** Same rule as FurGoodV2.heuristicRetakeTips, with each tip looked up by its metric key (EN / BM). */
+  function localizedRetakeTips(metrics, cfg) {
+    const conf = cfg && cfg.thresholds ? cfg : null;
+    if (!conf) return window.FurGoodV2.heuristicRetakeTips(metrics, cfg);
+    const out = [];
+    for (const key of Object.keys(conf.thresholds)) {
+      const val = metrics[key] === undefined ? 1.0 : Number(metrics[key]);
+      if (val < Number(conf.thresholds[key])) out.push(tr("photo." + key, conf.tips[key]));
+    }
+    return out;
+  }
+
   function renderPhotoMeters(metrics) {
     const list = byId("photo-meters");
     list.innerHTML = "";
@@ -954,7 +973,7 @@ if (typeof document !== "undefined") {
       li.className = "contrib-item";
       const nameEl = document.createElement("span");
       nameEl.className = "contrib-name";
-      nameEl.textContent = label;
+      nameEl.textContent = tr("meter." + key, label);
       const track = document.createElement("div");
       track.className = "bar-track";
       const fill = document.createElement("div");
@@ -972,11 +991,11 @@ if (typeof document !== "undefined") {
     const tipsEl = byId("photo-tips");
     tipsEl.innerHTML = "";
     const cfg = state.weights && state.weights.image_quality_tips;
-    const tips = window.FurGoodV2.heuristicRetakeTips(metrics, cfg);
-    if (tips.length === 0) tips.push("Photo passes all heuristic quality checks.");
+    const tips = localizedRetakeTips(metrics, cfg);
+    if (tips.length === 0) tips.push(tr("photo.pass", "Photo passes all heuristic quality checks."));
     for (const tip of tips) {
       const li = document.createElement("li");
-      li.textContent = `[Heuristic check] ${tip}`;
+      li.textContent = `${tr("photo.prefix", "[Heuristic check]")} ${tip}`;
       tipsEl.appendChild(li);
     }
   }
@@ -1305,7 +1324,26 @@ if (typeof document !== "undefined") {
     renderModelCard();
     updateDescriptionCount();
     renderPrediction();
+    for (const fn of window.FurGoodApp.onReady) {
+      try {
+        fn(state.weights);
+      } catch (_err) {
+        /* an add-on must never break the core app */
+      }
+    }
   }
+
+  // Read-only bridge for web/shelter_v4.js (Best Cover Picker, CSV triage, EN / BM).
+  window.FurGoodApp = {
+    getWeights: () => state.weights,
+    collectFormRecord: () => collectFormRecord(),
+    isV2Artifact: (a) => isV2Artifact(a),
+    rerender: () => {
+      if (state.photoMetrics) renderPhotoMeters(state.photoMetrics);
+      renderPrediction();
+    },
+    onReady: [],
+  };
 
   document.addEventListener("DOMContentLoaded", () => {
     byId("listing-form").addEventListener("submit", (e) => {
