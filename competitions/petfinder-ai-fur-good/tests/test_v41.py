@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """v4.1 tests: subgroup fairness & calibration audit (stdlib), cost-sensitivity
-calculator and printable action card (Node, stubbed DOM), favicon / mobile
+calculator and Save-as-PDF shelter action card (Node, stubbed DOM), favicon / mobile
 overflow nits, and the fail-closed v4 writeup + storyboard drafts.
 
 Everything here is stdlib + Node, so it runs under a bare system python too.
@@ -105,6 +105,8 @@ class TestFairnessAuditUnits(unittest.TestCase):
                 fa.audit_predictions(recs, [1, 0][: len(recs)], probs)
         with self.assertRaises(ValueError):
             fa.audit_predictions(recs, [1, 2], [0.5, 0.5])
+        with self.assertRaises(ValueError):  # bool is an int subclass (True == 1); reject it explicitly
+            fa.audit_predictions(recs, [True, False], [0.5, 0.5])
         with self.assertRaises(ValueError):
             fa.audit_predictions(recs, [1, 0], [0.5, 0.5], min_samples=0)
 
@@ -234,8 +236,38 @@ class TestCostCalculator(unittest.TestCase):
         for s in snaps:
             self.assertEqual(s["innerHtml"], [])
 
+    def test_card_refreshes_when_async_photo_scoring_finishes(self) -> None:
+        snaps = _judge([{"do": "card"}, {"do": "photoScored", "prob": "41.0%", "tip": "Promote photo #2 to cover (-4.0 pts)"}])
+        self.assertIn("62.5%", snaps[0]["card"]["risk"])
+        self.assertIn("41.0%", snaps[1]["card"]["risk"])
+        self.assertEqual(snaps[1]["card"]["tips"][0], "Promote photo #2 to cover (-4.0 pts)")
+        app = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+        body = app[app.index("async function analyzeLocalPhotos"):]
+        body = body[: body.index("\n  }\n")]
+        self.assertLess(body.rindex("renderPrediction();"), body.index("onPhotoScored"))
+        self.assertIn("onPhotoScored: [],", app)
+
+    def test_section9_is_save_as_pdf_copy_and_calc_row_names_deployed_bundle(self) -> None:
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<h2 id="h-action">9. Shelter Action Card (Save as PDF)</h2>', html)
+        self.assertIn('id="action-save-pdf">Save as PDF</button>', html)
+        out = subprocess.run([NODE, "-e", "const j=require(process.argv[1]);console.log(JSON.stringify({ui:j.UI_TEXT,s:j.STRINGS}));",
+                              str(JUDGE_JS)], capture_output=True, text=True, check=True)
+        d = json.loads(out.stdout)
+        self.assertEqual(d["ui"]["h-action"], ["9. Shelter Action Card (Save as PDF)", "9. Kad Tindakan Perlindungan (Simpan sebagai PDF)"])
+        self.assertEqual(d["ui"]["action-save-pdf"], ["Save as PDF", "Simpan sebagai PDF"])
+        self.assertNotIn("action-print", d["ui"])
+        for text in [html] + [v for pair in d["ui"].values() for v in pair] + list(d["s"]["en"].values()):
+            self.assertNotRegex(text, r"\bPrintable\b|\bPrint /|Boleh Cetak|Cetak /")
+        self.assertIn("no print service, merchandise, warehousing or shipping", d["ui"]["action-intro"][0])
+        for doc in ("v4_writeup_draft.md", "v4_video_storyboard.md"):
+            self.assertNotRegex((DOCS / doc).read_text(encoding="utf-8"), r"Printable|[Pp]rint or save|print preview")
+        self.assertIn("v3_cover deployed", d["s"]["en"]["calc.edge"])
+        self.assertIn("Micro-CNN gated", d["s"]["en"]["calc.edge"])
+        self.assertIn("v3_cover", d["s"]["bm"]["calc.edge"])
+
     def test_action_card_builds_from_form_en_bm(self) -> None:
-        snaps = _judge([{"do": "card"}, {"do": "lang", "to": "bm"}, {"do": "card"}, {"do": "print"}])
+        snaps = _judge([{"do": "card"}, {"do": "lang", "to": "bm"}, {"do": "card"}, {"do": "savePdf"}])
         en, bm = snaps[0]["card"], snaps[2]["card"]
         self.assertIn("Shelter Dog #104", en["title"])
         self.assertIn("62.5%", en["risk"])
@@ -245,7 +277,7 @@ class TestCostCalculator(unittest.TestCase):
         self.assertIn("(high urgency)", en["risk"])
         self.assertIn("(keutamaan tinggi)", bm["risk"])
         self.assertTrue(any("vaksin" in x.lower() for x in bm["todo"]))
-        self.assertEqual(snaps[3]["printed"], 1)
+        self.assertEqual(snaps[3]["printed"], 1)  # Save as PDF opens the browser dialog once
         self.assertFalse(snaps[0]["cardHidden"])
         for s in snaps:
             self.assertEqual(s["innerHtml"], [])

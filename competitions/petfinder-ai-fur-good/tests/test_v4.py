@@ -10,6 +10,7 @@ formula guard, CSP, privacy) run everywhere Node is installed.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import math
@@ -426,6 +427,59 @@ class TestV4DistillPipeline(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v4.write_outputs(Path(tmp), forged)
         self.assertIn("SYNTHETIC_VERIFICATION_ONLY", self.res["report"])
+
+    def test_oof_csv_export_is_pii_free_and_feeds_the_fairness_audit(self) -> None:
+        from src import fairness_audit as fa
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = v4.write_outputs(Path(tmp), self.res)
+            self.assertIn("v4_candidate/oof_predictions.csv", out["written"])
+            path = Path(tmp) / "v4_candidate" / "oof_predictions.csv"
+            text = path.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            self.assertEqual(lines[0], "PetID,y_true,y_prob")
+            self.assertEqual(len(lines), 1 + len(self.records))
+            for r in self.records:  # zero RescuerID / names / descriptions
+                self.assertNotIn(str(r["RescuerID"]), text)
+                self.assertNotIn(str(r["Name"]), text)
+            rows = [ln.split(",") for ln in lines[1:]]
+            self.assertTrue(all(len(x) == 3 for x in rows))
+            exp = self.res["ablation"]["oof"]["v4_student"]["group"]
+            got = {pid: float(p) for pid, _y, p in rows}
+            for r, p in zip(self.records, exp):
+                self.assertAlmostEqual(got[r["PetID"]], p, places=9)
+            # The exported file plugs straight into the audit (API and CLI).
+            probs = fa.load_oof_csv(path, self.records)
+            self.assertEqual(len(probs), len(self.records))
+            rep = fa.run_audit(self.records, is_synthetic=True, oof=probs, prediction_source="v4 export", min_samples=20)
+            self.assertEqual(rep["n_records"], len(self.records))
+            train = Path(tmp) / "train.csv"
+            keys = sorted({k for r in self.records for k in r})
+            with train.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=keys)
+                w.writeheader()
+                w.writerows(self.records)
+            cli = subprocess.run([sys.executable, "-m", "src.fairness_audit", "--csv", str(train), "--oof-csv", str(path),
+                                  "--min-samples", "20"], cwd=COMPETITION_DIR, capture_output=True, text=True)
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            self.assertEqual(json.loads(cli.stdout.strip().splitlines()[-1])["n_records"], len(self.records))
+            # A label mismatch (wrong dataset / label definition) is rejected.
+            flipped = lines[:1] + [f"{a},{1 - int(b)},{c}" for a, b, c in rows]
+            path.write_text("\n".join(flipped) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                fa.load_oof_csv(path, self.records)
+
+    def test_oof_csv_rejects_bad_rows(self) -> None:
+        recs = [{"PetID": "a1"}, {"PetID": "b2"}]
+        self.assertEqual(v4.oof_predictions_csv(recs, [1, 0], [0.25, 0.5]), "PetID,y_true,y_prob\na1,1,0.2500000000\nb2,0,0.5000000000\n")
+        for bad in (([{"PetID": "a1"}, {"PetID": "a1"}], [1, 0], [0.1, 0.2]),        # duplicate
+                    ([{"PetID": "a,1"}, {"PetID": "b2"}], [1, 0], [0.1, 0.2]),       # CSV-breaking id
+                    ([{"PetID": ""}, {"PetID": "b2"}], [1, 0], [0.1, 0.2]),          # missing id
+                    (recs, [True, 0], [0.1, 0.2]), (recs, [2, 0], [0.1, 0.2]),       # labels
+                    (recs, [1, 0], [float("nan"), 0.2]), (recs, [1, 0], [1.5, 0.2]),  # probs
+                    (recs, [1], [0.1])):
+            with self.assertRaises(ValueError):
+                v4.oof_predictions_csv(*bad)
 
     def test_pipeline_error_fails_closed(self) -> None:
         with mock.patch.object(v4, "run_ablation_v4", side_effect=RuntimeError("boom")):

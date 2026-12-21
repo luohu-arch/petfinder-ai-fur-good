@@ -5,8 +5,10 @@
  *   8. Shelter Cost-Sensitivity Calculator: 100-10,000 pets / month, comparing
  *      $0 static edge Micro-CNN inference vs an always-on server GPU API vs a
  *      per-call cloud VLM API, with a transparent formula breakdown.
- *   9. Printable Shelter Action Card: a one-page A4 to-do card for the pet in
- *      the listing form (browser Print / Save as PDF; @media print in styles.css).
+ *   9. Shelter Action Card (Save as PDF): a one-page A4 digital staff checklist
+ *      for the pet in the listing form, saved as a PDF by the browser (the
+ *      @media print rules in styles.css lay out exactly one A4 page). No print
+ *      service, merchandise, warehousing or shipping.
  *
  * EN / BM follows the page language toggle. DOM output uses textContent and
  * createElement only. No network, no storage.
@@ -46,7 +48,7 @@
 
   const STRINGS = {
     en: {
-      "calc.edge": "Static edge Micro-CNN (in-browser)",
+      "calc.edge": "Static browser edge bundle (v3_cover deployed; Micro-CNN gated)",
       "calc.gpu": "Server GPU API (always-on)",
       "calc.vlm": "Cloud VLM API (per call)",
       "calc.note.ok": "{pets} pets / month = {inf} photo inferences / month.",
@@ -81,7 +83,7 @@
       "card.footer": "Made in this browser on {date}. Nothing was uploaded. Risk and tips are model estimates, not guarantees; check every care fact before publishing.",
     },
     bm: {
-      "calc.edge": "Micro-CNN tepi statik (dalam pelayar)",
+      "calc.edge": "Pakej tepi pelayar statik (v3_cover kini; Micro-CNN selepas lulus get)",
       "calc.gpu": "API GPU pelayan (sentiasa hidup)",
       "calc.vlm": "API VLM awan (setiap panggilan)",
       "calc.note.ok": "{pets} haiwan sebulan = {inf} inferens foto sebulan.",
@@ -134,13 +136,13 @@
       "Illustrative assumptions, not quotes: the GPU rate ($0.35 / hour) and VLM token prices are placeholders to replace with your provider's current prices. Hosting for the web page itself is excluded from all three rows. The edge row is today's in-browser v3_cover scoring, and the int8 Micro-CNN student only after it passes the Kaggle T4 GroupCV gate; both run on the device.",
       "Andaian ilustrasi, bukan sebut harga: kadar GPU ($0.35 sejam) dan harga token VLM ialah nilai sementara untuk diganti dengan harga semasa pembekal anda. Hos untuk halaman web itu sendiri tidak dimasukkan dalam ketiga-tiga baris. Baris tepi ialah penilaian v3_cover dalam pelayar hari ini, dan pelajar Micro-CNN int8 hanya selepas ia lulus get GroupCV Kaggle T4; kedua-duanya berjalan pada peranti.",
     ],
-    "h-action": ["9. Printable Shelter Action Card (zero upload)", "9. Kad Tindakan Boleh Cetak (tanpa muat naik)"],
+    "h-action": ["9. Shelter Action Card (Save as PDF)", "9. Kad Tindakan Perlindungan (Simpan sebagai PDF)"],
     "action-intro": [
-      "A one-page A4 to-do card for the pet in the listing form, for shelter staff. It is built in this tab from the form and the model's tips; use Print / Save as PDF. Nothing is uploaded.",
-      "Kad tugasan A4 satu muka surat untuk haiwan dalam borang iklan, untuk kakitangan pusat perlindungan. Ia dibina dalam tab ini daripada borang dan cadangan model; gunakan Cetak / Simpan sebagai PDF. Tiada apa-apa dimuat naik.",
+      "A one-page A4 digital staff checklist for the pet in the listing form, built in this tab from the form and the model's tips and saved as a PDF by this browser. Nothing is uploaded; no print service, merchandise, warehousing or shipping is involved.",
+      "Senarai semak digital A4 satu muka surat untuk kakitangan bagi haiwan dalam borang iklan, dibina dalam tab ini daripada borang dan cadangan model dan disimpan sebagai PDF oleh pelayar ini. Tiada apa-apa dimuat naik; tiada perkhidmatan cetakan, barangan, pergudangan atau penghantaran.",
     ],
     "action-build": ["Refresh card from form", "Muat semula kad daripada borang"],
-    "action-print": ["Print / Save as PDF", "Cetak / Simpan sebagai PDF"],
+    "action-save-pdf": ["Save as PDF", "Simpan sebagai PDF"],
     "ac-h-todo": ["Care and listing to-do", "Tugasan penjagaan dan iklan"],
     "ac-h-tips": ["Top model-ranked improvements", "Penambahbaikan utama mengikut model"],
   };
@@ -335,7 +337,8 @@
     return m;
   }
 
-  function printCard() {
+  /** Opens the browser's Save as PDF dialog (window.print is the only browser API for it). */
+  function savePdfCard() {
     renderCard();
     if (typeof root.print === "function") root.print();
   }
@@ -365,10 +368,12 @@
     on("calc-pets-range", "input", (e) => setPets(e.target.value));
     on("calc-pets-input", "change", (e) => setPets(e.target.value));
     on("action-build", "click", () => renderCard());
-    on("action-print", "click", () => printCard());
+    on("action-save-pdf", "click", () => savePdfCard());
     on("listing-form", "input", () => renderCard());
     for (const id of ["preset-urgent", "preset-strong", "preset-senior"]) on(id, "click", () => renderCard());
     if (root.FurGoodApp && Array.isArray(root.FurGoodApp.onReady)) root.FurGoodApp.onReady.push(() => renderCard());
+    // N2: the main-form photo upload scores asynchronously; refresh the card preview when it finishes.
+    if (root.FurGoodApp && Array.isArray(root.FurGoodApp.onPhotoScored)) root.FurGoodApp.onPhotoScored.push(() => renderCard());
     const v4 = root.FurGoodV4;
     if (v4 && typeof v4.getLanguage === "function") lang = v4.getLanguage();
     setLanguage(lang);

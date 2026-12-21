@@ -4,7 +4,8 @@
  *
  * Usage: node v41_harness.js <web_dir> <scenario.json>
  *   scenario: { steps: [ {do: "pets", id: "calc-pets-input"|"calc-pets-range", value: "..."} |
- *                        {do: "lang", to: "bm"|"en"} | {do: "card"} | {do: "print"} ] }
+ *                        {do: "lang", to: "bm"|"en"} | {do: "card"} | {do: "savePdf"} |
+ *                        {do: "photoScored", prob: "41.0%", tip: "..."} ] }
  * Prints one JSON snapshot per step. Any innerHTML write is recorded and reported.
  */
 const fs = require("fs");
@@ -66,7 +67,7 @@ for (const s of ["Add a clearer photo (-8.1 pts)", "Mark vaccinated (-3.0 pts)",
   tips.appendChild(li);
 }
 
-const win = { document, print() { printed += 1; }, FurGoodApp: { onReady: [] } };
+const win = { document, print() { printed += 1; }, FurGoodApp: { onReady: [], onPhotoScored: [] } };
 win.window = win;
 const ctx = vm.createContext(Object.assign(win, { console, Number, Math, String, Array, Object, Date, JSON, RegExp }));
 vm.runInContext(fs.readFileSync(path.join(webDir, "judge_v41.js"), "utf8"), ctx, { filename: "judge_v41.js" });
@@ -90,8 +91,15 @@ for (const step of scenario.steps) {
     fire(step.to === "bm" ? "lang-bm" : "lang-en", "click", {});
   } else if (step.do === "card") {
     fire("action-build", "click", {});
-  } else if (step.do === "print") {
-    fire("action-print", "click", {});
+  } else if (step.do === "photoScored") {
+    // Simulates app.js finishing async #local-photo-input scoring with a new score + tips.
+    document.getElementById("score-prob").textContent = step.prob;
+    const li = mkEl("", "li");
+    li.textContent = step.tip;
+    document.getElementById("tips-list").children.unshift(li);
+    for (const fn of win.FurGoodApp.onPhotoScored) fn({});
+  } else if (step.do === "savePdf") {
+    fire("action-save-pdf", "click", {});
   }
   const rows = document.getElementById("calc-tbody").children.map((tr) => tr.children.map((td) => td.textContent).join(" | "));
   out.push({

@@ -174,14 +174,18 @@ about 61 KB; parity about 3e-9; decision **KEEP_V3_COVER** (`real_kaggle_data` a
   inference with an always-on server GPU ($0.35 / hour x 730 h, assumed) and a per-call
   cloud VLM (the low-cost tier of `src/cost_model.py`, about $0.00083 per call + $5
   backend) and prints every formula line. Prices are labeled illustrative.
-* **Section 9, Printable Shelter Action Card**: a one-page A4 to-do sheet for the pet in
+* **Section 9, Shelter Action Card (Save as PDF)**: a one-page A4 digital staff checklist for the pet in
   the form (care steps not yet marked Yes, photo and description targets, the top three
-  model tips, the risk shown on the page). `@media print` hides everything else; the
-  browser prints or saves it as PDF. It is a staff checklist, not merchandise.
+  model tips, the risk shown on the page). `@media print` hides everything else so the
+  browser's Save as PDF gives exactly one A4 page. It is a browser-local staff checklist:
+  no print service, merchandise, warehousing or shipping.
 * **Fairness audit** (`src/fairness_audit.py`): GroupCV subgroup ROC-AUC / Macro-F1 /
   Brier / 10-bin ECE for species, breed group, top breeds, age band, state and rescuer
   listing volume, with a minimum-sample guard (n >= 50; ROC-AUC needs >= 5 per class).
-  RescuerID values are bucketed and never printed.
+  RescuerID values are bucketed and never printed. The T4 notebook also writes
+  `v4_candidate/oof_predictions.csv` (`PetID,y_true,y_prob` from the v4_student GroupCV OOF;
+  no RescuerID or text; malformed / duplicate PetIDs, bad labels or probabilities fail closed)
+  for `--oof-csv`, whatever the gate decides.
 * **Drafts**: `docs/v4_writeup_draft.md` (under 1,500 words) and
   `docs/v4_video_storyboard.md` (150 s) keep every T4-dependent number as
   `[PENDING_REAL_T4_RUN]`.

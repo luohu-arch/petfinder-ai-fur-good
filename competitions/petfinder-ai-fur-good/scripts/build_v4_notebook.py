@@ -264,6 +264,10 @@ print("Gate decision:", RESULT["gate"]["decision"])
 for item in RESULT["gate"]["checks"]:
     print(f"  [{'PASS' if item['passed'] else 'FAIL'}] {item['check']}: {item['detail']}")
 print("Files written under the output root:", WRITTEN["written"])
+if f"v4_candidate/{v4.OOF_CSV_NAME}" in WRITTEN["written"]:
+    print(f"Per-PetID OOF predictions (PetID,y_true,y_prob; no RescuerID): v4_candidate/{v4.OOF_CSV_NAME}. "
+          "Offline subgroup audit: python3 -m src.fairness_audit --csv data/raw/train.csv "
+          f"--oof-csv v4_candidate/{v4.OOF_CSV_NAME}")
 if not WRITTEN["promoted"]:
     print("KEEP_V3_COVER: no deployable bundle was written; the deployed v3_cover bundle stays in place.")
 else:

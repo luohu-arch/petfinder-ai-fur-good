@@ -64,10 +64,10 @@ Gate decision: [PENDING_REAL_T4_RUN] (`PROMOTE_V4` or `KEEP_V3_COVER`).
 4. **Shelter Cost-Sensitivity Calculator** (v4.1): 100 to 10,000 pets per month, edge
    inference vs an always-on server GPU vs a per-call cloud VLM, with the formula shown
    line by line (Section 5).
-5. **Printable Shelter Action Card** (v4.1): a one-page A4 to-do card for the current
-   pet (care steps, photo and description targets, top three model tips), printed or
-   saved as PDF from the browser. It is a staff checklist, not merchandise; nothing is
-   uploaded.
+5. **Shelter Action Card (Save as PDF)** (v4.1): a one-page A4 digital staff checklist
+   for the current pet (care steps, photo and description targets, top three model
+   tips), saved as a PDF by the browser. Nothing is uploaded, and there is no print
+   service, merchandise, warehousing or shipping.
 
 ## 4. Subgroup fairness and calibration
 
@@ -77,9 +77,9 @@ per species, breed group, top breeds, age band, state and rescuer listing volume
 Brier and 10-bin ECE; groups under 50 rows are suppressed, and ROC-AUC needs at least 5
 rows per class. Groups whose AUC trails the overall by more than 0.05, or whose ECE
 exceeds 0.10, are flagged. By default it audits a reproducible stdlib baseline (the v1
-logistic model, RescuerID GroupCV OOF); `--oof-csv` audits any OOF file with `PetID` and
-`prob` columns. The current T4 notebook does not export per-PetID OOF predictions yet,
-so the table below needs that export added before the run.
+logistic model, RescuerID GroupCV OOF); `--oof-csv` audits the T4 run's own export,
+`v4_candidate/oof_predictions.csv` (`PetID,y_true,y_prob` only, no RescuerID), which the
+notebook writes whatever the gate decides.
 
 | Audit on the T4 run's OOF predictions | Value |
 |---|---|
@@ -129,5 +129,5 @@ like-for-like comparison including static hosting and the edge anti-abuse guard.
 3. Kaggle: GPU T4 x2, Internet off, attach the competition data and the teacher
    checkpoint, Save & Run All on `notebooks/petfinder_v4_micro_cnn_student_t4.ipynb`.
    Run time: [PENDING_REAL_T4_RUN].
-4. `python3 -m src.fairness_audit --csv data/raw/train.csv --oof-csv <oof.csv>`.
+4. `python3 -m src.fairness_audit --csv data/raw/train.csv --oof-csv v4_candidate/oof_predictions.csv`.
 5. Serve `web/` with `python3 -m http.server 8080` and open it.

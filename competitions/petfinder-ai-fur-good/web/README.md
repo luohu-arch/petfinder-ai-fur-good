@@ -72,9 +72,10 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
      (slider + number input, clamped, non-numeric input resets to 1,000), comparing $0
      edge inference vs an always-on server GPU vs a per-call cloud VLM with every
      formula line shown. Prices are illustrative assumptions printed on the page.
-   - **Printable Shelter Action Card** (section 9): one A4 page for the pet in the form
-     (care to-dos, photo / description targets, top three model tips). Print or save as
-     PDF from the browser; `@media print` prints only the card.
+   - **Shelter Action Card (Save as PDF)** (section 9): a one-page A4 digital staff
+     checklist for the pet in the form (care to-dos, photo / description targets, top
+     three model tips), saved as a PDF by the browser; `@media print` lays out only the
+     card. No print service, merchandise, warehousing or shipping.
 
 ## Run Locally
 

@@ -22,8 +22,8 @@ Two prediction sources:
    regularized logistic baseline (``src/model_pipeline.py``), fit inside each
    training fold. This is a transparent baseline audit, NOT the deployed
    ``v3_cover`` ensemble.
-2. ``--oof-csv``: an OOF file with ``PetID`` and ``prob`` columns (for example
-   exported by the Kaggle T4 run), joined to the dataset by PetID.
+2. ``--oof-csv``: ``v4_candidate/oof_predictions.csv`` from the Kaggle T4 run
+   (``PetID,y_true,y_prob``; legacy ``PetID,prob`` also accepted), joined by PetID.
 
 ``--synthetic`` audits a generated fixture; its output is tagged
 ``SYNTHETIC_VERIFICATION_ONLY`` and is never a competition result.
@@ -195,7 +195,7 @@ def audit_predictions(
         if not math.isfinite(q) or q < 0.0 or q > 1.0:
             raise ValueError("every probability must be finite and in [0, 1]")
         clean.append(q)
-    if any(t not in (0, 1) for t in labels):
+    if any(isinstance(t, bool) or t not in (0, 1) for t in labels):
         raise ValueError("labels must be 0 / 1")
     if min_samples < 1 or min_class < 1:
         raise ValueError("min_samples and min_class must be >= 1")
@@ -254,19 +254,39 @@ def groupcv_baseline_oof(records: Sequence[Mapping[str, Any]], *, n_splits: int 
 
 
 def load_oof_csv(path: Path, records: Sequence[Mapping[str, Any]]) -> List[float]:
+    """Reads `PetID,y_true,y_prob` (the v4 T4 export) or legacy `PetID,prob`, joined by PetID.
+
+    When `y_true` is present it must match the dataset label of every row (catches a CSV
+    from a different dataset or label definition).
+    """
     with path.open("r", encoding="utf-8-sig", newline="") as fh:
         rows = list(csv.DictReader(fh))
-    if not rows or "PetID" not in rows[0] or "prob" not in rows[0]:
-        raise ValueError("OOF CSV needs PetID and prob columns")
+    cols = set(rows[0]) if rows else set()
+    prob_col = "y_prob" if "y_prob" in cols else ("prob" if "prob" in cols else None)
+    if not rows or "PetID" not in cols or prob_col is None:
+        raise ValueError("OOF CSV needs PetID and y_prob (or prob) columns")
     by_id: Dict[str, float] = {}
+    truth: Dict[str, int] = {}
     for r in rows:
         pid = str(r["PetID"]).strip()
         if pid in by_id:
             raise ValueError("duplicate PetID in OOF CSV")
-        by_id[pid] = float(r["prob"])
+        try:
+            by_id[pid] = float(r[prob_col])
+        except (TypeError, ValueError):
+            raise ValueError("non-numeric probability in OOF CSV") from None
+        if "y_true" in cols:
+            if str(r["y_true"]).strip() not in ("0", "1"):
+                raise ValueError("y_true must be 0 / 1 in OOF CSV")
+            truth[pid] = int(str(r["y_true"]).strip())
     missing = [i for i, r in enumerate(records) if str(r.get("PetID", "")).strip() not in by_id]
     if missing:
         raise ValueError(f"{len(missing)} dataset rows have no OOF prediction")
+    if truth:
+        for r in records:
+            pid = str(r.get("PetID", "")).strip()
+            if truth[pid] != mp.adoption_speed_to_urgency(r[mp.TARGET_COLUMN]):
+                raise ValueError("y_true in OOF CSV does not match the dataset label")
     return [by_id[str(r.get("PetID", "")).strip()] for r in records]
 
 
@@ -340,7 +360,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     src.add_argument("--synthetic", action="store_true", help="audit a generated fixture (tagged synthetic)")
     ap.add_argument("--n", type=int, default=600, help="synthetic rows (default 600)")
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--oof-csv", type=Path, help="optional OOF predictions (PetID,prob)")
+    ap.add_argument("--oof-csv", type=Path, help="optional OOF predictions (PetID,y_true,y_prob)")
     ap.add_argument("--min-samples", type=int, default=50)
     ap.add_argument("--min-class", type=int, default=5)
     ap.add_argument("--backend", choices=("stdlib", "auto"), default="stdlib",

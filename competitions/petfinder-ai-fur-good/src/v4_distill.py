@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import statistics
 import sys
 import threading
@@ -74,6 +75,9 @@ MIN_REAL_COVER_ROWS = 10_000  # the official train_images give 14,652 listings w
 PARITY_TOL = 1e-6
 EXPECTED_REAL_ROWS = 14_993
 EXPECTED_REAL_PHOTOS = 46_503
+OOF_CSV_NAME = "oof_predictions.csv"  # PetID,y_true,y_prob for src/fairness_audit.py --oof-csv
+OOF_CSV_COLUMNS = ("PetID", "y_true", "y_prob")
+_PETID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def require_ml_stack() -> None:
@@ -881,6 +885,42 @@ def format_v4_report(ablation, gate, summary, photo_stats, provenance: Sequence[
     return "\n".join(lines)
 
 
+def oof_predictions_csv(records: Sequence[Mapping[str, Any]], labels: Sequence[int], probs: Sequence[float]) -> str:
+    """Per-PetID out-of-fold predictions as CSV text: exactly `PetID,y_true,y_prob`.
+
+    PetID is the public Kaggle listing key; no RescuerID, name, description or any other
+    column is written. Fails closed (ValueError) on a malformed or duplicate PetID, a
+    non-0/1 label, or a non-finite / out-of-range probability.
+    """
+    if not (len(records) == len(labels) == len(probs)) or not records:
+        raise ValueError("records, labels and probs must be non-empty and equal length")
+    seen = set()
+    lines = [",".join(OOF_CSV_COLUMNS)]
+    for r, y, p in zip(records, labels, probs):
+        pid = str(r.get("PetID") or "").strip()
+        if not _PETID_RE.match(pid):
+            raise ValueError("malformed PetID; refusing to export OOF predictions")
+        if pid in seen:
+            raise ValueError("duplicate PetID; refusing to export OOF predictions")
+        seen.add(pid)
+        if isinstance(y, bool) or y not in (0, 1):
+            raise ValueError("labels must be 0 / 1")
+        p = float(p)
+        if not math.isfinite(p) or p < 0.0 or p > 1.0:
+            raise ValueError("OOF probabilities must be finite and in [0, 1]")
+        lines.append(f"{pid},{int(y)},{p:.10f}")
+    return "\n".join(lines) + "\n"
+
+
+def oof_source(ablation: Optional[Mapping[str, Any]]) -> Optional[Tuple[str, Sequence[float]]]:
+    """The v4_student OOF used for the export: RescuerID GroupCV when present, else the first scheme."""
+    oof = ((ablation or {}).get("oof") or {}).get("v4_student") or {}
+    for scheme in ("group", *sorted(oof)):
+        if scheme in oof:
+            return scheme, oof[scheme]
+    return None
+
+
 def write_outputs(out_dir: Path, result: Mapping[str, Any]) -> Dict[str, Any]:
     """Always writes the gate JSON + report. Writes a deployable bundle ONLY when promoted."""
     from src import export_weights as ew
@@ -892,6 +932,12 @@ def write_outputs(out_dir: Path, result: Mapping[str, Any]) -> Dict[str, Any]:
     (cand / "v4_promotion_gate.json").write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8")
     (cand / "v4_cv_report.md").write_text(result["report"], encoding="utf-8")
     written = ["v4_candidate/v4_promotion_gate.json", "v4_candidate/v4_cv_report.md"]
+    src_oof = oof_source(result.get("ablation"))
+    data = result.get("data")
+    if src_oof is not None and data is not None:
+        # Written whatever the gate decides: the fairness audit needs it for either verdict.
+        (cand / OOF_CSV_NAME).write_text(oof_predictions_csv(data.records, data.labels, src_oof[1]), encoding="utf-8")
+        written.append(f"v4_candidate/{OOF_CSV_NAME}")
     if gate.get("promoted") is True and result.get("bundle") is not None:
         text = vt.dump_artifact(result["bundle"])
         if len(text.encode("utf-8")) >= MAX_BUNDLE_BYTES:

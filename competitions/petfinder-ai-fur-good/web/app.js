@@ -1088,6 +1088,14 @@ if (typeof document !== "undefined") {
     }${nudge}${batchNote}`;
     renderPhotoMeters(state.photoMetrics);
     renderPrediction();
+    // v4.1: tell add-ons (judge_v41.js action card) that async photo scoring finished.
+    for (const fn of window.FurGoodApp.onPhotoScored) {
+      try {
+        fn(state.photoMetrics);
+      } catch (_err) {
+        /* an add-on must never break the core app */
+      }
+    }
   }
 
   function fmt4(v) {
@@ -1351,6 +1359,7 @@ if (typeof document !== "undefined") {
       renderPrediction();
     },
     onReady: [],
+    onPhotoScored: [],
   };
 
   document.addEventListener("DOMContentLoaded", () => {
