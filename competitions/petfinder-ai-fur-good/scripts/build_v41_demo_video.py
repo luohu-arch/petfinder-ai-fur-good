@@ -51,10 +51,13 @@ WEB_DIR = COMPETITION_DIR / "web"
 DOCS_DIR = COMPETITION_DIR / "docs"
 
 WIDTH, HEIGHT, FPS = 1280, 720, 30
-CAPTION_H = 90
-SHOT_H = HEIGHT - CAPTION_H  # 630
-# 1024 x 504 CSS px at device scale 1.25 -> 1280 x 630 device px (125 % zoom, crisp text)
-VIEWPORT = {"width": 1024, "height": 504}
+CAPTION_H = 140  # 2 x 32 px bold caption lines + 24 px sub + 16 px padding (I-5)
+SHOT_H = HEIGHT - CAPTION_H  # 580
+# 1024 x 464 CSS px at device scale 1.25 -> 1280 x 580 device px (125 % zoom, crisp text)
+VIEWPORT = {"width": 1024, "height": 464}
+CAPTION_MAX = 84  # 2 lines x 42 chars
+SUB_MAX = 70
+MAX_CPS = 15.0
 DEVICE_SCALE = 1.25
 FADE_S = 0.4
 MAX_SECONDS = 180.0
@@ -75,60 +78,60 @@ AMBER = (180, 83, 9)
 # {placeholders} filled from the live DOM read-back or the parsed artifacts.
 # ---------------------------------------------------------------------------
 TIMELINE: List[Dict[str, Any]] = [
-    {"id": "title", "seconds": 7.0, "chapter": "PetFinder.my - AI Fur Good v4.1",
-     "caption": "Before you publish: will this listing be slow to adopt?",
-     "sub": "A static web page that scores a shelter listing in the browser. No server, no upload."},
-    {"id": "sparse", "seconds": 9.0, "chapter": "1 / 10  Live listing score",
-     "caption": "A late-night listing: one line, \"URGENT FREE DOG\". Live estimate {sparse_prob} slow-adoption risk.",
-     "sub": "Real page served from web/ on 127.0.0.1, headless Chrome. Every number below is read from the page."},
-    {"id": "edited", "seconds": 9.0, "chapter": "1 / 10  Live listing score",
-     "caption": "Care fields set to Yes and a fuller description: the estimate re-scores to {edited_prob}.",
-     "sub": "Deployed v4_student bundle: GroupCV ROC-AUC {v4_auc} on real Kaggle data, scored client-side."},
-    {"id": "upload", "seconds": 12.0, "chapter": "2 / 10  Live photo upload",
-     "caption": "Photo Count 0 -> 1: {edited_prob} -> {pre_upload_prob}. Three local photos, night shot first: {upload_prob}.",
-     "sub": "Cover photo int8 Micro-CNN logit {upload_logit} feeds the model. Test photos are drawn by the build script; nothing is uploaded."},
-    {"id": "makecover", "seconds": 12.0, "chapter": "2 / 10  Make cover",
-     "caption": "\"Make cover\" on {promoted_why} photo #{promoted}: score, photo status and action-card risk refresh together.",
-     "sub": "#score-prob {upload_prob} -> {cover_prob}   |   #ac-risk follows   |   #local-photo-status follows"},
-    {"id": "bcp", "seconds": 10.0, "chapter": "3 / 10  Best Cover Picker",
-     "caption": "Drop 2-5 photos of one pet: each is scored as the cover and ranked. Photos never leave this device.",
-     "sub": "{bcp_status_short}"},
-    {"id": "bm1", "seconds": 7.0, "chapter": "4 / 10  EN / BM",
-     "caption": "One click switches labels, tips and photo warnings to Bahasa Melayu.",
-     "sub": "EN / BM toggle, same model, same estimate."},
-    {"id": "bm2", "seconds": 6.0, "chapter": "4 / 10  EN / BM",
-     "caption": "Best Cover Picker and CSV triage in Bahasa Melayu.",
-     "sub": "EN / BM toggle; captions stay in English."},
-    {"id": "csv", "seconds": 12.0, "chapter": "5 / 10  Batch CSV triage",
-     "caption": "A shelter scores a whole CSV in the tab: {csv_rows} rows, {csv_high} flagged high retention risk.",
-     "sub": "Synthetic sample data. RescuerID / PetID ignored; the download is guarded against formula injection."},
-    {"id": "calc100", "seconds": 3.5, "chapter": "6 / 10  $0/mo cost calculator",
-     "caption": "100 pets / month: edge {calc100_edge}, server GPU {calc100_gpu}, cloud VLM {calc100_vlm}.",
-     "sub": "Illustrative prices, shown line by line on the page."},
-    {"id": "calc1000", "seconds": 3.5, "chapter": "6 / 10  $0/mo cost calculator",
-     "caption": "1,000 pets / month: edge {calc1000_edge}, server GPU {calc1000_gpu}, cloud VLM {calc1000_vlm}.",
-     "sub": "Illustrative prices, shown line by line on the page."},
-    {"id": "calc5000", "seconds": 3.5, "chapter": "6 / 10  $0/mo cost calculator",
-     "caption": "5,000 pets / month: edge {calc5000_edge}, server GPU {calc5000_gpu}, cloud VLM {calc5000_vlm}.",
-     "sub": "Illustrative prices, shown line by line on the page."},
-    {"id": "calc10000", "seconds": 5.0, "chapter": "6 / 10  $0/mo cost calculator",
-     "caption": "10,000 pets / month: edge inference still {calc10000_edge}. GPU {calc10000_gpu}, VLM {calc10000_vlm}.",
-     "sub": "Inference runs on the shelter's own device, Micro-CNN included."},
-    {"id": "card", "seconds": 8.0, "chapter": "7 / 10  Shelter Action Card",
-     "caption": "A one-page staff checklist for this pet: care steps, photo and description targets, top 3 model tips.",
-     "sub": "{ac_risk}"},
-    {"id": "pdf", "seconds": 8.0, "chapter": "7 / 10  Save as PDF (A4)",
-     "caption": "Print layout: the browser saves exactly {pdf_pages} A4 page. Nothing uploaded, no print service.",
-     "sub": "Rendered with Chrome print media; page count checked with Chrome's own PDF export."},
-    {"id": "gate", "seconds": 16.0, "chapter": "8 / 10  Real Kaggle T4 x2 run",
-     "caption": "{student_kb} KB int8 student, {v4_auc} vs {v3_auc} GroupCV on the same folds: a small, gated gain.",
-     "sub": "Numbers parsed from docs/v4_promotion_gate.json, docs/v4_cv_report.md and web/data/model_weights.json."},
-    {"id": "fairness", "seconds": 15.0, "chapter": "9 / 10  Subgroup fairness audit",
-     "caption": "Species, breed group, age and rescuer volume: 0 flags. Flags sit in rare breeds and small states.",
-     "sub": "A score is an estimate, never a verdict on a pet. Groups under 50 listings are not scored."},
-    {"id": "close", "seconds": 8.0, "chapter": "10 / 10  PetFinder.my - AI Fur Good",
+    {"id": "title", "seconds": 6.0, "chapter": "PetFinder.my - AI Fur Good v4.1",
+     "caption": "Will this listing be slow to adopt?",
+     "sub": "Real Kaggle T4 x2 run, scored in your browser."},
+    {"id": "sparse", "seconds": 7.0, "chapter": "1 / 13  Live score",
+     "caption": "\"URGENT FREE DOG\", no photo: {sparse_prob} slow-adoption risk.",
+     "sub": "Every number is read from the live page."},
+    {"id": "edited", "seconds": 7.0, "chapter": "1 / 13  Live score",
+     "caption": "Care fields and a fuller description: {edited_prob}.",
+     "sub": "v4_student, GroupCV ROC-AUC {v4_auc}, scored client-side."},
+    {"id": "upload", "seconds": 10.0, "chapter": "2 / 13  Photos",
+     "caption": "Photo Count 0 to 1: {pre_upload_prob}. Three local photos: {upload_prob}.",
+     "sub": "Procedurally drawn test photos. Nothing is uploaded."},
+    {"id": "makecover", "seconds": 9.0, "chapter": "2 / 13  Make cover",
+     "caption": "\"Make cover\" on photo #{promoted}: {upload_prob} to {cover_prob}.",
+     "sub": "Score, photo status and action-card risk refresh together."},
+    {"id": "bcp", "seconds": 8.0, "chapter": "3 / 13  Best Cover Picker",
+     "caption": "Drop 2-5 photos of one pet: each is scored as the cover and ranked.",
+     "sub": "Micro-CNN student active, on this device."},
+    {"id": "bm1", "seconds": 6.0, "chapter": "4 / 13  EN / BM",
+     "caption": "One click: labels, tips and photo warnings in Bahasa Melayu.",
+     "sub": "Same model, same estimate."},
+    {"id": "csv", "seconds": 9.0, "chapter": "5 / 13  Batch CSV",
+     "caption": "A whole CSV in the tab: {csv_rows} rows, {csv_high} flagged high risk.",
+     "sub": "Synthetic sample. RescuerID ignored; formula-guarded download."},
+    {"id": "calc10000", "seconds": 7.0, "chapter": "6 / 13  Cost per pet",
+     "caption": "10,000 pets / month: edge {calc10000_edge}, GPU {calc10000_gpu}, VLM {calc10000_vlm}.",
+     "sub": "Illustrative prices; formula on the page."},
+    {"id": "sponsor", "seconds": 12.0, "chapter": "7 / 13  Money flow",
+     "caption": "Fund a {care_tiers} care milestone; a sponsor adds a {match_pct} match.",
+     "sub": "[SIMULATED PAYMENT HOOK]: pledge, match, fees, net to the fund."},
+    {"id": "abuse", "seconds": 13.0, "chapter": "8 / 13  Anti-abuse",
+     "caption": "Honeypot, 4 pledges per 30 s, 60 s duplicate check, markup stripped.",
+     "sub": "Live log: {abuse_blocked} blocked, {abuse_flagged} flagged. $250+ flagged for review."},
+    {"id": "mau", "seconds": 10.0, "chapter": "9 / 13  1,000 MAU",
+     "caption": "1,000 MAU: {mau_infra} / month infra; {mau_net} of donations reach shelters.",
+     "sub": "With match {mau_net_match}. Premium LLM chain: {prem_infra}, {prem_net}."},
+    {"id": "card", "seconds": 4.0, "chapter": "10 / 13  Action card",
+     "caption": "One-page A4 staff checklist per pet.",
+     "sub": "Care steps, top 3 tips."},
+    {"id": "pdf", "seconds": 4.0, "chapter": "10 / 13  Save as PDF",
+     "caption": "Saved as {pdf_pages} A4 PDF page; nothing uploaded.",
+     "sub": "No print service."},
+    {"id": "gate", "seconds": 11.0, "chapter": "11 / 13  T4 x2 gate",
+     "caption": "{student_kb} KB student, {v4_auc} vs {v3_auc} GroupCV: a tie kept at zero regression.",
+     "sub": "Leads {folds_led} of 5 folds. ECE {v4_ece5} (5 bins), {ece10} (10 bins)."},
+    {"id": "notebook", "seconds": 8.0, "chapter": "12 / 13  Reproduce",
+     "caption": "Reproduce: public Kaggle Notebook, T4 x2, Internet off, Save & Run All.",
+     "sub": "Gate {decision} {checks_passed}/{checks_total} checks."},
+    {"id": "fairness", "seconds": 11.0, "chapter": "13 / 13  Fairness",
+     "caption": "Species, breed group, age, rescuers: 0 flags. Rare breeds, small states: flagged.",
+     "sub": "Groups under {min_samples} listings are not scored."},
+    {"id": "close", "seconds": 8.0, "chapter": "PetFinder.my - AI Fur Good",
      "caption": "Free to run, private by design, honest about its limits.",
-     "sub": "Code MIT, writeup CC BY 4.0, donations simulated."},
+     "sub": "Guides edits, never intake or euthanasia; donations simulated."},
 ]
 
 
@@ -144,23 +147,24 @@ LIVE_KEYS = (
     "calc10000_edge",
     "calc10000_gpu",
     "calc10000_vlm",
-    "calc1000_edge",
-    "calc1000_gpu",
-    "calc1000_vlm",
-    "calc100_edge",
-    "calc100_gpu",
-    "calc100_vlm",
-    "calc5000_edge",
-    "calc5000_gpu",
-    "calc5000_vlm",
+    "abuse_blocked",
+    "abuse_flagged",
+    "abuse_line",
+    "care_tiers",
     "cover_prob",
     "cover_status",
     "csv_high",
     "csv_rows",
     "csv_status",
     "edited_prob",
+    "match_pct",
+    "mau_infra",
+    "mau_net",
+    "mau_net_match",
     "pdf_pages",
     "pre_upload_prob",
+    "prem_infra",
+    "prem_net",
     "promoted",
     "promoted_why",
     "sparse_prob",
@@ -229,6 +233,8 @@ def load_artifact_metrics(competition_dir: Path = COMPETITION_DIR) -> Dict[str, 
         "ece_flag": f"{fair['guards']['ece_flag']:.2f}",
         "ece_bins": fair["guards"]["ece_bins"],
         "fold_auc": meta["fold_auc"]["group"],
+        "folds_led": sum(1 for a, b in zip(meta["fold_auc"]["group"]["v3_cover"], meta["fold_auc"]["group"]["v4_student"])
+                         if b > a),
     }
 
 
@@ -243,6 +249,23 @@ def caption_problems(timeline: Optional[List[Dict[str, Any]]] = None) -> List[st
             problems.append(f"{shot['id']}: placeholder")
         if re.search(r"/Users/|/home/|@[A-Za-z0-9-]+\.[A-Za-z]{2,}", text):
             problems.append(f"{shot['id']}: path or email")
+        # static estimate: a {placeholder} counts as 7 chars; resolved_caption_problems() checks the real text
+        if len(re.sub(r"\{[a-z0-9_]+\}", "x" * 7, shot["caption"])) > CAPTION_MAX:
+            problems.append(f"{shot['id']}: caption longer than {CAPTION_MAX} chars")
+        if len(re.sub(r"\{[a-z0-9_]+\}", "x" * 7, shot["sub"])) > SUB_MAX:
+            problems.append(f"{shot['id']}: sub longer than {SUB_MAX} chars")
+    return problems
+
+
+def resolved_caption_problems(values: Dict[str, Any], timeline: Optional[List[Dict[str, Any]]] = None) -> List[str]:
+    """Rules on the filled text: length limits and <= 15 characters per second (caption + sub)."""
+    problems = []
+    for shot in timeline or TIMELINE:
+        cap, sub = fill(shot["caption"], values), fill(shot["sub"], values)
+        if len(cap) > CAPTION_MAX or len(sub) > SUB_MAX:
+            problems.append(f"{shot['id']}: filled caption {len(cap)} / sub {len(sub)} chars")
+        if (len(cap) + len(sub)) / float(shot["seconds"]) > MAX_CPS:
+            problems.append(f"{shot['id']}: {(len(cap) + len(sub)) / float(shot['seconds']):.1f} chars/s")
     return problems
 
 
@@ -473,8 +496,6 @@ def capture(chrome_channel: str = "chrome") -> Tuple[Dict[str, Any], Dict[str, A
             page.eval_on_selector(".lang-toggle", "e => { e.scrollIntoView({block: 'start'}); window.scrollBy(0, -230); }")
             settle(150)
             shots["bm1"] = snap()
-            scroll_to("#h-bcp", 8)
-            shots["bm2"] = snap()
             page.click("#lang-en")
             settle(500)
 
@@ -495,18 +516,72 @@ def capture(chrome_channel: str = "chrome") -> Tuple[Dict[str, Any], Dict[str, A
             page.set_viewport_size(VIEWPORT)
             settle(300)
 
-            # 6. cost calculator (range slider)
-            for pets in (100, 1000, 5000, 10000):
-                set_value("#calc-pets-range", str(pets))
-                cells = page.eval_on_selector_all(
-                    "#calc-tbody tr", "rs => rs.map(r => Array.from(r.cells).map(c => c.textContent.trim()))")
-                if len(cells) < 3:
-                    raise RuntimeError("calculator table did not render")
-                live[f"calc{pets}_edge"], live[f"calc{pets}_gpu"], live[f"calc{pets}_vlm"] = (r[-1] for r in cells[:3])
-                scroll_to("#h-calc", 8)
-                shots[f"calc{pets}"] = snap()
+            # 6. cost calculator: one move straight to 10,000 pets / month
+            set_value("#calc-pets-range", "10000")
+            cells = page.eval_on_selector_all(
+                "#calc-tbody tr", "rs => rs.map(r => Array.from(r.cells).map(c => c.textContent.trim()))")
+            if len(cells) < 3:
+                raise RuntimeError("calculator table did not render")
+            live["calc10000_edge"], live["calc10000_gpu"], live["calc10000_vlm"] = (r[-1] for r in cells[:3])
+            scroll_to("#h-calc", 8)
+            shots["calc10000"] = snap()
 
-            # 7. action card + A4 print layout
+            # 7. money flow: vaccination tier, +15% match, one simulated pledge
+            page.select_option("#care-tier", "vaccination")
+            page.select_option("#sponsor-match", "0.15")
+            settle(250)
+            amounts = page.eval_on_selector_all("#care-tier option", "os => os.map(o => o.dataset.amount)")
+            live["care_tiers"] = ", ".join(f"${a}" for a in amounts[:-1]) + f" or ${amounts[-1]}"
+            mm = re.search(r"[+]?\d+%", page.eval_on_selector(
+                "#sponsor-match", "e => e.options[e.selectedIndex].textContent"))
+            if not mm:
+                raise RuntimeError("sponsor match option has no percentage")
+            live["match_pct"] = mm.group(0)
+            page.click("#pledge-form button[type=submit]")
+            settle(400)
+            scroll_to("#care-card", 120)
+            shots["sponsor"] = snap()
+
+            # 8. anti-abuse: duplicate and xss run before burst, because the 4-per-30 s window
+            # is checked first and the frozen clock never lets it expire
+            for sel in ("#reset-abuse", "#test-honeypot", "#test-duplicate", "#test-xss", "#test-burst"):
+                page.click(sel)
+                settle(200)
+            live["abuse_line"] = text("#abuse-status-line")
+            am = re.search(r"Blocked attempts: (\d+) \| Flagged anomalies: (\d+)", live["abuse_line"])
+            if not am:
+                raise RuntimeError("abuse status line unreadable")
+            live["abuse_blocked"], live["abuse_flagged"] = int(am.group(1)), int(am.group(2))
+            log = text("#abuse-log")
+            for needle in ("Honeypot trap", "Sliding-window rate limit", "Duplicate pledge fingerprint", "markup stripped"):
+                if needle not in log:
+                    raise RuntimeError(f"anti-abuse log lacks {needle!r}")
+            scroll_to("#test-honeypot", 90)
+            shots["abuse"] = snap()
+
+            # 9. 1,000-MAU dashboard, asserted against web/data/cost_summary.json
+            rows = page.eval_on_selector_all(
+                "#cost-arch-tbody tr", "rs => rs.map(r => Array.from(r.cells).map(c => c.textContent.trim()))")
+            cost = json.loads((WEB_DIR / "data" / "cost_summary.json").read_text(encoding="utf-8"))
+            arch = {a["name"]: a for a in cost["architectures"]}
+            by_key = {a["key"]: a for a in cost["architectures"]}
+            dom = {r[0]: r for r in rows}
+
+            def num(cell: str) -> float:
+                return float(re.sub(r"[^0-9.]", "", cell))
+
+            for name, row in dom.items():
+                a = arch[name]
+                if (round(num(row[4]), 2), num(row[5]), num(row[6])) != (
+                        round(a["monthly_infra_total_usd"], 2), a["net_margin_donor_only_pct"], a["net_margin_with_match_pct"]):
+                    raise RuntimeError(f"1,000-MAU row {name!r} differs from cost_summary.json")
+            ours, prem = dom[by_key["static_cached_classical"]["name"]], dom[by_key["live_llm_api_chain"]["name"]]
+            live["mau_infra"], live["mau_net"], live["mau_net_match"] = ours[4], ours[5], ours[6]
+            live["prem_infra"], live["prem_net"] = prem[4], prem[5]
+            scroll_to("#cost-kpis", 90)
+            shots["mau"] = snap()
+
+            # 10. action card + A4 print layout
             page.click("#action-build")
             settle(500)
             live["ac_risk"] = text("#ac-risk")
@@ -581,8 +656,9 @@ def _wrap(draw, text: str, fnt, width: int) -> List[str]:
     return lines
 
 
-def _fit_text(draw, text: str, kind: str, size: int, width: int, max_lines: int) -> Tuple[Any, List[str]]:
-    while size > 12:
+def _fit_text(draw, text: str, kind: str, size: int, width: int, max_lines: int,
+              min_size: int = 12) -> Tuple[Any, List[str]]:
+    while size > min_size:
         fnt = font(kind, size)
         lines = _wrap(draw, text, fnt, width)
         if len(lines) <= max_lines:
@@ -595,20 +671,24 @@ def _fit_text(draw, text: str, kind: str, size: int, width: int, max_lines: int)
 def caption_bar(chapter: str, caption: str, sub: str):
     from PIL import Image, ImageDraw
 
-    bar = Image.new("RGB", (WIDTH, CAPTION_H), DARK)
+    # #000000 at 85 % over the page colour (the bar sits under the shot, not over it)
+    bg = tuple(int(round(0.15 * c)) for c in PAPER)
+    bar = Image.new("RGB", (WIDTH, CAPTION_H), bg)
     d = ImageDraw.Draw(bar)
     d.rectangle([0, 0, WIDTH, 3], fill=TEAL)
-    chip_font = font("bold", 15)
-    chip_w = int(d.textlength(chapter, font=chip_font)) + 22
-    d.rounded_rectangle([18, 12, 18 + chip_w, 36], radius=12, fill=TEAL)
-    d.text((29, 15), chapter, font=chip_font, fill=(255, 255, 255))
-    cap_font, cap_lines = _fit_text(d, caption, "bold", 23, WIDTH - chip_w - 60, 1)
-    d.text((chip_w + 34, 12), cap_lines[0], font=cap_font, fill=(255, 255, 255))
-    sub_font, sub_lines = _fit_text(d, sub, "regular", 18, WIDTH - 40, 2)
-    y = 44 if len(sub_lines) == 1 else 41
-    for line in sub_lines:
-        d.text((20, y), line, font=sub_font, fill=(196, 224, 220))
-        y += 21
+    chip_font = font("bold", 20)
+    chip_w = int(d.textlength(chapter, font=chip_font)) + 24
+    d.rounded_rectangle([28, 18, 28 + chip_w, 48], radius=14, fill=TEAL)
+    d.text((40, 22), chapter, font=chip_font, fill=(255, 255, 255))
+    x = 28 + chip_w + 16
+    cap_font, cap_lines = _fit_text(d, caption, "bold", 32, WIDTH - 64 - x, 2, min_size=28)
+    y = 16
+    for line in cap_lines:
+        d.text((x, y), line, font=cap_font, fill=(255, 255, 255))
+        y += 38
+    sub_font, sub_lines = _fit_text(d, sub, "regular", 24, WIDTH - 2 * 64, 1, min_size=20)
+    if sub_lines:
+        d.text((28, 94), sub_lines[0], font=sub_font, fill=(230, 242, 240))
     return bar
 
 
@@ -654,17 +734,17 @@ def title_card(m: Dict[str, Any]):
         (m["v4_auc"], "GroupCV ROC-AUC (RescuerID)"),
         (m["v4_f1"], "Macro-F1"),
         (m["v4_brier"], "Brier score"),
-        (m["v4_ece5"], "ECE (5 bins)"),
+        (m["ece10"], "ECE (10 bins, audit)"),
         (f"{m['student_bytes']:,} B", f"int8 Micro-CNN in a {m['bundle_bytes']:,} B bundle"),
         ("$0 / mo", "zero-server inference"),
     ]
-    x0, y0, tw, th = 70, 230, 360, 150
+    x0, y0, tw, th = 70, 215, 360, 140
     for i, (big, small) in enumerate(tiles):
-        x, y = x0 + (i % 3) * (tw + 25), y0 + (i // 3) * (th + 22)
+        x, y = x0 + (i % 3) * (tw + 25), y0 + (i // 3) * (th + 18)
         d.rounded_rectangle([x, y, x + tw, y + th], radius=16, fill=(255, 255, 255))
         d.text((x + 24, y + 22), big, font=font("bold", 46), fill=TEAL)
-        d.text((x + 24, y + 96), small, font=font("regular", 19), fill=INK)
-    d.text((72, SHOT_H - 50), f"Real Kaggle GPU T4 x2 run, {m['covers']:,} real covers, gate {m['decision']} "
+        d.text((x + 24, y + 90), small, font=font("regular", 19), fill=INK)
+    d.text((72, SHOT_H - 44), f"Real Kaggle GPU T4 x2 run, {m['covers']:,} real covers, gate {m['decision']} "
            f"({m['checks_passed']}/{m['checks_total']} checks).", font=font("regular", 20), fill=(214, 240, 236))
     return img
 
@@ -720,7 +800,7 @@ def fairness_card(m: Dict[str, Any]):
     d.text((62, 80), f"Overall ROC-AUC {m['fair_auc']}, ECE {m['ece10']} ({m['ece_bins']} bins). Flag: AUC more than "
            f"{m['auc_gap_flag']} below overall or ECE above {m['ece_flag']}. Groups under {m['min_samples']} rows not scored.",
            font=font("regular", 18), fill=(214, 240, 236))
-    d.rounded_rectangle([60, 118, 1220, 600], radius=16, fill=(255, 255, 255))
+    d.rounded_rectangle([60, 118, 1220, SHOT_H - 12], radius=16, fill=(255, 255, 255))
     hdr = font("bold", 20)
     body = font("regular", 21)
     cols = (84, 330, 470, 600)
@@ -746,7 +826,7 @@ def fairness_card(m: Dict[str, Any]):
             d.text((cols[3], yy), line, font=font("regular", 18) if len(lines) < 3 else _fit_text(
                 d, detail, "regular", 18, 590, 3)[0], fill=col if flagged else INK)
             yy += 22
-        y += max(56, 22 * len(lines) + 16)
+        y += max(50, 22 * len(lines) + 16)
     d.text((84, y + 6), "Not scored means no claim either way: we cannot vouch for the model in East Malaysia or the "
            "smaller states.", font=font("regular", 18), fill=INK)
     d.text((84, y + 32), "Shelters should never deprioritize an animal because of a score.", font=font("bold", 18),
@@ -754,13 +834,38 @@ def fairness_card(m: Dict[str, Any]):
     return img
 
 
-def closing_card(m: Dict[str, Any]):
+def notebook_card(m: Dict[str, Any], screenshot=None):
+    """Left: how to reproduce. Right: the owner's screenshot of the public notebook, only once it exists."""
+    from PIL import Image
+
+    img, d = _card_canvas()
+    half = WIDTH if screenshot is None else WIDTH // 2
+    d.text((60, 50), "Reproduce it on Kaggle", font=font("bold", 44), fill=(255, 255, 255))
+    lines = ["notebooks/petfinder_v4_micro_cnn_student_t4.ipynb", "GPU T4 x2, Internet off, Save & Run All",
+             f"Gate {m['decision']} ({m['checks_passed']}/{m['checks_total']} checks)",
+             f"GroupCV ROC-AUC {m['v4_auc']} vs {m['v3_auc']}, {m['covers']:,} real covers"]
+    y = 150
+    for line in lines:
+        fnt, wrapped = _fit_text(d, line, "regular", 26, half - 120, 2)
+        for w in wrapped:
+            d.text((62, y), w, font=fnt, fill=(222, 244, 240))
+            y += 36
+        y += 18
+    if screenshot is not None:
+        shot = screenshot.copy()
+        shot.thumbnail((WIDTH - half - 40, SHOT_H - 60), Image.LANCZOS)
+        img.paste(shot, (half + 20, (SHOT_H - shot.height) // 2))
+    return img
+
+
+def closing_card(m: Dict[str, Any], notebook_url: Optional[str] = None):
     img, d = _card_canvas()
     d.text((70, 90), "Free to run, private by design,", font=font("bold", 48), fill=(255, 255, 255))
     d.text((70, 150), "honest about its limits.", font=font("bold", 48), fill=(255, 255, 255))
     lines = [
         "Static page: competitions/petfinder-ai-fur-good/web (GitHub Pages)",
-        "Kaggle notebook: notebooks/petfinder_v4_micro_cnn_student_t4.ipynb (GPU T4 x2, Internet off)",
+        (f"Kaggle notebook: {notebook_url}" if notebook_url else
+         "Kaggle notebook: notebooks/petfinder_v4_micro_cnn_student_t4.ipynb (GPU T4 x2, Internet off)"),
         f"Gate {m['decision']}: GroupCV ROC-AUC {m['v4_auc']} vs {m['v3_auc']} on the same folds",
         "Estimates from 2018-2019 PetFinder.my data; never a verdict on a pet.",
         "Code MIT  |  Writeup CC BY 4.0  |  Donations and sponsor matches are simulated",
@@ -828,16 +933,21 @@ def pdf_preview(card_img):
     return img
 
 
-def build_frames(shots: Dict[str, Any], live: Dict[str, Any], metrics: Dict[str, Any]) -> List[Tuple[str, Any, float]]:
+def build_frames(shots: Dict[str, Any], live: Dict[str, Any], metrics: Dict[str, Any],
+                 notebook_shot=None, notebook_url: Optional[str] = None) -> List[Tuple[str, Any, float]]:
     values = dict(metrics)
     values.update({k: v for k, v in live.items() if isinstance(v, (str, int, float))})
+    problems = resolved_caption_problems(values)
+    if problems:
+        raise RuntimeError(f"filled captions break the caption rules: {problems}")
     base = {
         "title": title_card(metrics),
         "upload": (shots.get("upload"), shots.get("pip_upload")),
         "makecover": makecover_composite(shots["makecover_parts"], live) if "makecover_parts" in shots else None,
         "gate": gate_card(metrics),
         "fairness": fairness_card(metrics),
-        "close": closing_card(metrics),
+        "notebook": notebook_card(metrics, notebook_shot),
+        "close": closing_card(metrics, notebook_url),
         "pdf": pdf_preview(shots["pdf_card"]) if "pdf_card" in shots else None,
     }
     out = []
@@ -950,7 +1060,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--out-dir", type=Path, help="where the MP4, keyframe sheet and SHA256SUMS are written")
     ap.add_argument("--plan", action="store_true", help="print the timeline JSON and exit (no browser)")
     ap.add_argument("--chrome-channel", default="chrome", help="Playwright channel of the installed browser")
+    ap.add_argument("--notebook-screenshot", type=Path, help="PNG of the public Kaggle Notebook page (shot 16)")
+    ap.add_argument("--notebook-url", help="public Kaggle Notebook URL for the close card (https://www.kaggle.com/...)")
     args = ap.parse_args(argv)
+    if args.notebook_url and not args.notebook_url.startswith("https://www.kaggle.com/"):
+        ap.error("--notebook-url must start with https://www.kaggle.com/")
     if args.plan:
         print(json.dumps(plan(), indent=2))
         return 0 if not caption_problems() and total_seconds() <= MAX_SECONDS else 1
@@ -961,7 +1075,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     metrics = load_artifact_metrics()
     shots, live = capture(args.chrome_channel)
-    frames = build_frames(shots, live, metrics)
+    nb_shot = None
+    if args.notebook_screenshot:
+        from PIL import Image
+
+        nb_shot = Image.open(args.notebook_screenshot).convert("RGB")
+    frames = build_frames(shots, live, metrics, nb_shot, args.notebook_url)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     mp4, sheet = out / MP4_NAME, out / SHEET_NAME

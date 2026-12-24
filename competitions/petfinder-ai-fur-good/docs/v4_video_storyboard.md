@@ -46,11 +46,13 @@ Total runtime: 150 seconds. Voice-over is about 330 words at a calm pace.
 ## v4.1 rendered cut
 
 `scripts/build_v41_demo_video.py` renders this storyboard as a silent, captioned
-1280x720 H.264 video (about 2:35, always under 3:00) from the live page in headless
-Chrome. It follows the shots above in the same order, adds an opening metrics card,
-splits the photo shot into "upload" and "Make cover" (score box, photo status line and
-action-card risk shown before and after), and shows the A4 print layout next to the
-action card. On-screen numbers are read back from the page or parsed from the T4
+1280x720 H.264 video (18 shots, exactly 2:30, always under 3:00) from the live page in
+headless Chrome. It follows the shots above in the same order, adds an opening metrics card
+(10-bin ECE 0.0146), splits the photo shot into "upload" and "Make cover" (score box,
+photo status line and action-card risk shown before and after), moves the calculator
+straight to 10,000 pets, adds money-flow, anti-abuse and 1,000-MAU dashboard shots after it,
+shows the A4 print layout after the action card and adds a Kaggle Notebook reproduce card
+after the gate. On-screen numbers are read back from the page or parsed from the T4
 artifacts at build time; the voice-over lines above become burned-in captions. Test
 photos are drawn procedurally by the builder (no real pet photos, no people).
 `python3 scripts/build_v41_demo_video.py --plan` prints the exact timeline.

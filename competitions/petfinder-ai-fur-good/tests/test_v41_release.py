@@ -158,7 +158,8 @@ class TestReleaseGateFailsClosed(unittest.TestCase):
 
     def test_word_limit(self) -> None:
         wp = self.tmp / "docs" / "v4_writeup_draft.md"
-        wp.write_text(wp.read_text(encoding="utf-8") + " word" * 40, encoding="utf-8")
+        base = wp.read_text(encoding="utf-8")
+        wp.write_text(base + " word" * (vr.MAX_WORDS + 1 - vr.count_words(base)), encoding="utf-8")
         self.assertFalse(vr.check_writeup_words(self.tmp).ok)
         self.assertTrue(vr.check_writeup_words(self.tmp, limit=10 ** 6).ok)
 
@@ -268,12 +269,13 @@ class TestVideoBuilderPlan(unittest.TestCase):
         self.assertLessEqual(secs, 165)
         ids = [s["id"] for s in bv.TIMELINE]
         self.assertEqual(len(ids), len(set(ids)))
-        for beat in ("title", "sparse", "edited", "upload", "makecover", "bcp", "bm1", "bm2", "csv", "calc100",
-                     "calc10000", "card", "pdf", "gate", "fairness", "close"):
+        for beat in ("title", "sparse", "edited", "upload", "makecover", "bcp", "bm1", "csv", "calc10000", "sponsor",
+                     "abuse", "mau", "card", "pdf", "gate", "notebook", "fairness", "close"):
             self.assertIn(beat, ids)
-        # storyboard order: score -> photos -> EN/BM -> CSV -> calculator -> action card -> gate -> fairness -> close
-        order = [ids.index(b) for b in ("sparse", "upload", "bcp", "bm1", "csv", "calc100", "card", "gate", "fairness",
-                                        "close")]
+        # storyboard order: score -> photos -> EN/BM -> CSV -> calculator -> money flow -> anti-abuse -> 1,000 MAU
+        # -> action card -> gate -> notebook -> fairness -> close
+        order = [ids.index(b) for b in ("sparse", "upload", "bcp", "bm1", "csv", "calc10000", "sponsor", "abuse", "mau",
+                                        "card", "gate", "notebook", "fairness", "close")]
         self.assertEqual(order, sorted(order))
         self.assertTrue(all(s["seconds"] >= 3 for s in bv.TIMELINE))
 
@@ -295,6 +297,19 @@ class TestVideoBuilderPlan(unittest.TestCase):
             text = shot["caption"] + shot["sub"]
             self.assertNotRegex(text, r"(?<![\d.$])0\.\d{4}", shot["id"])
             self.assertNotRegex(text, r"\d+(\.\d)?%", shot["id"])
+
+    def test_filled_captions_fit_the_bar_and_reading_speed(self) -> None:
+        values = dict(bv.load_artifact_metrics())
+        # values the frozen v4.1 render read back from the live page (keyframe sheet) and cost_summary.json
+        values.update({"sparse_prob": "85.1%", "edited_prob": "81.8%", "pre_upload_prob": "64.9%", "upload_prob": "64.4%",
+                       "cover_prob": "63.4%", "promoted": 3, "csv_rows": 5, "csv_high": 2, "calc10000_edge": "$0.00",
+                       "calc10000_gpu": "$255.50", "calc10000_vlm": "$54.80", "care_tiers": "$12, $25 or $40",
+                       "match_pct": "+15%", "abuse_blocked": 5, "abuse_flagged": 1, "mau_infra": "$1.50",
+                       "mau_net": "94.10%", "mau_net_match": "94.40%", "prem_infra": "$100.88", "prem_net": "60.98%",
+                       "pdf_pages": 1})
+        self.assertEqual(bv.resolved_caption_problems(values), [])
+        self.assertTrue(bv.caption_problems([{"id": "x", "caption": "y" * 85, "sub": ""}]))
+        self.assertTrue(bv.caption_problems([{"id": "x", "caption": "", "sub": "y" * 71}]))
 
     def test_fill_refuses_unknown_placeholders(self) -> None:
         self.assertEqual(bv.fill("a {x} b", {"x": 1}), "a 1 b")
@@ -356,8 +371,9 @@ class TestVideoBuilderRendering(unittest.TestCase):
 
     def test_cards_and_frames_have_the_video_geometry(self) -> None:
         m = bv.load_artifact_metrics()
-        for card in (bv.title_card(m), bv.gate_card(m), bv.fairness_card(m), bv.closing_card(m)):
-            self.assertEqual(card.size, (1280, 630))
+        self.assertEqual((bv.CAPTION_H, bv.SHOT_H), (140, 580))
+        for card in (bv.title_card(m), bv.gate_card(m), bv.fairness_card(m), bv.notebook_card(m), bv.closing_card(m)):
+            self.assertEqual(card.size, (1280, 580))
         frame = bv.compose(bv.title_card(m), "chapter", "caption", "sub")
         self.assertEqual(frame.size, (1280, 720))
         frames = [("a", frame, 1.0), ("b", bv.compose(bv.gate_card(m), "c", "d", "e"), 1.0)]

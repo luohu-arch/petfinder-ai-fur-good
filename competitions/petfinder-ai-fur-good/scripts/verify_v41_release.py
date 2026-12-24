@@ -346,8 +346,8 @@ def check_storyboard_and_video_plan(comp: Path = COMPETITION_DIR) -> Result:
             for p in mod.caption_problems():
                 r.fail(f"video caption: {p}")
             ids = {s["id"] for s in mod.TIMELINE}
-            for beat in ("sparse", "upload", "makecover", "bcp", "bm1", "csv", "calc10000", "card", "pdf", "gate",
-                         "fairness"):
+            for beat in ("sparse", "upload", "makecover", "bcp", "bm1", "csv", "calc10000", "sponsor", "abuse", "mau",
+                         "card", "pdf", "gate", "notebook", "fairness"):
                 if beat not in ids:
                     r.fail(f"video timeline misses beat {beat}")
         finally:
