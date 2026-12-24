@@ -311,6 +311,13 @@ class TestVideoBuilderPlan(unittest.TestCase):
         self.assertTrue(bv.caption_problems([{"id": "x", "caption": "y" * 85, "sub": ""}]))
         self.assertTrue(bv.caption_problems([{"id": "x", "caption": "", "sub": "y" * 71}]))
 
+    def test_closing_card_source_links_the_live_pages_demo(self) -> None:
+        import inspect
+
+        src = inspect.getsource(bv.closing_card)
+        self.assertIn("\"Live demo: https://luohu-arch.github.io/petfinder-ai-fur-good/\"", src)
+        self.assertNotIn("competitions/petfinder-ai-fur-good/web", src)
+
     def test_fill_refuses_unknown_placeholders(self) -> None:
         self.assertEqual(bv.fill("a {x} b", {"x": 1}), "a 1 b")
         with self.assertRaises(KeyError):
@@ -380,6 +387,26 @@ class TestVideoBuilderRendering(unittest.TestCase):
         seq = list(bv.frame_sequence(frames))
         self.assertEqual(len(seq), 60)
         self.assertTrue(all(f.size == (1280, 720) for f in seq))
+
+    def test_closing_card_shows_the_live_pages_url_not_a_repo_path(self) -> None:
+        from PIL import ImageDraw
+
+        drawn: list = []
+        orig = ImageDraw.ImageDraw.text
+
+        def spy(self_, xy, text, *a, **k):
+            drawn.append(str(text))
+            return orig(self_, xy, text, *a, **k)
+
+        ImageDraw.ImageDraw.text = spy
+        try:
+            bv.closing_card(bv.load_artifact_metrics())
+        finally:
+            ImageDraw.ImageDraw.text = orig
+        joined = "\n".join(drawn)
+        self.assertIn("Live demo: https://luohu-arch.github.io/petfinder-ai-fur-good/", drawn)
+        self.assertNotIn("competitions/petfinder-ai-fur-good/web", joined)
+        self.assertNotIn("Static page", joined)
 
     @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
     def test_tiny_encode_passes_the_video_gate(self) -> None:

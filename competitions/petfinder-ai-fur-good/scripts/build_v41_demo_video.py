@@ -863,7 +863,7 @@ def closing_card(m: Dict[str, Any], notebook_url: Optional[str] = None):
     d.text((70, 90), "Free to run, private by design,", font=font("bold", 48), fill=(255, 255, 255))
     d.text((70, 150), "honest about its limits.", font=font("bold", 48), fill=(255, 255, 255))
     lines = [
-        "Static page: competitions/petfinder-ai-fur-good/web (GitHub Pages)",
+        "Live demo: https://luohu-arch.github.io/petfinder-ai-fur-good/",
         (f"Kaggle notebook: {notebook_url}" if notebook_url else
          "Kaggle notebook: notebooks/petfinder_v4_micro_cnn_student_t4.ipynb (GPU T4 x2, Internet off)"),
         f"Gate {m['decision']}: GroupCV ROC-AUC {m['v4_auc']} vs {m['v3_auc']} on the same folds",

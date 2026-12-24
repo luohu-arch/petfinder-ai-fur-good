@@ -10,9 +10,10 @@ License: CC BY 4.0. Screen capture only: the local web app served from `web/` wi
 public-domain photos. No live petfinder.my pages, no real adopter or rescuer data, no
 faces of people.
 
-Total runtime: 150 seconds. Voice-over is about 330 words at a calm pace.
+Total runtime: 150 seconds. The rendered v4.1 cut is silent and captioned (see "v4.1 rendered
+cut" below); the Narration column is the caption script, not a recorded voice-over.
 
-| Time | Shot (screen) | Voice-over | On-screen text |
+| Time | Shot (screen) | Narration (caption script) | On-screen text |
 |---|---|---|---|
 | 0:00-0:12 | Phone-style 390 px view, a listing with one dark photo and "URGENT FREE DOG" | "A shelter volunteer posts a dog late at night with one dark photo and four words. Listings like this wait longer." | "Before you publish: will this listing be slow to adopt?" |
 | 0:12-0:30 | Section 1: risk score updates as fields change (vaccinated, description) | "Our page scores the listing in the browser as you type. No server, no upload, zero cost per listing." | Deployed v4_student: GroupCV ROC-AUC 0.6907 |
