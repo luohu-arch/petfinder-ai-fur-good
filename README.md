@@ -7,8 +7,9 @@ Clean, reproducible, compliance-first workspace for Kaggle prize competitions.
 - **[PetFinder.my - AI Fur Good](competitions/petfinder-ai-fur-good/)**:
   - **Live Demo (GitHub Pages)**: https://luohu-arch.github.io/petfinder-ai-fur-good/
   - **Public Repository**: https://github.com/luohu-arch/petfinder-ai-fur-good
-  - **Public Kaggle Notebook**: https://www.kaggle.com/code/kaee0088/petfinder-my-ai-fur-good-classical-ml-dual-cv
-  - **Demo Video (2m46s, YouTube)**: https://youtu.be/JlrDgPLC3Mo
+  - **Public Kaggle Notebook (v4 Micro-CNN Student, T4 x2)**: https://www.kaggle.com/code/kaee0088/petfinder-v3-t4-private-eval
+  - **Demo Video (2m30s, YouTube Unlisted)**: https://youtu.be/Y35bec1mdpA
+  - **Kaggle Writeup**: https://www.kaggle.com/competitions/petfinder-ai-fur-good/writeups/ai-fur-good-classical-ml-optimizer
   - [Verified Rules Checklist](competitions/petfinder-ai-fur-good/rules-check.md)
   - [System & Cost Architecture](competitions/petfinder-ai-fur-good/ARCHITECTURE.md)
   - [Historical Dataset Setup Guide](competitions/petfinder-ai-fur-good/scripts/DATA_SETUP.md)
