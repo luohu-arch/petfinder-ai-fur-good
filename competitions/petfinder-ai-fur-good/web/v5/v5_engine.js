@@ -638,7 +638,7 @@ export function shelterFeatures(records, groups) {
       npMean(rows.map((j) => (num(records[j], "Type") === 1 ? 1.0 : 0.0))),
       npMean(rows.map((j) => Math.log1p(Array.from(pyStr(stripLeakyColumns(records[j]).Description)).length))),
       breeds.size / n,
-      npMean(rows.map((j) => Math.log1p(num(records[j], "Age")))),
+      npMean(rows.map((j) => Math.log1p(Math.max(0.0, num(records[j], "Age"))))),
       npMean(rows.map((j) => num(records[j], "Quantity"))),
     ];
     cache.set(g, out);

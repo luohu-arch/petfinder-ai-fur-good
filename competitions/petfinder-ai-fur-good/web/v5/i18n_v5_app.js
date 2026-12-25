@@ -114,6 +114,12 @@ export const APP_STRINGS = Object.freeze({
     "v5.batch_sample": "Use a synthetic 12-row sample",
     "v5.batch_summary": "{n} rows scored in {ms} ms · {high} high-risk listings first",
     "v5.batch_error": "Could not read this file: {msg}",
+    "v5.err_integrity": "the model file failed its integrity check.",
+    "v5.err_network": "the model file could not be downloaded.",
+    "v5.err_empty_file": "the file has no data rows.",
+    "v5.err_csv": "the file could not be read as a table.",
+    "v5.err_enhance": "Enhancement failed — please try another photo.",
+    "v5.default_shelter": "Demo Shelter A",
     "v5.batch_download": "Download ranked list (.csv)",
     "v5.col_rank": "Priority",
     "v5.col_row": "Row",
@@ -240,6 +246,12 @@ export const APP_STRINGS = Object.freeze({
     "v5.batch_sample": "Guna sampel sintetik 12 baris",
     "v5.batch_summary": "{n} baris dinilai dalam {ms} ms · {high} iklan berisiko tinggi didahulukan",
     "v5.batch_error": "Fail ini tidak dapat dibaca: {msg}",
+    "v5.err_integrity": "fail model gagal semakan integriti.",
+    "v5.err_network": "fail model tidak dapat dimuat turun.",
+    "v5.err_empty_file": "fail ini tiada baris data.",
+    "v5.err_csv": "fail ini tidak dapat dibaca sebagai jadual.",
+    "v5.err_enhance": "Penambahbaikan gagal — sila cuba foto lain.",
+    "v5.default_shelter": "Pusat Jagaan Demo",
     "v5.batch_download": "Muat turun senarai berperingkat (.csv)",
     "v5.col_rank": "Keutamaan",
     "v5.col_row": "Baris",
@@ -366,6 +378,12 @@ export const APP_STRINGS = Object.freeze({
     "v5.batch_sample": "使用 12 行合成示例",
     "v5.batch_summary": "已在 {ms} 毫秒内评分 {n} 行 · {high} 条高风险刊登优先",
     "v5.batch_error": "无法读取此文件：{msg}",
+    "v5.err_integrity": "模型文件未通过完整性校验。",
+    "v5.err_network": "模型文件无法下载。",
+    "v5.err_empty_file": "文件中没有数据行。",
+    "v5.err_csv": "文件无法解析为表格。",
+    "v5.err_enhance": "增强失败——请换一张照片再试。",
+    "v5.default_shelter": "示范收容所甲",
     "v5.batch_download": "下载排序列表",
     "v5.col_rank": "优先级",
     "v5.col_row": "行号",
@@ -401,6 +419,12 @@ export function stateName(code, locale) {
   const row = STATES.find((s) => s[0] === Number(code));
   if (!row) return String(code);
   return normalizeLocale(locale) === "zh-Hans" ? row[2] : row[1];
+}
+
+/** Localize a state given by its English/Malay name (demo data); unknown names pass through. */
+export function stateNameByLabel(label, locale) {
+  const row = STATES.find((s) => s[1] === String(label));
+  return row ? stateName(row[0], locale) : String(label);
 }
 
 /** Sealed Item 346 table (123 keys) + app-shell keys, per locale. */

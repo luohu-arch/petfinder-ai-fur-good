@@ -6,7 +6,7 @@
  * the same-origin model bundle fetch (CSP connect-src 'self').
  */
 import * as I18N from "./i18n_v5.js";
-import { STRINGS_V5, STATES, stateName, tr } from "./i18n_v5_app.js";
+import { STRINGS_V5, STATES, stateName, stateNameByLabel, tr } from "./i18n_v5_app.js";
 import * as ENG from "./v5_engine.js";
 import * as CE from "./canvas_enhancer.js";
 import * as PS from "./poster_studio.js";
@@ -163,7 +163,15 @@ export function speciesLabel(type, locale) {
   return tr(locale, type === "cat" ? "v5.opt_cat" : "v5.opt_dog");
 }
 
-export { STRINGS_V5, STATES, stateName, tr };
+export { STRINGS_V5, STATES, stateName, stateNameByLabel, tr };
+
+/** Map a model-load failure to a localized error key (never shows raw exception text). */
+export function loadErrorKey(err) {
+  const m = String((err && err.message) || err || "");
+  if (/integrity/i.test(m)) return "v5.err_integrity";
+  if (/^HTTP\b|fetch|network/i.test(m)) return "v5.err_network";
+  return "v5.err_integrity";
+}
 
 /* =============================== DOM wiring =============================== */
 
@@ -185,8 +193,17 @@ function boot(doc, win) {
     msgId: 0,
     pending: new Map(),
     posters: [],
+    status: {}, // element id -> [[key, vars], ...] (re-rendered on every locale switch)
+    loadErrorKey: null,
+    batchErrKey: null,
+    shelterTouched: false,
   };
   const t = (key, vars) => tr(state.locale, key, vars);
+  /** Structured status text: stored as i18n keys so applyDom() can re-render it in the new locale. */
+  function setStatus(id, parts) {
+    state.status[id] = parts;
+    $(id).textContent = parts.map(([k, v]) => t(k, v)).join(" ");
+  }
   const el = (tag, cls, text) => {
     const e = doc.createElement(tag);
     if (cls) e.className = cls;
@@ -254,6 +271,9 @@ function boot(doc, win) {
     renderBench();
     if (state.lastListing) renderListing(state.lastListing.record, false);
     if (state.batchRows) renderBatch(state.batchRows, state.batchMs);
+    if (!state.shelterTouched) $("poster-shelter").value = t("v5.default_shelter");
+    for (const [id, parts] of Object.entries(state.status)) setStatus(id, parts);
+    if (state.posters.length > 0) renderPosters();
     renderWorkerStatus();
   }
   function setLocale(code) {
@@ -296,7 +316,7 @@ function boot(doc, win) {
   let integrity = null;
   function renderModelStatus() {
     const s = $("model-status");
-    if (state.loadError) s.textContent = t("v5.load_error", { msg: state.loadError });
+    if (state.loadErrorKey) s.textContent = t("v5.load_error", { msg: t(state.loadErrorKey) });
     else if (!state.bundle) s.textContent = t("v5.loading");
     else s.textContent = t("v5.integrity_ok", { hash: integrity ? integrity.slice(0, 12) : ENG.SEALED_BUNDLE_SHA256.slice(0, 12) });
     s.classList.toggle("ok", !!state.bundle);
@@ -315,7 +335,7 @@ function boot(doc, win) {
       ENG.validateBundle(bundle);
       state.bundle = bundle;
     } catch (e) {
-      state.loadError = String((e && e.message) || e);
+      state.loadErrorKey = loadErrorKey(e);
     }
     renderModelStatus();
   }
@@ -402,14 +422,13 @@ function boot(doc, win) {
   }
   $("photo-input").addEventListener("change", async (e) => {
     const file = e.target.files && e.target.files[0];
-    const status = $("photo-status");
     if (!file) return;
     if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
-      status.textContent = t("upload.error_type");
+      setStatus("photo-status", [["upload.error_type"]]);
       return;
     }
     if (file.size > 25 * 1024 * 1024) {
-      status.textContent = t("upload.error_size", { mb: (file.size / 1048576).toFixed(1), max: 25 });
+      setStatus("photo-status", [["upload.error_size", { mb: (file.size / 1048576).toFixed(1), max: 25 }]]);
       return;
     }
     try {
@@ -426,24 +445,24 @@ function boot(doc, win) {
       state.crop = { x: 0, y: 0, w: plan.width, h: plan.height };
       putBuffer($("canvas-after"), plan.width, plan.height, state.photo.orig.slice().buffer);
       $("enhance-btn").disabled = false;
-      status.textContent = plan.downscaled ? t("upload.downscaled", { w: plan.width, h: plan.height }) : "";
+      setStatus("photo-status", plan.downscaled ? [["upload.downscaled", { w: plan.width, h: plan.height }]] : []);
     } catch (err) {
-      status.textContent = t("upload.error_type");
+      setStatus("photo-status", [["upload.error_type"]]);
     }
   });
   $("enhance-btn").addEventListener("click", async () => {
     const p = state.photo;
     if (!p) return;
-    $("enhance-status").textContent = t("enhance.working");
+    setStatus("enhance-status", [["enhance.working"]]);
     const buf = p.orig.slice().buffer;
     const reply = await runOp({ op: "enhance", width: p.w, height: p.h, buffer: buf, opts: { strength: Number($("strength").value) } }, [buf]);
     if (!reply.ok) {
-      $("enhance-status").textContent = reply.error;
+      setStatus("enhance-status", [["v5.err_enhance"]]);
       return;
     }
     p.enhanced = new Uint8ClampedArray(reply.enhancedBuffer);
     putBuffer($("canvas-after"), p.w, p.h, reply.buffer);
-    $("enhance-status").textContent = t(reply.report && reply.report.noticeKey ? reply.report.noticeKey : "enhance.done");
+    setStatus("enhance-status", [[reply.report && reply.report.noticeKey ? reply.report.noticeKey : "enhance.done"]]);
   });
   $("strength").addEventListener("change", async () => {
     const p = state.photo;
@@ -523,9 +542,12 @@ function boot(doc, win) {
       state.posters.push({ tid, ok: v.ok });
     }
     const n = PS.TEMPLATE_IDS.length;
-    $("poster-status").textContent = (photo ? "" : t("v5.no_photo") + " ") + (bad ? t("v5.poster_warn", { n, bad }) : t("v5.poster_ok", { n }));
+    setStatus("poster-status", [...(photo ? [] : [["v5.no_photo"]]), bad ? ["v5.poster_warn", { n, bad }] : ["v5.poster_ok", { n }]]);
   }
   $("render-posters").addEventListener("click", () => renderPosters());
+  $("poster-shelter").addEventListener("input", () => {
+    state.shelterTouched = true;
+  });
 
   /* ---------- 3. impact & RM tracker ---------- */
   function renderImpact() {
@@ -545,7 +567,7 @@ function boot(doc, win) {
       const petName = c.pet.name.replace(/^Demo (Dog|Cat) /, "");
       card.appendChild(el("h3", null, t("v5.campaign_pet", { species, name: petName })));
       const letter = c.shelter.display_name.slice(-1);
-      card.appendChild(el("p", "muted small", t("v5.campaign_shelter", { letter, state: c.shelter.state })));
+      card.appendChild(el("p", "muted small", t("v5.campaign_shelter", { letter, state: stateNameByLabel(c.shelter.state, state.locale) })));
       const badges = el("p");
       badges.appendChild(el("span", "badge", t(`campaign.tier_${c.tier}`)));
       badges.appendChild(el("span", "badge warn", t(v.display.badgeKey)));
@@ -583,7 +605,7 @@ function boot(doc, win) {
   RM.DEMO_CAMPAIGNS.forEach((c, i) => campaignIndex.add(String(i + 1), `${c.pet.name} ${c.tier} ${c.shelter.display_name} ${c.shelter.state}`));
   $("impact-dup-btn").addEventListener("click", () => {
     const res = campaignIndex.check($("impact-dup-text").value);
-    $("impact-dup-status").textContent = res.duplicate ? t("v5.dup_hit", { id: res.matches[0].id, d: res.matches[0].distance }) : t("v5.dup_ok");
+    setStatus("impact-dup-status", [res.duplicate ? ["v5.dup_hit", { id: res.matches[0].id, d: res.matches[0].distance }] : ["v5.dup_ok"]]);
   });
 
   /* ---------- 4. batch triage & benchmarks ---------- */
@@ -599,7 +621,8 @@ function boot(doc, win) {
       body.appendChild(tr0);
     }
     $("batch-table").classList.remove("hidden");
-    $("batch-status").textContent = t("v5.batch_summary", { n: rows.length, ms, high: rows.filter((r) => r.band === "high").length });
+    if (state.batchErrKey) setStatus("batch-status", [["v5.batch_error", { msg: t(state.batchErrKey) }]]);
+    else setStatus("batch-status", [["v5.batch_summary", { n: rows.length, ms, high: rows.filter((r) => r.band === "high").length }]]);
     $("batch-download").disabled = false;
   }
   function runBatch(records) {
@@ -608,6 +631,7 @@ function boot(doc, win) {
     const rows = triage(records, state.bundle);
     state.batchMs = Math.round(win.performance.now() - t0);
     state.batchRows = rows;
+    state.batchErrKey = null;
     renderBatch(rows, state.batchMs);
   }
   $("batch-input").addEventListener("change", async (e) => {
@@ -615,10 +639,15 @@ function boot(doc, win) {
     if (!file) return;
     try {
       const recs = ENG.parseCsv(await file.text());
-      if (!recs.length) throw new Error("0 rows");
+      if (!recs.length) {
+        state.batchErrKey = "v5.err_empty_file";
+        setStatus("batch-status", [["v5.batch_error", { msg: t("v5.err_empty_file") }]]);
+        return;
+      }
       runBatch(recs);
     } catch (err) {
-      $("batch-status").textContent = t("v5.batch_error", { msg: String((err && err.message) || err) });
+      state.batchErrKey = "v5.err_csv";
+      setStatus("batch-status", [["v5.batch_error", { msg: t("v5.err_csv") }]]);
     }
   });
   $("batch-sample").addEventListener("click", () => runBatch(syntheticBatchRows()));
@@ -651,7 +680,7 @@ function boot(doc, win) {
     const t0 = win.performance.now();
     for (let i = 0; i < n; i += 1) ENG.scoreListing({ ...SAMPLE_LISTING, Age: String(1 + (i % 60)) }, state.bundle);
     const ms = Math.round(win.performance.now() - t0);
-    $("bench-live").textContent = t("v5.bench_live", { n, ms, per: (ms / n).toFixed(3) });
+    setStatus("bench-live", [["v5.bench_live", { n, ms, per: (ms / n).toFixed(3) }]]);
   });
 
   applyDom();

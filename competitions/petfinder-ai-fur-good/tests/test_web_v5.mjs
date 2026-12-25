@@ -207,6 +207,10 @@ test("every UI string key used by index.html and app_v5.js exists in all 3 local
   for (const m of html.matchAll(/data-i18n-attr="([^"]+)"/g)) for (const pair of m[1].split(";")) keys.add(pair.split(":")[1].trim());
   const js = readText(path.join(V5, "app_v5.js"));
   for (const m of js.matchAll(/\bt\("([a-z0-9_.]+)"\s*[,)]/g)) keys.add(m[1]);
+  // setStatus(id, [["key", vars], ...]) parts and localized error keys
+  for (const m of js.matchAll(/\[\s*"([a-z0-9_]+\.[a-z0-9_.]+)"\s*[,\]]/g)) keys.add(m[1]);
+  for (const m of js.matchAll(/"(v5\.err_[a-z_]+|v5\.default_shelter)"/g)) keys.add(m[1]);
+  for (const k of ["v5.err_integrity", "v5.err_network", "v5.err_empty_file", "v5.err_csv", "v5.err_enhance", "v5.default_shelter"]) assert.ok(keys.has(k), k);
   for (const [k] of APP.TIP_EDITS) keys.add(k);
   for (const [, k] of APP.COLOUR_KEYS) keys.add(k);
   for (const [, k] of APP.YN_KEYS) keys.add(k);
@@ -335,6 +339,49 @@ test("Single-Listing what-if tips are real re-scores that lower risk; triage ran
   assert.ok(shelterAware.every(Number.isFinite));
 });
 
+test("I-2: batch triage with negative Age (-1, -5) yields finite probabilities", () => {
+  const recs = APP.syntheticBatchRows().map((r, i) => (i === 0 ? { ...r, Age: "-1" } : i === 1 ? { ...r, Age: "-5" } : r));
+  assert.ok(recs.some((r) => r.Age === "-1") && recs.some((r) => r.Age === "-5"));
+  const scored = ENG.scoreBatch(recs, bundle);
+  assert.equal(scored.length, recs.length);
+  for (const r of scored) assert.ok(Number.isFinite(r.z) && Number.isFinite(r.prob) && r.prob > 0 && r.prob < 1);
+  const rows = APP.triage(recs, bundle);
+  assert.equal(rows.length, recs.length);
+  for (const r of rows) assert.ok(Number.isFinite(r.prob) && Number.isFinite(r.probListing));
+  // CSV path end to end (header + negative ages) scores cleanly too
+  const cols = Object.keys(recs[0]);
+  const csv = [cols.join(","), ...recs.map((r) => cols.map((c) => `"${String(r[c]).replace(/"/g, '""')}"`).join(","))].join("\n");
+  const parsed = ENG.parseCsv(csv);
+  assert.ok(APP.triage(parsed, bundle).every((r) => Number.isFinite(r.prob)));
+});
+
+test("I-1/N-2/N-4: dynamic outputs are stored as i18n keys and re-rendered on locale switch", () => {
+  const js = readText(path.join(V5, "app_v5.js"));
+  for (const id of ["enhance-status", "bench-live", "photo-status", "poster-status", "impact-dup-status", "batch-status"]) {
+    assert.match(js, new RegExp(`setStatus\\("${id}"`), id);
+    assert.doesNotMatch(js, new RegExp(`\\$\\("${id}"\\)\\.textContent\\s*=\\s*t\\(`), `${id} bypasses setStatus`);
+  }
+  const apply = js.slice(js.indexOf("function applyDom()"), js.indexOf("function setLocale("));
+  assert.match(apply, /for \(const \[id, parts\] of Object\.entries\(state\.status\)\) setStatus\(id, parts\)/);
+  assert.match(apply, /if \(state\.posters\.length > 0\) renderPosters\(\)/);
+  assert.match(apply, /shelterTouched\) \$\("poster-shelter"\)\.value = t\("v5\.default_shelter"\)/);
+  // no raw exception text reaches the UI
+  assert.doesNotMatch(js, /reply\.error|msg: String\(|loadError = String/);
+  assert.equal(APP.loadErrorKey(new Error("integrity mismatch")), "v5.err_integrity");
+  assert.equal(APP.loadErrorKey(new Error("HTTP 404")), "v5.err_network");
+  assert.equal(APP.loadErrorKey(new Error("bad json")), "v5.err_integrity");
+  // Tab 3 state names localize through STATES
+  assert.equal(APP.stateNameByLabel("Selangor", "zh-Hans"), "雪兰莪");
+  assert.equal(APP.stateNameByLabel("Pulau Pinang", "zh-Hans"), "槟城");
+  assert.equal(APP.stateNameByLabel("Pulau Pinang", "ms"), "Pulau Pinang");
+  for (const c of RM.DEMO_CAMPAIGNS) assert.match(APP.stateNameByLabel(c.shelter.state, "zh-Hans"), /^[\u4e00-\u9fff]+$/, c.shelter.state);
+  assert.match(js, /stateNameByLabel\(c\.shelter\.state, state\.locale\)/);
+  const html = readText(path.join(V5, "index.html"));
+  assert.match(html, /id="poster-shelter"[^>]*value="Demo Shelter A"/);
+  assert.equal(APP.tr("en", "v5.default_shelter"), "Demo Shelter A");
+  assert.doesNotMatch(APP.tr("zh-Hans", "v5.default_shelter"), /[A-Za-z]/);
+});
+
 /* ================================ 5. HTML / links / external URLs ================================ */
 test("v5 HTML: CSP, 4-tab IA, local asset/link integrity, no inline script/style/handlers", () => {
   const html = readText(path.join(V5, "index.html"));
@@ -434,6 +481,25 @@ test("demo capture plan aligns with the 8 shots of narration_script_v5.json (6bf
   assert.match(src, /Fetch\.failRequest/);
   assert.match(src, /"127\.0\.0\.1"/);
   assert.doesNotMatch(src, /https:\/\//);
+  // N-3: strict same-origin allow-list and URI-decode guard
+  assert.match(src, /startsWith\(`\$\{origin\}\/`\)/);
+  assert.doesNotMatch(src, /127\\\.0\\\.0\\\.1:\\d\+/);
+  assert.match(src, /try \{\s*pathname = decodeURIComponent\(url\.pathname\);\s*\} catch \(_\) \{\s*res\.writeHead\(400\)/);
+  // TV-range BT.709 tagging for yuv420p
+  for (const f of ['"-pix_fmt", "yuv420p"', '"-color_range", "tv"', '"-colorspace", "bt709"', '"-color_primaries", "bt709"', '"-color_trc", "bt709"']) assert.ok(src.includes(f), f);
+});
+
+test("I-3: Studio shots 4 and 6 re-load (and for 6, enhance) the demo photo after navigation", () => {
+  assert.equal(CAP.SHOT_ACTIONS[3].tab, "studio");
+  assert.equal(CAP.SHOT_ACTIONS[4].pre, "photo");
+  assert.equal(CAP.SHOT_ACTIONS[6].pre, "photo+enhance");
+  assert.deepEqual([...CAP.PRECONDITIONS.photo], ["load_photo", "await_enhance_enabled"]);
+  assert.deepEqual([...CAP.PRECONDITIONS["photo+enhance"]], ["load_photo", "await_enhance_enabled", "click_enhance", "await_enhance_done"]);
+  for (const id of [4, 6]) assert.ok(CAP.PRECONDITIONS[CAP.SHOT_ACTIONS[id].pre].includes("load_photo"), `shot ${id}`);
+  for (const id of [1, 2, 5, 7, 8]) assert.equal(CAP.SHOT_ACTIONS[id].pre, undefined);
+  const src = readText(rel("scripts", "capture_v5_demo_clips.mjs"));
+  const loop = src.slice(src.indexOf('cdp.send("Page.navigate"'), src.indexOf("const framesDir"));
+  assert.match(loop, /PRECONDITIONS\[action\.pre\]/);
 });
 
 test("petfinder_v5_cpu_repro.ipynb is valid nbformat 4, CPU-only, academic, unexecuted", () => {
@@ -445,6 +511,14 @@ test("petfinder_v5_cpu_repro.ipynb is valid nbformat 4, CPU-only, academic, unex
   const all = nb.cells.map((c) => c.source.join("")).join("\n");
   for (const need of ["CUDA_VISIBLE_DEVICES", "run_cv", "final_student_artifact", V5_SHA, "luohu-arch", "0 GPU", "shared_rescuers"]) assert.ok(all.includes(need), need);
   assert.doesNotMatch(all, /\bcuda\(|torch|tensorflow|\.to\("cuda"\)/);
+  // E-3: strict-SHA mode on the pinned runtime / FURGOOD_STRICT_SHA=1, drift note elsewhere
+  for (const need of ["Python 3.9.6, numpy==2.0.2, scipy==1.13.1, scikit-learn==1.6.1, threadpoolctl==3.7.0", 'PINNED = ("3.9.6", "2.0.2", "1.13.1", "1.6.1")', 'os.environ.get("FURGOOD_STRICT_SHA") == "1"', "RUNTIME_DRIFT_NOTE: bundle reproduced under", "if STRICT_SHA:"]) assert.ok(all.includes(need), need);
+  for (const always of ["abs(summary[\"stages\"][name][\"roc_auc\"] - auc) < 5e-4", 'assert p["pass_le_1e4"]', "assert hits_r == 0 and hits_p == 0"]) {
+    const cell = nb.cells.find((c) => c.source.join("").includes(always));
+    assert.ok(cell, always);
+    assert.doesNotMatch(cell.source.join(""), /STRICT_SHA/, `${always} must stay unconditional`);
+  }
+  assert.equal(nb.metadata.accelerator, "none");
 });
 
 test.after(() => {

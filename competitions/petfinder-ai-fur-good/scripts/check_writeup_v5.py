@@ -19,6 +19,11 @@ REQUIRED = (
     "1.49e-08", "English, Bahasa Melayu and Simplified Chinese", "5 posters", "integer sen", "SimHash",
     "C1–C7", "Web Worker", "6c277f7df1ca", "3776db3b2430", "0/5,595", "0/14,993",
     "[[PENDING_YOUTUBE_UNLISTED_URL]]", "[[PENDING_FINAL_COMMIT_SHA]]",
+    "Live site: https://luohu-arch.github.io/petfinder-ai-fur-good/v5/ (v4.1 classic page stays live at the site root as instant rollback)",
+    "AdoptionSpeed >= 3", "== 4", "not directly comparable",
+    "OOF ECE is 0.0124", "0.0122 listing-only", "0.7496", "0.7350", "prioritization guide", "nested calibration",
+    "offline text-to-speech voice", "within 5e-4", "Python 3.9.6 / numpy 2.0.2 / scipy 1.13.1 / scikit-learn 1.6.1",
+    "FURGOOD_STRICT_SHA=1",
 )
 # Built from fragments so this file never contains the literal strings it hunts for.
 FORBIDDEN = re.compile("|".join((re.escape("/" + "Users" + "/"), r"@[A-Za-z0-9.-]+\.(com|edu|net)", "xu" + "luohu", r"\bCl" + r"aude\b")), re.I)

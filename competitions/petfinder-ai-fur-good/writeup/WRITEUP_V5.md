@@ -1,7 +1,7 @@
 # AI Fur Good v5 — Zero-GPU, On-Device Adoption Help for Malaysian Shelters
 
-> Demo video (YouTube, Unlisted): `[[PENDING_YOUTUBE_UNLISTED_URL]]`
-> Live site: GitHub Pages, `web/v5/` (the v4.1 page stays live at the site root as the rollback path)
+> Demo video (YouTube, Unlisted): `[[PENDING_YOUTUBE_UNLISTED_URL]]` (real screen recording of the live build; narration uses an offline text-to-speech voice)
+> Live site: https://luohu-arch.github.io/petfinder-ai-fur-good/v5/ (v4.1 classic page stays live at the site root as instant rollback)
 > Code: `luohu-arch/petfinder-ai-fur-good`, commit `[[PENDING_FINAL_COMMIT_SHA]]` · MIT code, CC BY 4.0 docs · academic entry
 
 ## 1. The problem
@@ -24,6 +24,8 @@ v4.1 reached a GroupCV ROC-AUC of 0.6907 using photos and a GPU-trained micro-CN
 
 Paired against the v2 re-run, the teacher gains +0.0223 (rescuer-bootstrap CI95 [+0.0158, +0.0287]) and the batch student +0.0189 ([+0.0130, +0.0245]); every v5 row improves on 5/5 folds.
 
+The target is `AdoptionSpeed >= 3` (waits more than a month). That is broader and harder than the `== 4` target some entries report, so AUCs are not directly comparable across entries.
+
 ## 3. How the model works (and why it is honest)
 
 **Leak-proof validation.** Every number comes from the same StratifiedGroupKFold split grouped by RescuerID that v2–v4 used, so no shelter appears in both training and validation. Zero overlap is asserted in code on every outer and inner split. Every fitted object (target encodings, vocabularies, SVD, models, blend weights, Platt calibration) is fit on the outer training fold only; training rows of encoded columns come from inner grouped out-of-fold passes.
@@ -34,7 +36,7 @@ Paired against the v2 re-run, the teacher gains +0.0223 (rescuer-bootstrap CI95 
 - *Label-free shelter-volume aggregates* (portfolio size, photo habits, fee policy) for Batch CSV Triage, adding about +0.011. Single-Listing mode uses the shelter-free student, so a lone rescuer gets the same quality without uploading a portfolio.
 - We report what did not help: TF-IDF SVD (−0.0020) and the extra multilingual block (−0.0002) are disclosed and kept out of the edge students.
 
-**Distilled for the edge.** A 160-tree, depth-3 GBDT student learns the teacher's out-of-fold logits, with inner-OOF Platt calibration. Both students and their shared tables ship as one JSON bundle: **202,500 B (197.8 KB)**, SHA-256 `6c277f7df1ca…`. A privacy scan finds 0/5,595 RescuerIDs and 0/14,993 PetIDs in it.
+**Distilled for the edge.** A 160-tree, depth-3 GBDT student learns the teacher's out-of-fold logits, with inner-OOF Platt calibration. OOF ECE is 0.0124 (0.0122 listing-only), but the inner-OOF Platt step is slightly overconfident: the outer calibration slope is 0.75 (0.7496, and 0.7350 listing-only). The risk bands are therefore a prioritization guide, not exact probabilities; nested calibration is the first planned post-launch fix. Both students and their shared tables ship as one JSON bundle: **202,500 B (197.8 KB)**, SHA-256 `6c277f7df1ca…`. A privacy scan finds 0/5,595 RescuerIDs and 0/14,993 PetIDs in it.
 
 **Exact browser parity.** sklearn trees split on float32, so the browser compares `Math.fround(x) <= threshold`. Python's end-to-end check (raw record → exported tables → trees → logit) agrees with native sklearn to **1.49e-08** max |Δz| over 3,000 Fold 1 rows. Our Node test re-scores the same raw CSV rows in JavaScript, including CSV parsing, the tokenizer, priors, cues and per-shelter aggregates, and stays far inside the 1e-4 gate. CPython's Unicode tables are embedded so digit, uppercase and whitespace classes match exactly.
 
@@ -42,7 +44,7 @@ Paired against the v2 re-run, the teacher gains +0.0223 (rescuer-bootstrap CI95 
 
 ## 4. The product: four tabs, three languages
 
-The app is fully trilingual: **English, Bahasa Melayu and Simplified Chinese**. 247 keys × 3 locales pass a parity check and an automated *zero-English-leakage* audit (L13, `ok=true`). The language choice is remembered on the device.
+The app is fully trilingual: **English, Bahasa Melayu and Simplified Chinese**. 253 keys × 3 locales pass a parity check and an automated *zero-English-leakage* audit (L13, `ok=true`). The language choice is remembered on the device.
 
 1. **Single Listing.** A short form plus a free-text description in any language. The shelter-free student gives a "chance this pet waits more than a month" with a low, medium or high band. "What would help most" re-scores real edits (three more photos, a short video, vaccination, sterilisation, waiving the fee, a fuller description) and lists only changes that actually lower the risk. A 64-bit SimHash check flags copy-pasted descriptions that adopters tend to skip.
 2. **Photo & Poster Studio.** A same-origin Web Worker enhances the photo with exposure stretch, gray-world white balance, CLAHE-lite and unsharp masking, plus a before/after slider and saliency smart crop (1:1, 4:5, 9:16). One tap renders **5 posters**: Instagram square and portrait, WhatsApp Status, WhatsApp card and TikTok, each validated against that app's UI safe zones with ≥ 4.5:1 text contrast. QR slots are non-scannable placeholders. Payment-like payloads are refused fail-closed.
@@ -58,10 +60,10 @@ The app is fully trilingual: **English, Bahasa Melayu and Simplified Chinese**. 
 
 ## 6. Reproducibility
 
-- `notebooks/petfinder_v5_cpu_repro.ipynb` runs the full GroupCV ablation and the dual-student export on CPU, with zero GPU and zero network, and checks the bundle hash.
+- `notebooks/petfinder_v5_cpu_repro.ipynb` runs the full GroupCV ablation and the dual-student export on CPU, with zero GPU and zero network. It reproduces the 5-fold AUCs within 5e-4 on any Kaggle CPU runtime, and verifies the byte-exact bundle SHA `6c277f7df1ca` in pinned Python 3.9.6 / numpy 2.0.2 / scipy 1.13.1 / scikit-learn 1.6.1 (`FURGOOD_STRICT_SHA=1`).
 - `scripts/export_v5_web_bundle.py` regenerates `web/data/model_weights_v5.json` byte for byte and writes the Fold 1 parity reference.
 - `tests/test_web_v5.mjs` (Node, zero dependencies) covers JS-vs-Python parity on real Fold 1 rows, L13 leakage, Canvas, posters, RM and SimHash integration, HTML asset and link integrity, zero external URLs, and this write-up's word budget. `tests/test_v5.py` covers the modeling pipeline.
-- `scripts/capture_v5_demo_clips.mjs` records the eight narrated demo shots from the local build (loopback only) for the video assembler.
+- `scripts/capture_v5_demo_clips.mjs` records the eight narrated demo shots from the local build (loopback only) for the video assembler. The narration is an offline text-to-speech voice.
 
 ## 7. Limitations and next steps
 

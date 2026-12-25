@@ -24,6 +24,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { tr } from "../web/v5/i18n_v5_app.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const COMP_DIR = path.resolve(HERE, "..");
@@ -47,6 +48,7 @@ export const SHOT_ACTIONS = Object.freeze({
   3: { tab: "studio", steps: [[0.5, "window.__furgoodLoadPhoto && window.__furgoodLoadPhoto()"]] },
   4: {
     tab: "studio",
+    pre: "photo",
     steps: [
       [1, "document.getElementById('enhance-btn').click()"],
       ...[3, 4, 5, 6, 7, 8, 9, 10].map((s, i) => [s, `(()=>{const r=document.getElementById('split');r.value=${10 + i * 11};r.dispatchEvent(new Event('input'))})()`]),
@@ -62,6 +64,7 @@ export const SHOT_ACTIONS = Object.freeze({
   },
   6: {
     tab: "studio",
+    pre: "photo+enhance",
     steps: [
       [1, "document.getElementById('render-posters').click()"],
       [4, "document.getElementById('poster-grid').scrollIntoView({behavior:'smooth'})"],
@@ -88,6 +91,21 @@ export const SHOT_ACTIONS = Object.freeze({
 export function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
 }
+
+/**
+ * Off-camera preconditions re-established after each shot's Page.navigate (which resets in-memory state):
+ * "photo" loads --photo and waits for #enhance-btn to enable; "photo+enhance" additionally enhances it.
+ */
+export const PRECONDITIONS = Object.freeze({
+  photo: Object.freeze(["load_photo", "await_enhance_enabled"]),
+  "photo+enhance": Object.freeze(["load_photo", "await_enhance_enabled", "click_enhance", "await_enhance_done"]),
+});
+const PRE_JS = Object.freeze({
+  load_photo: "window.__furgoodLoadPhoto ? window.__furgoodLoadPhoto().then(() => true) : false",
+  await_enhance_enabled: "!document.getElementById('enhance-btn').disabled",
+  click_enhance: "(document.getElementById('enhance-btn').click(), true)",
+  await_enhance_done: `(() => { const s = document.getElementById('enhance-status').textContent; return s !== '' && s !== ${JSON.stringify(tr("en", "enhance.working"))}; })()`,
+});
 
 /** Load + verify the sealed narration and align it with SHOT_ACTIONS. */
 export function loadPlan(narrationPath = NARRATION_PATH) {
@@ -116,7 +134,15 @@ export function startServer(root = WEB_DIR, extra = {}) {
       res.end(extra[url.pathname].body);
       return;
     }
-    const p = path.resolve(base, "." + decodeURIComponent(url.pathname).replace(/\/$/, "/index.html"));
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch (_) {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    const p = path.resolve(base, "." + pathname.replace(/\/$/, "/index.html"));
     if (!p.startsWith(base + path.sep) || !fs.existsSync(p) || !fs.statSync(p).isFile()) {
       res.writeHead(404);
       res.end();
@@ -178,7 +204,7 @@ function encodeShot(framesDir, fps, seconds, outFile) {
   return new Promise((resolve, reject) => {
     const args = ["-y", "-loglevel", "error", "-framerate", String(fps), "-i", path.join(framesDir, "f_%05d.jpg"),
       "-vf", `scale=${VIEWPORT.width}:${VIEWPORT.height}:force_original_aspect_ratio=decrease,pad=${VIEWPORT.width}:${VIEWPORT.height}:(ow-iw)/2:(oh-ih)/2:color=white,fps=30,tpad=stop_mode=clone:stop_duration=${seconds}`,
-      "-t", String(seconds), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium", "-crf", "18", "-an", "-movflags", "+faststart", outFile];
+      "-t", String(seconds), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-preset", "medium", "-crf", "18", "-an", "-movflags", "+faststart", outFile];
     const p = spawn("ffmpeg", args, { stdio: "inherit" });
     p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code}`))));
   });
@@ -203,13 +229,23 @@ async function capture({ out, chrome, photo, fps }) {
   try {
     const cdp = await cdpClient(await cdpConnect(debugPort));
     await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    const origin = `http://127.0.0.1:${port}`;
     cdp.on("Fetch.requestPaused", (p) => {
-      const ok = /^http:\/\/127\.0\.0\.1:\d+\//.test(p.request.url) || /^(data|blob):/.test(p.request.url);
+      const ok = p.request.url.startsWith(`${origin}/`) || /^(data|blob):/.test(p.request.url);
       cdp.send(ok ? "Fetch.continueRequest" : "Fetch.failRequest", ok ? { requestId: p.requestId } : { requestId: p.requestId, errorReason: "BlockedByClient" }).catch(() => {});
     });
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: VIEWPORT.width, height: VIEWPORT.height, deviceScaleFactor: 1, mobile: false });
     await cdp.send("Page.enable");
-    const origin = `http://127.0.0.1:${port}`;
+    const evalJs = async (expression) => (await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result.value;
+    async function runPre(name) {
+      const js = PRE_JS[name];
+      if (!name.startsWith("await_")) return evalJs(js);
+      for (let i = 0; i < 300; i += 1) {
+        if (await evalJs(js)) return true;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(`precondition timed out: ${name}`);
+    }
     const loaderJs = photo
       ? `window.__furgoodLoadPhoto=async()=>{const b=await (await fetch('/__demo_photo.jpg')).blob();const f=new File([b],'demo.jpg',{type:'image/jpeg'});const i=document.getElementById('photo-input');const dt=new DataTransfer();dt.items.add(f);i.files=dt.files;i.dispatchEvent(new Event('change'))}`
       : "";
@@ -217,7 +253,15 @@ async function capture({ out, chrome, photo, fps }) {
       const action = SHOT_ACTIONS[shot.id];
       await cdp.send("Page.navigate", { url: `${origin}/v5/index.html?lang=en&tab=${action.tab}` });
       await new Promise((r) => setTimeout(r, 1500));
-      if (loaderJs) await cdp.send("Runtime.evaluate", { expression: loaderJs });
+      if (loaderJs) {
+        await cdp.send("Runtime.evaluate", { expression: loaderJs });
+        if (action.pre) {
+          for (const step of PRECONDITIONS[action.pre]) {
+            if (step === "click_enhance") await evalJs("document.getElementById('enhance-status').textContent = ''; true");
+            await runPre(step);
+          }
+        }
+      }
       const framesDir = fs.mkdtempSync(path.join(os.tmpdir(), `furgood-shot${shot.id}-`));
       const total = Math.round(shot.seconds * fps);
       const t0 = Date.now();
