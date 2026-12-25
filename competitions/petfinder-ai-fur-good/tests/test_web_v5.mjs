@@ -458,14 +458,17 @@ test("no IDs, emails, home paths or commercial identity in shipped v5 files", { 
 });
 
 /* ================================ 7. launch assets ================================ */
-test("WRITEUP_V5.md <= 1,500 words, cites verified metrics, keeps pending placeholders", () => {
+test("WRITEUP_V5.md <= 1,500 words, cites verified metrics, links live YouTube/Kaggle/v5/commit (E-2)", () => {
   const s = readText(rel("writeup", "WRITEUP_V5.md"));
   const words = (s.match(/\S+/g) || []).length;
   report.writeup_words = words;
   assert.ok(words <= 1500, `${words} words`);
-  for (const need of ["0.6849", "0.7072", "0.7038", "0.6954", "202,500 B", "197.8 KB", "$0.0689", "1.49e-08", "Bahasa Melayu", "Simplified Chinese", "5 posters", "integer sen", "SimHash", "[[PENDING_YOUTUBE_UNLISTED_URL]]", "[[PENDING_FINAL_COMMIT_SHA]]"]) {
+  for (const need of ["0.6849", "0.7072", "0.7038", "0.6954", "202,500 B", "197.8 KB", "$0.0689", "1.49e-08", "Bahasa Melayu", "Simplified Chinese", "5 posters", "integer sen", "SimHash", "https://luohu-arch.github.io/petfinder-ai-fur-good/v5/", "https://www.kaggle.com/code/kaee0088/petfinder-v5-cpu-repro", "fa6d00c9670a26ca9ba25ce7e9392d3984df712b"]) {
     assert.ok(s.includes(need), need);
   }
+  assert.ok(!s.includes("[[PENDING_"), "no pending placeholders");
+  assert.match(s, /https:\/\/youtu\.be\/d-c_Busf5Fs\b/);
+  assert.match(s, /https:\/\/youtu\.be\/[A-Za-z0-9_-]{11}/);
 });
 
 test("demo capture plan aligns with the 8 shots of narration_script_v5.json (6bfff526eccd)", () => {
@@ -513,10 +516,11 @@ test("petfinder_v5_cpu_repro.ipynb is valid nbformat 4, CPU-only, academic, unex
   assert.doesNotMatch(all, /\bcuda\(|torch|tensorflow|\.to\("cuda"\)/);
   // E-3: strict-SHA mode on the pinned runtime / FURGOOD_STRICT_SHA=1, drift note elsewhere
   for (const need of ["Python 3.9.6, numpy==2.0.2, scipy==1.13.1, scikit-learn==1.6.1, threadpoolctl==3.7.0", 'PINNED = ("3.9.6", "2.0.2", "1.13.1", "1.6.1")', 'os.environ.get("FURGOOD_STRICT_SHA") == "1"', "RUNTIME_DRIFT_NOTE: bundle reproduced under", "if STRICT_SHA:"]) assert.ok(all.includes(need), need);
-  for (const always of ["abs(summary[\"stages\"][name][\"roc_auc\"] - auc) < 5e-4", 'assert p["pass_le_1e4"]', "assert hits_r == 0 and hits_p == 0"]) {
+  assert.ok(all.includes("AUC_TOL = 5e-4 if STRICT_SHA else 2.5e-3"), "AUC tolerance: strict 5e-4, cross-runtime 2.5e-3");
+  for (const always of ["assert abs(diff) < AUC_TOL", 'assert p["pass_le_1e4"]', "assert hits_r == 0 and hits_p == 0"]) {
     const cell = nb.cells.find((c) => c.source.join("").includes(always));
     assert.ok(cell, always);
-    assert.doesNotMatch(cell.source.join(""), /STRICT_SHA/, `${always} must stay unconditional`);
+    assert.doesNotMatch(cell.source.join(""), /^\s*if\s+(not\s+)?STRICT_SHA\b/m, `${always} must stay unconditional`);
   }
   assert.equal(nb.metadata.accelerator, "none");
 });

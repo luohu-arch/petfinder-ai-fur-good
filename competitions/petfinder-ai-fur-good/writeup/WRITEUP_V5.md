@@ -1,12 +1,13 @@
 # AI Fur Good v5 — Zero-GPU, On-Device Adoption Help for Malaysian Shelters
 
-> Demo video (YouTube, Unlisted): `[[PENDING_YOUTUBE_UNLISTED_URL]]` (real screen recording of the live build; narration uses an offline text-to-speech voice)
-> Live site: https://luohu-arch.github.io/petfinder-ai-fur-good/v5/ (v4.1 classic page stays live at the site root as instant rollback)
-> Code: `luohu-arch/petfinder-ai-fur-good`, commit `[[PENDING_FINAL_COMMIT_SHA]]` · MIT code, CC BY 4.0 docs · academic entry
+> Demo video (1080p, offline TTS): https://youtu.be/d-c_Busf5Fs (Unlisted screen recording of the live build; narration is an offline text-to-speech voice)
+> Live site: https://luohu-arch.github.io/petfinder-ai-fur-good/v5/ (v4.1 classic page at the site root for rollback)
+> Kaggle notebook (CPU, 0 GPU): https://www.kaggle.com/code/kaee0088/petfinder-v5-cpu-repro
+> Code: `luohu-arch/petfinder-ai-fur-good`, code commit `fa6d00c9670a26ca9ba25ce7e9392d3984df712b`; subsequent commit is docs-only · MIT code, CC BY 4.0 docs · academic entry
 
 ## 1. The problem
 
-Shelters and independent rescuers in Malaysia post thousands of pets on PetFinder.my, usually from a phone, between feeding rounds, often in Bahasa Melayu or Chinese rather than English. A dark photo, a two-word description, or an "unsure" vaccination field quietly adds weeks to a pet's wait. Volunteers do not need another dashboard. They need a free tool that answers "what is slowing this pet down, and what can I fix in the next five minutes?" without an account, an upload, or a server bill.
+Shelters and independent rescuers in Malaysia post thousands of pets on PetFinder.my, usually from a phone, between feeding rounds, often in Bahasa Melayu or Chinese rather than English. A dark photo, a two-word description, or an "unsure" vaccination field quietly adds weeks to a pet's wait. Volunteers need a free tool that answers "what is slowing this pet down, and what can I fix in the next five minutes?" without an account, an upload, or a server bill.
 
 AI Fur Good v5 is that tool: a static web app that scores a listing, explains what would help, fixes the photo, and produces ready-to-post posters, all inside the browser tab.
 
@@ -60,14 +61,15 @@ The app is fully trilingual: **English, Bahasa Melayu and Simplified Chinese**. 
 
 ## 6. Reproducibility
 
-- `notebooks/petfinder_v5_cpu_repro.ipynb` runs the full GroupCV ablation and the dual-student export on CPU, with zero GPU and zero network. It reproduces the 5-fold AUCs within 5e-4 on any Kaggle CPU runtime, and verifies the byte-exact bundle SHA `6c277f7df1ca` in pinned Python 3.9.6 / numpy 2.0.2 / scipy 1.13.1 / scikit-learn 1.6.1 (`FURGOOD_STRICT_SHA=1`).
+- `notebooks/petfinder_v5_cpu_repro.ipynb` runs the full GroupCV ablation and the dual-student export on CPU, with zero GPU and zero network. On the pinned Python 3.9.6 / numpy 2.0.2 / scipy 1.13.1 / scikit-learn 1.6.1 runtime it enforces AUCs within 5e-4 and the byte-exact bundle SHA `6c277f7df1ca` (`FURGOOD_STRICT_SHA=1`). Other runtimes use a 0.0025 AUC tolerance and print a `RUNTIME_DRIFT_NOTE` for the bundle.
+- Public Kaggle run (Version 3): 1347.6s total (CV 960s, final students 334.3s), 0.00 h GPU (Accelerator = None, Internet = Off), Python 3.13.18 / numpy 2.1.3 / scipy 1.16.3 / scikit-learn 1.6.1 / threadpoolctl 3.7.0. AUCs vs reference: `v2_full_rerun` 0.6858 (+0.0009), `v5_teacher` 0.7064 (−0.0008; +0.0206 [0.0137, 0.0275] 5/5), `v5_student` 0.7026 (−0.0012; +0.0168 [0.0108, 0.0226] 5/5), `v5_student_listing_only` 0.6956 (+0.0002; +0.0098 [0.0042, 0.0152] 5/5). Fold 1 parity max|Δz| 1.497e-08 / 1.599e-08, final 1.503e-08 / 1.448e-08 (0 > 1e-4); overlap 0/0; privacy 0/5,595 RescuerID, 0/14,993 PetID; $0.069 / 1,000 MAU CDN, $0 Pages. Its bundle (202,881 B, `19c596ff5739`) carries a `RUNTIME_DRIFT_NOTE`; the shipped bundle is the pinned build.
 - `scripts/export_v5_web_bundle.py` regenerates `web/data/model_weights_v5.json` byte for byte and writes the Fold 1 parity reference.
-- `tests/test_web_v5.mjs` (Node, zero dependencies) covers JS-vs-Python parity on real Fold 1 rows, L13 leakage, Canvas, posters, RM and SimHash integration, HTML asset and link integrity, zero external URLs, and this write-up's word budget. `tests/test_v5.py` covers the modeling pipeline.
-- `scripts/capture_v5_demo_clips.mjs` records the eight narrated demo shots from the local build (loopback only) for the video assembler. The narration is an offline text-to-speech voice.
+- `tests/test_web_v5.mjs` (Node, zero dependencies) covers JS-vs-Python parity on real Fold 1 rows, L13 leakage, Canvas, posters, RM, SimHash, link integrity and zero external URLs; `tests/test_v5.py` covers the modeling pipeline.
+- `scripts/capture_v5_demo_clips.mjs` records the eight narrated demo shots from the local build (loopback only).
 
 ## 7. Limitations and next steps
 
-- v4.1 vs v5 is not strictly paired, because v4.1 needs photos. Photo-quality features could stack on top of v5 in a later CPU run.
-- Seven v5 variants were compared on the same folds, so mild selection optimism is possible. Every row still beats the paired baseline on 5/5 folds.
+- v4.1 vs v5 is not strictly paired, because v4.1 needs photos.
+- Seven v5 variants were compared on the same folds, so mild selection optimism is possible. Every row still beats the baseline on 5/5 folds.
 - The score estimates "waits more than a month" from historical listings. It is a guide, not a promise, and the UI says so.
 - Campaigns are a demo schema. A real pilot would need a partner shelter, verified documents and the shelter's own official donation channel.

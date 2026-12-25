@@ -5,10 +5,13 @@ Clean, reproducible, compliance-first workspace for Kaggle prize competitions.
 ## Active Competition
 
 - **[PetFinder.my - AI Fur Good](competitions/petfinder-ai-fur-good/)**:
-  - **Live Demo (GitHub Pages)**: https://luohu-arch.github.io/petfinder-ai-fur-good/
+  - **Live Demo v5 (GitHub Pages)**: https://luohu-arch.github.io/petfinder-ai-fur-good/v5/ (site root `/` stays the v4.1 classic page for rollback)
+  - **Public Kaggle Notebook (v5, CPU only, 0 GPU)** (`NB_URL`): https://www.kaggle.com/code/kaee0088/petfinder-v5-cpu-repro
+  - **v5 Demo Video (1080p, offline TTS, YouTube Unlisted)** (`YT_URL`): https://youtu.be/d-c_Busf5Fs
+  - [v5 Write-up](competitions/petfinder-ai-fur-good/writeup/WRITEUP_V5.md)
   - **Public Repository**: https://github.com/luohu-arch/petfinder-ai-fur-good
   - **Public Kaggle Notebook (v4 Micro-CNN Student, T4 x2)**: https://www.kaggle.com/code/kaee0088/petfinder-v3-t4-private-eval
-  - **Demo Video (2m30s, YouTube Unlisted)**: https://youtu.be/Y35bec1mdpA
+  - **v4.1 Demo Video (2m30s, YouTube Unlisted)**: https://youtu.be/Y35bec1mdpA
   - **Kaggle Writeup**: https://www.kaggle.com/competitions/petfinder-ai-fur-good/writeups/ai-fur-good-classical-ml-optimizer
   - [Verified Rules Checklist](competitions/petfinder-ai-fur-good/rules-check.md)
   - [System & Cost Architecture](competitions/petfinder-ai-fur-good/ARCHITECTURE.md)
