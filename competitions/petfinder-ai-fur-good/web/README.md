@@ -83,6 +83,40 @@ including free-tier edge webhook & Turnstile anti-abuse assumption).
      three model tips), saved as a PDF by the browser; `@media print` lays out only the
      card. No print service, merchandise, warehousing or shipping.
 
+## v5 (zero-GPU dual-student, EN / BM / 中文) — `v5/index.html`
+
+The v5 app lives in `web/v5/` next to the untouched v4.1 page (`web/index.html`).
+
+- **Model**: `data/model_weights_v5.json` — the sealed `fur_good_v5_edge_dual_student`
+  bundle (`202,500 B` / 197.8 KB, SHA-256
+  `6c277f7df1cab4df4076f5c7a87d723cf0617b59af6f55f989b06bc5a2a912aa`, 0/5,595 RescuerID and
+  0/14,993 PetID strings). It holds two 160-tree depth-3 students plus shared priors and text
+  vocabulary: `v5_student_listing_only` (Single Listing, shelter-free, GroupCV ROC-AUC 0.6954)
+  and `v5_student` (Batch CSV Triage, shelter-aware, 0.7038; teacher 0.7072; paired v2 re-run
+  0.6849). Regenerate it byte for byte with
+  `python -B -W error ../scripts/export_v5_web_bundle.py --data <train.csv>`.
+- **Engine**: `v5/v5_engine.js` mirrors `src/v5_cpu_model.score_exported_artifact`
+  (float32 `Math.fround(x) <= threshold` splits, CPython Unicode tables in
+  `v5/py_unicode_tables.js`). JS-vs-Python max |dz| on the 3,000 real Fold 1 rows is far below
+  `1e-4` (`../tests/test_web_v5.mjs`).
+- **UI**: 4 tabs (Single Listing · Photo & Poster Studio · Shelter Impact & RM Tracker ·
+  Batch CSV Triage & Benchmarks), wiring the sealed Item 346 modules byte-identically
+  (`i18n_v5.js`, `canvas_enhancer.js` + same-origin `canvas_enhancer_worker.js`,
+  `poster_studio.js`, `rm_campaigns_simhash.js`) plus `i18n_v5_app.js` (app-shell strings,
+  L13 zero-English-leakage `ok=true`). Strict CSP, no external URLs, CDNs, fonts or trackers.
+- **Run**: `python3 -m http.server 8080` inside `web/`, then open `http://localhost:8080/v5/`
+  (module scripts and the bundle fetch need HTTP; `file://` is not supported for v5).
+- **Test**: `node ../tests/test_web_v5.mjs`.
+
+### Rollback
+
+The frozen v4.1 weights are kept verbatim twice: `data/model_weights.json` (still used by the
+v4.1 page) and `data/model_weights_v4_1.json`, both SHA-256
+`3776db3b243031c0a13760643f04d962824168796914a2af5abed78470df556b`. The v4.1 page and its
+scripts are unchanged. To roll back a v5 launch, point links back to `index.html` (the v5 page
+links to it as "Classic page"). To restore the v4.1 bundle anywhere, copy
+`data/model_weights_v4_1.json` over `data/model_weights.json` and check the SHA-256.
+
 ## Run Locally
 
 From the `competitions/petfinder-ai-fur-good/web` directory:

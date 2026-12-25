@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Assert writeup/WRITEUP_V5.md stays within budget and cites the verified v5 metrics.
+
+Word count = whitespace-separated tokens (same rule as tests/test_web_v5.mjs).
+Usage:  python -B -W error scripts/check_writeup_v5.py
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+WRITEUP = Path(__file__).resolve().parent.parent / "writeup" / "WRITEUP_V5.md"
+MAX_WORDS = 1500
+REQUIRED = (
+    "0.6849", "0.7072", "0.7038", "0.6954", "0.6907", "202,500 B", "197.8 KB", "$0.0689", "per 1,000 MAU",
+    "1.49e-08", "English, Bahasa Melayu and Simplified Chinese", "5 posters", "integer sen", "SimHash",
+    "C1–C7", "Web Worker", "6c277f7df1ca", "3776db3b2430", "0/5,595", "0/14,993",
+    "[[PENDING_YOUTUBE_UNLISTED_URL]]", "[[PENDING_FINAL_COMMIT_SHA]]",
+)
+# Built from fragments so this file never contains the literal strings it hunts for.
+FORBIDDEN = re.compile("|".join((re.escape("/" + "Users" + "/"), r"@[A-Za-z0-9.-]+\.(com|edu|net)", "xu" + "luohu", r"\bCl" + r"aude\b")), re.I)
+
+
+def check(path: Path = WRITEUP) -> dict:
+    text = path.read_text(encoding="utf-8")
+    words = len(re.findall(r"\S+", text))
+    missing = [s for s in REQUIRED if s not in text]
+    leaks = FORBIDDEN.findall(text)
+    assert words <= MAX_WORDS, f"{words} words > {MAX_WORDS}"
+    assert not missing, f"missing citations: {missing}"
+    assert not leaks, f"forbidden content: {leaks}"
+    return {"words": words, "max_words": MAX_WORDS, "required_citations": len(REQUIRED), "ok": True}
+
+
+if __name__ == "__main__":
+    print(json.dumps(check(), sort_keys=True))
+    sys.exit(0)

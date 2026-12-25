@@ -1,0 +1,278 @@
+{
+  "schema": "petfinder-v5-narration/1",
+  "project": "AI Fur Good v5 (PetFinder.my) — academic demo",
+  "source_spec": {
+    "file": "petfinder-v5-trilingual-canvas-poster-video-spec.json",
+    "section": "demo_video.script",
+    "sha256_prefix": "20308b02ce8a",
+    "md_sha256_prefix": "d97d7d092d0c"
+  },
+  "runtime_seconds": 145,
+  "word_count": 331,
+  "average_wpm": 137.0,
+  "language": "en",
+  "pronunciation_notes": "'PetFinder dot my' spoken; 'ringgit' not 'RM'; '中文' segment is UI-only (no Chinese narration needed).",
+  "cost_copy": "$0 on today's static hosting",
+  "subtitle_max_chars_per_line": 42,
+  "subtitle_max_lines_per_cue": 2,
+  "shots": [
+    {
+      "id": 1,
+      "start": "0:00",
+      "end": "0:12",
+      "start_s": 0,
+      "end_s": 12,
+      "seconds": 12,
+      "title": "Cold open",
+      "subtitle": "Better photos, faster adoptions",
+      "shot": "Cold open: live site loads on a phone-sized browser; privacy badge visible.",
+      "voiceover": "Thousands of shelter pets in Malaysia are waiting for a home, and one dark, blurry photo can keep them waiting for months. AI Fur Good fixes that in under a minute.",
+      "words": 31,
+      "wpm": 155.0,
+      "subtitle_cues": [
+        [
+          "Thousands of shelter pets in Malaysia are",
+          "waiting for a home, and one dark, blurry"
+        ],
+        [
+          "photo can keep them waiting for months."
+        ],
+        [
+          "AI Fur Good fixes that in under a minute."
+        ]
+      ]
+    },
+    {
+      "id": 2,
+      "start": "0:12",
+      "end": "0:24",
+      "start_s": 12,
+      "end_s": 24,
+      "seconds": 12,
+      "title": "Speaks like Malaysian rescuers",
+      "subtitle": "English · Bahasa Melayu · 中文 — one tap",
+      "shot": "Tap EN -> BM -> 中文 -> EN; headings switch instantly; reload shows the choice is remembered.",
+      "voiceover": "It speaks the way Malaysian rescuers actually talk: English, Bahasa Melayu and Chinese. One tap switches the whole app, and your phone remembers the choice next time.",
+      "words": 27,
+      "wpm": 135.0,
+      "subtitle_cues": [
+        [
+          "It speaks the way Malaysian rescuers",
+          "actually talk: English, Bahasa Melayu and"
+        ],
+        [
+          "Chinese."
+        ],
+        [
+          "One tap switches the whole app, and your",
+          "phone remembers the choice next time."
+        ]
+      ]
+    },
+    {
+      "id": 3,
+      "start": "0:24",
+      "end": "0:40",
+      "start_s": 24,
+      "end_s": 40,
+      "seconds": 16,
+      "title": "Photos never leave your phone",
+      "subtitle": "No upload · no account · no server",
+      "shot": "Tap 'Start with a photo', pick a dim cat photo from the camera roll. Zoom on the badge 'Photos never leave your phone'.",
+      "voiceover": "Let's take a typical shelter photo: dim, a little blurry, taken in a hurry between feeding rounds. Notice the badge. This photo never leaves the phone. There is no upload, no account and no server.",
+      "words": 35,
+      "wpm": 131.2,
+      "subtitle_cues": [
+        [
+          "Let's take a typical shelter photo: dim, a",
+          "little blurry, taken in a hurry between"
+        ],
+        [
+          "feeding rounds."
+        ],
+        [
+          "Notice the badge."
+        ],
+        [
+          "This photo never leaves the phone."
+        ],
+        [
+          "There is no upload, no account and no",
+          "server."
+        ]
+      ]
+    },
+    {
+      "id": 4,
+      "start": "0:40",
+      "end": "0:58",
+      "start_s": 40,
+      "end_s": 58,
+      "seconds": 18,
+      "title": "One-tap Enhance + Smart crop",
+      "subtitle": "Exposure · colour cast · local contrast · fur sharpening",
+      "shot": "Tap Enhance; drag the before/after slider slowly across; then tap the 4:5 crop preset and nudge the frame.",
+      "voiceover": "One tap on Enhance. Right in the browser, it stretches the exposure, corrects the colour cast, lifts local contrast and sharpens the fur. Drag the slider to compare. Smart crop then centres the pet for a square, portrait or story frame.",
+      "words": 41,
+      "wpm": 136.7,
+      "subtitle_cues": [
+        [
+          "One tap on Enhance."
+        ],
+        [
+          "Right in the browser, it stretches the",
+          "exposure, corrects the colour cast, lifts"
+        ],
+        [
+          "local contrast and sharpens the fur."
+        ],
+        [
+          "Drag the slider to compare."
+        ],
+        [
+          "Smart crop then centres the pet for a",
+          "square, portrait or story frame."
+        ]
+      ]
+    },
+    {
+      "id": 5,
+      "start": "0:58",
+      "end": "1:22",
+      "start_s": 58,
+      "end_s": 82,
+      "seconds": 24,
+      "title": "On-device listing score",
+      "subtitle": "Trained on past PetFinder.my adoptions",
+      "shot": "Tap Check listing; scorecard animates; show 'After enhance' before->after line; expand top 3 tips and tap Apply on one.",
+      "voiceover": "Now the model scores the listing. It was trained on past PetFinder dot my adoptions and runs entirely on the phone. After the enhance, the risk of slow adoption drops. More importantly, it tells the shelter exactly what to fix next: add two more photos, mention vaccination, and write two sentences about personality.",
+      "words": 53,
+      "wpm": 132.5,
+      "subtitle_cues": [
+        [
+          "Now the model scores the listing."
+        ],
+        [
+          "It was trained on past PetFinder dot my",
+          "adoptions and runs entirely on the phone."
+        ],
+        [
+          "After the enhance, the risk of slow",
+          "adoption drops."
+        ],
+        [
+          "More importantly, it tells the shelter",
+          "exactly what to fix next: add two more"
+        ],
+        [
+          "photos, mention vaccination, and write two",
+          "sentences about personality."
+        ]
+      ]
+    },
+    {
+      "id": 6,
+      "start": "1:22",
+      "end": "1:50",
+      "start_s": 82,
+      "end_s": 110,
+      "seconds": 28,
+      "title": "Poster Studio",
+      "subtitle": "Instagram · WhatsApp Status · TikTok — safe-zone aware",
+      "shot": "Poster Studio: switch Instagram square -> portrait -> WhatsApp Status -> TikTok with safe-zone overlay on; switch to Sponsor card; tap Share, show native share sheet.",
+      "voiceover": "Then comes the part volunteers love. One tap turns the photo into a ready-to-post poster for Instagram, WhatsApp Status or TikTok, sized correctly for each app, with every word kept clear of the buttons that cover the screen. There is an adoption poster, and a sponsorship card that shows exactly what thirty ringgit pays for. Tap share, and it goes straight to the app.",
+      "words": 64,
+      "wpm": 137.1,
+      "subtitle_cues": [
+        [
+          "Then comes the part volunteers love."
+        ],
+        [
+          "One tap turns the photo into a ready-to-",
+          "post poster for Instagram, WhatsApp Status"
+        ],
+        [
+          "or TikTok, sized correctly for each app,",
+          "with every word kept clear of the buttons"
+        ],
+        [
+          "that cover the screen."
+        ],
+        [
+          "There is an adoption poster, and a",
+          "sponsorship card that shows exactly what"
+        ],
+        [
+          "thirty ringgit pays for."
+        ],
+        [
+          "Tap share, and it goes straight to the",
+          "app."
+        ]
+      ]
+    },
+    {
+      "id": 7,
+      "start": "1:50",
+      "end": "2:08",
+      "start_s": 110,
+      "end_s": 128,
+      "seconds": 18,
+      "title": "Honest shelter campaigns",
+      "subtitle": "Goals in ringgit · cost breakdown · receipt slots",
+      "shot": "Scroll to Shelter Campaign hub: demo disclaimer banner, RM cost breakdown, receipt placeholders, grey 'Demo data' badge.",
+      "voiceover": "Campaigns are honest by design. Every goal is in ringgit, with a cost breakdown and slots for vet receipts, and this demo is clearly labelled as synthetic data. No money is collected here; real shelters link to their own official channels.",
+      "words": 41,
+      "wpm": 136.7,
+      "subtitle_cues": [
+        [
+          "Campaigns are honest by design."
+        ],
+        [
+          "Every goal is in ringgit, with a cost",
+          "breakdown and slots for vet receipts, and"
+        ],
+        [
+          "this demo is clearly labelled as synthetic",
+          "data."
+        ],
+        [
+          "No money is collected here; real shelters",
+          "link to their own official channels."
+        ]
+      ]
+    },
+    {
+      "id": 8,
+      "start": "2:08",
+      "end": "2:25",
+      "start_s": 128,
+      "end_s": 145,
+      "seconds": 17,
+      "title": "Zero-server architecture",
+      "subtitle": "$0 on today's static hosting",
+      "shot": "Cost dashboard + architecture diagram: static GitHub Pages -> browser (model JSON, Canvas, Worker) -> share sheet; zero API calls; end card with site URL.",
+      "voiceover": "Because everything runs on the phone, the server cost per photo is zero, and a thousand monthly users cost nothing on today's static hosting. No API keys, no tracking, nothing to maintain. AI Fur Good: better photos, faster adoptions.",
+      "words": 39,
+      "wpm": 137.6,
+      "subtitle_cues": [
+        [
+          "Because everything runs on the phone, the",
+          "server cost per photo is zero, and a"
+        ],
+        [
+          "thousand monthly users cost nothing on",
+          "today's static hosting."
+        ],
+        [
+          "No API keys, no tracking, nothing to",
+          "maintain."
+        ],
+        [
+          "AI Fur Good: better photos, faster",
+          "adoptions."
+        ]
+      ]
+    }
+  ]
+}
