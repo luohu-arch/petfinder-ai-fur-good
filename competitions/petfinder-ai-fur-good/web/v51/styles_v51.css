@@ -1,0 +1,42 @@
+/* AI Fur Good v5.1 additions on top of ../v5/styles_v5.css (system fonts only, no CDN). */
+.chip { display: inline-block; border-radius: 999px; padding: 3px 12px; font-size: 0.9rem; font-weight: 600; border: 1px solid var(--border); background: var(--surface); }
+.chip[data-ui="chip_neutral"] { color: var(--ink); }
+.chip[data-ui="chip_outline_amber"] { border-color: #f59e0b; color: var(--warn); }
+.chip[data-ui="banner_amber"] { background: var(--warn-bg); border-color: #f59e0b; color: var(--warn); }
+.chip[data-ui="banner_red"], .chip-red { background: #fef2f2; border-color: #fca5a5; color: var(--high); }
+.alert { border-radius: var(--radius); padding: 10px 14px; margin: 10px 0; border: 2px solid #f59e0b; background: var(--warn-bg); color: var(--warn); }
+.alert[data-ui="banner_red"] { border-color: #f87171; background: #fef2f2; color: var(--high); }
+.alert-title { margin: 0 0 4px; }
+.alert-icon { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; align-items: center; justify-content: center; border: 2px solid currentColor; font-weight: 700; }
+.alert .actions button { white-space: normal; text-align: left; }
+.compare-wrap { max-width: 640px; }
+.compare-canvas { display: block; width: 100%; height: auto; border-radius: var(--radius); background: #e5ece9; touch-action: none; cursor: ew-resize; }
+.reliability { max-width: 360px; position: relative; overflow: hidden; } /* clips the screen-reader table (tables ignore width: 1px) */
+.reliability svg { width: 100%; height: auto; display: block; }
+.rel-frame { fill: #fff; stroke: var(--border); }
+.rel-diagonal { stroke: #94a3b8; stroke-dasharray: 4 4; }
+.rel-whisker { stroke: var(--primary-dark); stroke-width: 1.5; }
+.rel-dot { fill: var(--primary); fill-opacity: 0.85; }
+.rel-tick { font-size: 10px; fill: var(--muted); text-anchor: middle; }
+.rel-tick-y { text-anchor: end; }
+.rel-caption { font-size: 0.85rem; color: var(--muted); }
+.visually-hidden { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+#breed-filter { margin-bottom: 4px; }
+#dup-lines li[data-kind="cross"] { color: var(--warn); }
+#dup-lines li[data-kind="template"], #dup-lines li[data-kind="group"] { color: var(--muted); }
+/* v5 colours the last cell by the over-a-month band; in v5.1 that is column 6, and column 9 is the group number. */
+#batch-body tr td:nth-child(9) { color: inherit; font-weight: 400; }
+#batch-body tr[data-band="high"] td:nth-child(6) { color: var(--high); font-weight: 700; }
+#batch-body tr[data-band="med"] td:nth-child(6) { color: var(--med); }
+tr[data-band100="R3"] td:nth-child(8) { color: var(--high); font-weight: 700; }
+tr[data-band100="R2"] td:nth-child(8) { color: var(--warn); font-weight: 700; }
+main, .panel, .card { min-width: 0; }
+@media (max-width: 480px) {
+  body { padding: 12px 10px 40px; }
+  h1 { font-size: 1.35rem; }
+  .tabs [role="tab"] { flex: 1 1 45%; }
+  .card { padding: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .meter-fill { transition: none; }
+}

@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
+  />
+  <meta name="referrer" content="no-referrer" />
+  <title data-i18n="meta.title">AI Fur Good: Help Shelter Pets Get Adopted Faster</title>
+  <meta name="description" data-i18n-attr="content:meta.description" content="Free, private photo and listing tools for Malaysian animal shelters and rescuers." />
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="../v5/styles_v5.css" />
+  <link rel="stylesheet" href="styles_v51.css" />
+  <script type="module" src="app_v51.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main" data-i18n="nav.skip">Skip to main content</a>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">🐾</span>
+      <div>
+        <h1 data-i18n="hero.title">Better photos. Faster adoptions.</h1>
+        <p class="sub" data-i18n="hero.subtitle">Fix a shelter pet's photo in one tap, see what slows its adoption, and share a ready-made poster to Instagram, WhatsApp or TikTok — free, and right on your phone.</p>
+      </div>
+    </div>
+    <div class="lang" role="group" data-i18n-attr="aria-label:lang.label" aria-label="Language">
+      <button type="button" id="lang-en" class="lang-btn" lang="en">EN</button>
+      <button type="button" id="lang-bm" class="lang-btn" lang="ms">BM</button>
+      <button type="button" id="lang-zh" class="lang-btn" lang="zh-Hans">中文</button>
+      <span id="lang-status" class="sr-only" aria-live="polite"></span>
+    </div>
+  </header>
+
+  <p class="badges">
+    <span class="badge ok" data-i18n="privacy.badge">Photos never leave your phone</span>
+    <span class="badge" data-i18n="v5.offline_badge">Runs fully in your browser — 0 server calls</span>
+    <span class="badge" data-i18n="hero.badge_free">Free for shelters</span>
+    <span id="model-status" class="badge muted" data-i18n="v5.loading">Loading model…</span>
+    <span id="version-badge" class="badge ok"></span>
+    <a id="v5-link" class="badge link" href="../v5/index.html"></a>
+    <a class="badge link" href="../index.html" data-i18n="v5.classic_link">Classic page (rollback)</a>
+  </p>
+
+  <nav class="tabs" role="tablist" data-i18n-attr="aria-label:v5.tabs_label" aria-label="Main sections">
+    <button type="button" role="tab" id="tab-listing" aria-controls="panel-listing" aria-selected="true" data-i18n="v5.tab_listing">Single Listing</button>
+    <button type="button" role="tab" id="tab-studio" aria-controls="panel-studio" aria-selected="false" tabindex="-1" data-i18n="v5.tab_studio">Photo &amp; Poster Studio</button>
+    <button type="button" role="tab" id="tab-impact" aria-controls="panel-impact" aria-selected="false" tabindex="-1" data-i18n="v5.tab_impact">Shelter Impact &amp; RM Tracker</button>
+    <button type="button" role="tab" id="tab-batch" aria-controls="panel-batch" aria-selected="false" tabindex="-1" data-i18n="v5.tab_batch">Batch CSV Triage &amp; Benchmarks</button>
+  </nav>
+
+  <main id="main">
+    <!-- ============================ 1. Single Listing ============================ -->
+    <section id="panel-listing" role="tabpanel" aria-labelledby="tab-listing" class="panel">
+      <h2 data-i18n="v5.listing_title">Check one listing</h2>
+      <p id="listing-intro" class="muted" data-i18n="v51a.listing_intro">Fill in what you know. Two shelter-free estimates are computed instantly on this device.</p>
+      <form id="listing-form" class="grid" autocomplete="off">
+        <label><span data-i18n="v5.f_type">Animal</span>
+          <select name="Type"><option value="1" data-i18n="v5.opt_dog">Dog</option><option value="2" data-i18n="v5.opt_cat">Cat</option></select></label>
+        <label><span data-i18n="v5.f_age">Age (months)</span><input name="Age" type="number" min="0" max="255" step="1" value="3" /></label>
+        <label><span data-i18n="v5.f_gender">Sex</span>
+          <select name="Gender"><option value="1" data-i18n="v5.opt_male">Male</option><option value="2" data-i18n="v5.opt_female">Female</option><option value="3" data-i18n="v5.opt_group">Mixed group</option></select></label>
+        <label><span data-i18n="v5.f_breed">Breed</span>
+          <input id="breed-filter" type="search" maxlength="40" autocomplete="off" data-i18n-attr="placeholder:v51a.breed_filter;aria-label:v51a.breed_filter" placeholder="Type to filter breeds" />
+          <select name="Breed1" id="breed-select"></select></label>
+        <label><span data-i18n="v5.f_color1">Main colour</span>
+          <select name="Color1" class="colour-select" data-allow-none="0"></select></label>
+        <label><span data-i18n="v5.f_color2">Second colour</span>
+          <select name="Color2" class="colour-select" data-allow-none="1"></select></label>
+        <label><span data-i18n="v5.f_size">Size when grown</span>
+          <select name="MaturitySize"><option value="1" data-i18n="v5.opt_small">Small</option><option value="2" selected data-i18n="v5.opt_medium">Medium</option><option value="3" data-i18n="v5.opt_large">Large</option><option value="4" data-i18n="v5.opt_xlarge">Extra large</option></select></label>
+        <label><span data-i18n="v5.f_fur">Fur length</span>
+          <select name="FurLength"><option value="1" data-i18n="v5.opt_short">Short</option><option value="2" data-i18n="v5.opt_medium">Medium</option><option value="3" data-i18n="v5.opt_long">Long</option></select></label>
+        <label><span data-i18n="v5.f_vacc">Vaccinated</span>
+          <select name="Vaccinated" class="yn"></select></label>
+        <label><span data-i18n="v5.f_dew">Dewormed</span>
+          <select name="Dewormed" class="yn"></select></label>
+        <label><span data-i18n="v5.f_ster">Spayed / neutered</span>
+          <select name="Sterilized" class="yn"></select></label>
+        <label><span data-i18n="v5.f_health">Health</span>
+          <select name="Health"><option value="1" data-i18n="v5.opt_healthy">Healthy</option><option value="2" data-i18n="v5.opt_minor">Minor injury</option><option value="3" data-i18n="v5.opt_serious">Serious injury</option></select></label>
+        <label><span data-i18n="v5.f_qty">Pets in this listing</span><input name="Quantity" type="number" min="1" max="20" step="1" value="1" /></label>
+        <label><span data-i18n="v5.f_fee">Adoption fee (RM)</span><input name="Fee" type="number" min="0" max="3000" step="1" value="0" /></label>
+        <label><span data-i18n="v5.f_state">State</span><select name="State" id="state-select"></select></label>
+        <label><span data-i18n="v5.f_photos">Number of photos</span><input name="PhotoAmt" type="number" min="0" max="30" step="1" value="2" /></label>
+        <label><span data-i18n="v5.f_videos">Number of videos</span><input name="VideoAmt" type="number" min="0" max="8" step="1" value="0" /></label>
+        <label class="wide"><span data-i18n="v5.f_desc">Description (any language)</span>
+          <textarea name="Description" rows="4" maxlength="4000"></textarea></label>
+        <div class="wide actions">
+          <button type="submit" class="primary" data-i18n="score.button">Check listing</button>
+          <button type="button" id="sample-listing" data-i18n="v5.sample_btn">Load a sample listing</button>
+        </div>
+      </form>
+      <div id="listing-result" class="card hidden" aria-live="polite">
+        <h3 data-i18n="v5.result_title">Adoption-speed estimate</h3>
+        <div class="meter"><div id="risk-fill" class="meter-fill"></div></div>
+        <p id="risk-prob" class="big"></p>
+        <p id="risk-band"></p>
+        <p id="p100-line" class="big"></p>
+        <p><span id="band-chip" class="chip"></span> <span id="band-near" class="muted small"></span></p>
+        <div id="urgent-alert" class="alert hidden" role="region" aria-labelledby="alert-title">
+          <p class="alert-title"><span id="alert-icon" class="alert-icon" aria-hidden="true">!</span> <strong id="alert-title" data-i18n="v51.alert_title">Urgent rescue alert</strong></p>
+          <p id="alert-body" data-i18n="v51.alert_body">Similar past listings often waited 100+ days.</p>
+          <div class="actions">
+            <button type="button" id="act-fix" data-i18n="v51.act_fix">Fix the top 3 listing gaps</button>
+            <button type="button" id="act-poster" data-i18n="v51.act_poster">Make an urgent poster</button>
+            <button type="button" id="act-campaign" class="primary" data-i18n="v51.act_campaign">Draft a suggested campaign</button>
+          </div>
+        </div>
+        <p id="alert-live" class="sr-only" aria-live="polite"></p>
+        <p id="risk-model" class="muted small"></p>
+        <h4 id="whatif-title" tabindex="-1" data-i18n="v5.whatif_title">What would help most</h4>
+        <ul id="whatif-list" class="list"></ul>
+        <h4 data-i18n="v5.dup_title">Copy-paste check (64-bit SimHash)</h4>
+        <p id="dup-status"></p>
+        <p class="muted small" data-i18n="score.honesty">An estimate from a model trained on past PetFinder.my listings — a guide, not a promise.</p>
+      </div>
+    </section>
+
+    <!-- ============================ 2. Photo & Poster Studio ============================ -->
+    <section id="panel-studio" role="tabpanel" aria-labelledby="tab-studio" class="panel" hidden>
+      <h2 data-i18n="v5.tab_studio">Photo &amp; Poster Studio</h2>
+      <p class="muted" data-i18n="v5.studio_intro">Enhance a photo on this device in a background worker, then make posters for Instagram, WhatsApp and TikTok.</p>
+      <p id="worker-status" class="badge muted"></p>
+      <div class="card">
+        <h3 data-i18n="upload.title">1. Add a photo</h3>
+        <label class="file"><span data-i18n="upload.drop">Tap to choose a photo, or drop it here</span>
+          <input id="photo-input" type="file" accept="image/jpeg,image/png,image/webp" /></label>
+        <p class="muted small" data-i18n="privacy.detail">Your photo is processed on this device.</p>
+        <p id="photo-status" class="small" aria-live="polite"></p>
+      </div>
+      <div class="card">
+        <h3 data-i18n="enhance.title">2. One-tap enhance</h3>
+        <div class="actions">
+          <button type="button" id="enhance-btn" class="primary" disabled data-i18n="enhance.button">Enhance photo</button>
+          <label class="inline"><span data-i18n="enhance.strength">Strength</span>
+            <input id="strength" type="range" min="0" max="100" value="80" step="5" /></label>
+        </div>
+        <div class="compare-wrap">
+          <canvas id="compare-canvas" class="compare-canvas" width="640" height="480" tabindex="0" data-i18n-attr="aria-label:v51.slider_label" aria-label="Drag to compare before and after"></canvas>
+          <canvas id="canvas-before" width="4" height="4" hidden></canvas>
+          <canvas id="canvas-after" width="4" height="4" hidden></canvas>
+        </div>
+        <label class="inline"><span data-i18n="v51.slider_label">Drag to compare before and after</span>
+          <input id="split" type="range" min="0" max="100" value="50" step="5" /></label>
+        <p id="enhance-status" class="small" aria-live="polite"></p>
+        <h4 data-i18n="crop.title">Smart crop</h4>
+        <div class="actions" id="crop-buttons">
+          <button type="button" data-crop="original" data-i18n="crop.original">Original</button>
+          <button type="button" data-crop="1:1" data-i18n="crop.square">Square 1:1</button>
+          <button type="button" data-crop="4:5" data-i18n="crop.portrait">Portrait 4:5</button>
+          <button type="button" data-crop="9:16" data-i18n="crop.story">Story 9:16</button>
+        </div>
+        <p class="muted small" data-i18n="crop.auto_note">Centred on your pet automatically — adjust if needed.</p>
+      </div>
+      <div class="card">
+        <h3 data-i18n="poster.title">Poster studio</h3>
+        <p id="urgent-poster-badge" class="chip chip-red hidden" data-i18n="v51.poster_badge">Needs a home soon</p>
+        <div class="grid">
+          <label><span data-i18n="v5.pet_name">Pet name</span><input id="poster-name" type="text" maxlength="40" value="Comot" /></label>
+          <label><span data-i18n="v5.shelter_name">Shelter name</span><input id="poster-shelter" type="text" maxlength="60" value="Demo Shelter A" /></label>
+          <label><span data-i18n="poster.format">Format</span>
+            <select id="poster-variant"><option value="adoption" data-i18n="poster.type_adopt">Adoption poster</option><option value="rm_sponsorship" data-i18n="poster.type_sponsor">Sponsor card</option></select></label>
+          <label class="inline"><input id="safe-toggle" type="checkbox" checked /> <span data-i18n="poster.safe_zone_toggle">Show app safe zones</span></label>
+        </div>
+        <div class="actions"><button type="button" id="render-posters" class="primary" data-i18n="v5.render">Render 5 posters</button></div>
+        <p id="poster-status" class="small" aria-live="polite"></p>
+        <div id="poster-grid" class="poster-grid"></div>
+      </div>
+    </section>
+
+    <!-- ============================ 3. Shelter Impact & RM Tracker ============================ -->
+    <section id="panel-impact" role="tabpanel" aria-labelledby="tab-impact" class="panel" hidden>
+      <h2 data-i18n="campaign.title">Shelter campaign hub</h2>
+      <p class="banner warn" data-i18n="campaign.disclaimer">Demo / Pilot Schema — all campaigns are synthetic examples.</p>
+      <p id="impact-intro" class="muted"></p>
+      <p id="impact-rules" class="badge ok"></p>
+      <div id="draft-card" class="card hidden" aria-live="polite">
+        <h3 data-i18n="v51a.draft_title">Suggested campaign draft</h3>
+        <p><span class="badge warn" data-i18n="campaign.badge_demo">Demo</span> <span id="draft-check" class="badge"></span></p>
+        <p id="draft-suggest" class="big"></p>
+        <ul id="draft-items" class="list"></ul>
+        <p class="muted small" data-i18n="v51.tier_note">Illustrative estimate only.</p>
+      </div>
+      <div id="campaign-list" class="campaigns"></div>
+      <p id="impact-total" class="big"></p>
+      <p class="muted small" data-i18n="campaign.estimate_note">Costs are illustrative Malaysian estimates, not vet quotes.</p>
+      <div class="card">
+        <h3 data-i18n="v5.impact_dup_title">Campaign copy duplicate check</h3>
+        <textarea id="impact-dup-text" rows="3" data-i18n-attr="placeholder:v5.impact_dup_placeholder" placeholder="Paste campaign text to compare"></textarea>
+        <div class="actions"><button type="button" id="impact-dup-btn" data-i18n="v5.impact_dup_btn">Check text</button></div>
+        <p id="impact-dup-status" aria-live="polite"></p>
+      </div>
+      <div class="card">
+        <h3 data-i18n="v51.ledger_title">Impact ledger</h3>
+        <p id="ledger-banner" class="banner warn"></p>
+        <p id="ledger-chain" class="small"></p>
+        <ul id="ledger-list" class="list"></ul>
+        <div class="actions"><button type="button" id="ledger-download" data-i18n="v51a.ledger_csv">Download ledger (.csv)</button></div>
+      </div>
+      <div class="card">
+        <h3 data-i18n="v5.cost_title">Running cost</h3>
+        <p id="cost-line"></p>
+      </div>
+    </section>
+
+    <!-- ============================ 4. Batch CSV Triage & Benchmarks ============================ -->
+    <section id="panel-batch" role="tabpanel" aria-labelledby="tab-batch" class="panel" hidden>
+      <h2 data-i18n="v5.tab_batch">Batch CSV Triage &amp; Benchmarks</h2>
+      <p class="muted" data-i18n="v5.batch_intro">Upload a shelter spreadsheet with PetFinder.my column names.</p>
+      <div class="actions">
+        <label class="file"><span data-i18n="v5.batch_file">Choose spreadsheet file (.csv)</span><input id="batch-input" type="file" accept=".csv,text/csv" /></label>
+        <button type="button" id="batch-sample" data-i18n="v5.batch_sample">Use a synthetic 12-row sample</button>
+        <button type="button" id="batch-download" disabled data-i18n="v51a.batch_download">Download ranked list (.csv)</button>
+        <label class="inline"><input id="urgent-only" type="checkbox" /> <span data-i18n="v51.batch_urgent_only">Show urgent and critical only</span></label>
+      </div>
+      <p id="batch-status" aria-live="polite"></p>
+      <p id="urgent-status"></p>
+      <div class="table-wrap">
+        <table id="batch-table" class="hidden">
+          <thead><tr>
+            <th data-i18n="v5.col_rank">Priority</th><th data-i18n="v5.col_row">Row</th><th data-i18n="v5.col_pet">Pet</th>
+            <th data-i18n="v5.col_batch">Shelter-aware risk</th><th data-i18n="v5.col_listing">Listing-only risk</th><th data-i18n="v5.col_band">Level</th>
+            <th data-i18n="v51.batch_col_p100">100+ days chance</th><th data-i18n="v51a.col_band100">100+ day level</th><th data-i18n="v51a.col_dup">Similar-text group</th>
+          </tr></thead>
+          <tbody id="batch-body"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h3 data-i18n="v51.dup_title">Similar listing text</h3>
+        <p id="dup-worker-status" class="badge muted"></p>
+        <p id="dup-batch-status" aria-live="polite"></p>
+        <ul id="dup-lines" class="list"></ul>
+        <p id="dup-more" class="muted small"></p>
+        <p class="muted small" data-i18n="v51.dup_privacy">Poster IDs stay on this device and are never included in the download.</p>
+        <div class="actions"><button type="button" id="dup-bench-run" data-i18n="v51a.dup_bench_run">Run similar-text speed test</button></div>
+        <p id="dup-bench" aria-live="polite"></p>
+      </div>
+      <div class="card">
+        <h3 data-i18n="v51a.bench_title">Dual-target benchmarks</h3>
+        <div class="table-wrap"><table class="bench">
+          <thead><tr><th data-i18n="v51a.bench_head">Model head</th><th data-i18n="v5.bench_auc">AUC</th><th data-i18n="v51a.bench_ci">95% interval</th><th data-i18n="v51a.bench_lift">Top 20% lift</th></tr></thead>
+          <tbody id="bench51-body"></tbody>
+        </table></div>
+        <p class="muted small" data-i18n="v51a.not_comparable">Not comparable.</p>
+        <p id="tracka-note" class="muted small"></p>
+        <h4 data-i18n="v51.rel_title">Reliability: predicted vs observed</h4>
+        <div id="reliability-plot" class="reliability"></div>
+      </div>
+      <div class="card">
+        <h3 data-i18n="v5.bench_title">Verified benchmarks</h3>
+        <table class="bench">
+          <thead><tr><th data-i18n="v5.bench_stage">Stage</th><th data-i18n="v5.bench_auc">AUC (higher is better)</th></tr></thead>
+          <tbody id="bench-body"></tbody>
+        </table>
+        <p id="parity-note" class="muted small"></p>
+        <h4 data-i18n="v5.bench_live_title">Live in-browser speed</h4>
+        <div class="actions"><button type="button" id="bench-run" data-i18n="v5.bench_run">Run speed test</button></div>
+        <p id="bench-live" aria-live="polite"></p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p class="small" data-i18n="footer.license">Code: MIT · Docs: CC BY 4.0 · Academic competition entry</p>
+    <p class="small" data-i18n="footer.no_scrape">No live data scraped from petfinder.my.</p>
+    <p class="small" data-i18n="footer.demo">Campaign features are a demo — no payments are processed.</p>
+  </footer>
+</body>
+</html>
