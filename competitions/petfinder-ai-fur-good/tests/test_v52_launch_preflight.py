@@ -1,0 +1,473 @@
+"""Offline tests for scripts/v52_launch_preflight.py and src/launch_guard_io.py (stdlib only, 0 network).
+
+The four surfaces are checked against this checkout (web/v52, WRITEUP_V52.md, the v5.1 notebook, the 27
+rollback pins). The sealed Item 458 video kit lives outside the repository, so the tests build a small synthetic
+kit with the same layout and point the module's pins at it; the real kit is checked by the CLI run recorded in
+the commit message.
+"""
+
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+COMP = Path(__file__).resolve().parent.parent
+SCRIPT = COMP / "scripts" / "v52_launch_preflight.py"
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+GIO = _load("t_launch_guard_io", COMP / "src" / "launch_guard_io.py")
+ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+ENV.pop("PYTHONWARNINGS", None)
+
+FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42synthetic-test-mp4" * 64
+GOOD_URL = "https://youtu.be/AbCdEfGhIj0"
+
+
+def _sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def _write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="v52pf-"))
+        self.pf = _load("t_v52_launch_preflight_%d" % id(self), SCRIPT)
+        self.kit = self.tmp / "kit458"
+        self.build_kit()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def build_kit(self, pin_overrides=None, extra=None):
+        pf = self.pf
+        sha = _sha(FAKE_MP4)
+        pin = {
+            "schema": "petfinder-v52-v10-launch-pin/1",
+            "mp4": {"sha256": sha, "sha12": sha[:12], "duration_s": 168.433, "bytes": len(FAKE_MP4)},
+            "av_gates": {"g%d" % i: True for i in range(10)},
+            "readiness": {"machine_gates_pass": True, "youtube_url": None},
+            "item446_pin_bump": {"owner_audio_signoff_value": sha[:12]},
+            "public_urls_on_closing_card": {"live_v52": pf.LIVE_V52, "live_v51": pf.LIVE_V51,
+                                            "source": pf.SOURCE_URL, "cpu_notebook": pf.CPU_NOTEBOOK},
+        }
+        for k, v in (pin_overrides or {}).items():
+            pin[k] = v
+        files = {"README.md": b"synthetic kit\n", "launch_pin_v10.json": json.dumps(pin, indent=1).encode(),
+                 pf.MP4_REL: FAKE_MP4}
+        files.update(extra or {})
+        if self.kit.exists():
+            shutil.rmtree(self.kit)
+        for rel, data in files.items():
+            _write(self.kit / rel, data)
+        sums = "".join("%s  %s\n" % (_sha(files[r]), r) for r in sorted(files)).encode()
+        _write(self.kit / "SHA256SUMS", sums)
+        pf.ITEM458_SUMS = _sha(sums)
+        pf.ITEM458_ENTRIES = len(files)
+        pf.MP4_SHA256 = sha
+        pf.MP4_BYTES = len(FAKE_MP4)
+        pf.H0_SIGNOFF = sha[:12]
+
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.pf.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def preflight(self, *extra, root=None):
+        return self.run_main("preflight", "--repo-root", str(root or COMP), "--item458-kit", str(self.kit), *extra)
+
+    def cli(self, *args):
+        p = subprocess.run([sys.executable, "-B", str(SCRIPT)] + list(args), capture_output=True, text=True,
+                           env=ENV, timeout=120)
+        self.assertNotIn("Traceback", p.stderr)
+        return p.returncode, p.stdout, p.stderr
+
+    def copy_repo(self):
+        dst = self.tmp / "repo"
+        for rel in ([p for p, _, _ in self.pf.V52_PINS] + [p for p, _, _ in self.pf.V51_PINS]):
+            _write(dst / "web" / rel, (COMP / "web" / rel).read_bytes())
+        for rel in (self.pf.WRITEUP_REL, self.pf.WRITEUP_V51_REL, self.pf.CHECKER_REL, self.pf.NOTEBOOK_REL):
+            _write(dst / rel, (COMP / rel).read_bytes())
+        return dst
+
+
+class TestHumanGates(Base):
+    def test_pins_command(self):
+        code, out, _ = self.run_main("pins")
+        self.assertEqual(code, 0)
+        rep = json.loads(out)
+        self.assertEqual(rep["item457_commit"][:12], "fb9a08d6fccb")
+        self.assertEqual(rep["item458_kit_version"], "1.1.0")
+        self.assertEqual(len(rep["v52_pins"]), 9)
+        self.assertEqual(rep["v51_rollback_pins"], 27)
+
+    def test_real_pins_are_the_task_values(self):
+        pf = _load("t_pf_pristine", SCRIPT)
+        self.assertEqual(pf.ITEM458_SUMS[:12], "0c757cf55a38")
+        self.assertEqual(pf.MP4_SHA256[:12], "ecbeb7cb2e03")
+        self.assertEqual(pf.H0_SIGNOFF, "ecbeb7cb2e03")
+        self.assertEqual(pf.ITEM429_SUMS[:12], "ace0ea99109b")
+        self.assertEqual(pf.ITEM446_SUMS[:12], "c788718c98e1")
+        self.assertEqual(pf.BUNDLE_SHA256[:12], "bf84f90a4bc8")
+
+    def test_no_human_gates_exit_5(self):
+        code, out, _ = self.preflight()
+        rep = json.loads(out)
+        self.assertEqual(code, 5, rep)
+        self.assertEqual(rep["verdict"], "HOLD_H0_AND_H1")
+        self.assertEqual(rep["counts"]["fail"], 0)
+
+    def test_h0_only_exit_4_and_h1_only_exit_3(self):
+        code, out, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF)
+        self.assertEqual(code, 4, out)
+        code, out, _ = self.preflight("--youtube-url", GOOD_URL)
+        self.assertEqual(code, 3, out)
+
+    def test_go_writes_filled_writeup_and_leaves_repo_unchanged(self):
+        before = _sha((COMP / self.pf.WRITEUP_REL).read_bytes())
+        out_md = self.tmp / "filled.md"
+        out_json = self.tmp / "report.json"
+        code, out, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL,
+                                      "--filled-writeup-out", str(out_md), "--out", str(out_json))
+        self.assertEqual(code, 0, out)
+        rep = json.loads(out_json.read_text())
+        self.assertEqual(rep["verdict"], "LAUNCH_GO")
+        text = out_md.read_text(encoding="utf-8")
+        self.assertNotIn("[[PENDING_", text)
+        self.assertEqual(text.count(GOOD_URL), 1)
+        self.assertIn("fb9a08d6fccb", text)
+        self.assertIn("402-key", text)
+        self.assertEqual(_sha((COMP / self.pf.WRITEUP_REL).read_bytes()), before)
+
+    def test_filled_writeup_not_written_on_hold(self):
+        out_md = self.tmp / "filled.md"
+        code, _, _ = self.preflight("--youtube-url", GOOD_URL, "--filled-writeup-out", str(out_md))
+        self.assertEqual(code, 3)
+        self.assertFalse(out_md.exists())
+
+    def test_superseded_or_wrong_signoff_exit_3(self):
+        for bad in ("707a92c7775b", "ecbeb7cb2e0", self.pf.H0_SIGNOFF.upper(), "yes"):
+            code, out, _ = self.preflight("--owner-audio-signoff", bad, "--youtube-url", GOOD_URL)
+            self.assertEqual(code, 3, bad)
+        _, out, _ = self.preflight("--owner-audio-signoff", "707a92c7775b", "--youtube-url", GOOD_URL)
+        self.assertIn("superseded", json.loads(out)["human_gates"]["H0_owner_audio_signoff"]["detail"])
+
+    def test_bad_youtube_urls_exit_4(self):
+        bad = ["http://youtu.be/AbCdEfGhIj0", "https://www.youtube.com/watch?v=AbCdEfGhIj0",
+               "https://youtu.be/AbCdEfGhIj", "https://youtu.be/AbCdEfGhIj0x", "https://youtu.be/AbCdEfGhIj0/",
+               "https://youtu.be/rQQIAKekwXc", "https://youtu.be/Y35bec1mdpA", "https://youtu.be/d-c_Busf5Fs",
+               " https://youtu.be/AbCdEfGhIj0"]
+        for url in bad:
+            code, _, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", url)
+            self.assertEqual(code, 4, url)
+
+    def test_machine_gate_failure_wins(self):
+        self.build_kit(pin_overrides={"readiness": {"machine_gates_pass": False}})
+        code, out, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL)
+        self.assertEqual(code, 1)
+        code, _, _ = self.preflight()
+        self.assertEqual(code, 1)
+
+
+class TestVideoKit(Base):
+    def _expect(self, code_want, **kw):
+        self.build_kit(**kw)
+        code, out, err = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL)
+        self.assertEqual(code, code_want, out + err)
+        return out, err
+
+    def test_bool_strictness_in_av_gates(self):
+        gates = {"g%d" % i: True for i in range(10)}
+        gates["g3"] = 1
+        self._expect(1, pin_overrides={"av_gates": gates})
+
+    def test_closing_card_url_mismatch(self):
+        urls = {"live_v52": self.pf.LIVE_V51, "live_v51": self.pf.LIVE_V51, "source": self.pf.SOURCE_URL,
+                "cpu_notebook": self.pf.CPU_NOTEBOOK}
+        self._expect(1, pin_overrides={"public_urls_on_closing_card": urls})
+
+    def test_duration_over_cap(self):
+        self._expect(1, pin_overrides={"mp4": {"sha256": _sha(FAKE_MP4), "sha12": _sha(FAKE_MP4)[:12],
+                                               "duration_s": 176.0}})
+
+    def test_extra_file_and_modified_entry(self):
+        self.build_kit()
+        _write(self.kit / "extra.txt", b"x")
+        code, _, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL)
+        self.assertEqual(code, 1)
+        self.build_kit()
+        _write(self.kit / "README.md", b"changed\n")
+        code, _, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL)
+        self.assertEqual(code, 1)
+
+    def test_unsafe_kit_trees_exit_2(self):
+        for kind in ("empty_dir", "pycache", "pyc", "symlink", "fifo"):
+            self.build_kit()
+            if kind == "empty_dir":
+                (self.kit / "emptydir").mkdir()
+            elif kind == "pycache":
+                _write(self.kit / "__pycache__" / "x.txt", b"x")
+            elif kind == "pyc":
+                _write(self.kit / "x.pyc", b"x")
+            elif kind == "symlink":
+                os.symlink(self.kit / "README.md", self.kit / "link.md")
+            else:
+                os.mkfifo(self.kit / "pipe")
+            code, _, err = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL)
+            self.assertEqual(code, 2, kind)
+            self.assertIn("FAIL_CLOSED", err)
+
+    def test_bad_json_in_pin_exit_2(self):
+        for blob in (b'{"a": 1, "a": 2}', b'{"a": NaN}', b'{"a": Infinity}', b"[" * 65 + b"]" * 65,
+                     b'{"a": 1e309}', b'{"a": ' + b"1" * 4301 + b"}"):
+            self.build_kit(extra={"launch_pin_v10.json": blob})
+            code, _, err = self.preflight()
+            self.assertEqual(code, 2, blob[:20])
+
+
+class TestSurfaces(Base):
+    def test_real_surfaces_pass(self):
+        code, out, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL)
+        rep = json.loads(out)
+        self.assertEqual(code, 0)
+        gates = {r["gate"] for r in rep["rows"]}
+        self.assertEqual(gates, {"youtube_video", "pages_v52", "writeup_v52", "kaggle_notebook"})
+        self.assertTrue(all(r["status"] == "pass" for r in rep["rows"]))
+
+    def test_stale_banner_fails(self):
+        root = self.copy_repo()
+        p = root / "web" / "v52" / "i18n_v52_app.js"
+        p.write_text(p.read_text(encoding="utf-8").replace(
+            "The earlier version stays live at {path} for rollback",
+            "The judged version stays at {path}"), encoding="utf-8")
+        code, out, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL,
+                                      root=root)
+        self.assertEqual(code, 1)
+        failed = {r["check"] for r in json.loads(out)["rows"] if r["status"] == "fail"}
+        self.assertIn("no_stale_launch_claims", failed)
+        self.assertIn("banner_rollback_wording_3_languages", failed)
+
+    def test_writeup_change_fails(self):
+        root = self.copy_repo()
+        p = root / self.pf.WRITEUP_REL
+        p.write_text(p.read_text(encoding="utf-8").replace("/v52/", "/v53/", 1), encoding="utf-8")
+        code, out, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL,
+                                      root=root)
+        self.assertEqual(code, 1)
+
+    def test_rollback_target_drift_fails(self):
+        root = self.copy_repo()
+        with open(root / "web" / "v51" / "index.html", "ab") as f:
+            f.write(b" ")
+        code, out, _ = self.preflight(root=root)
+        self.assertEqual(code, 1)
+        code, out, _ = self.run_main("rollback", "--repo-root", str(root))
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["verdict"], "ROLLBACK_TARGET_DRIFTED")
+
+    def test_rollback_plan_restores_v51(self):
+        code, out, _ = self.run_main("rollback", "--repo-root", str(COMP))
+        rep = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(rep["restores"], self.pf.LIVE_V51)
+        self.assertEqual([s["id"] for s in rep["plan"]], ["R-0", "R-1", "R-2", "R-3", "R-4", "R-5"])
+        self.assertNotIn("force", " ".join(s.get("cmd", "").replace("never force-push", "") for s in rep["plan"]))
+
+    def test_kit446_stale_is_warning_unless_publishing(self):
+        kit = self.tmp / "kit446"
+        _write(kit / "pins.py", 'RC_COMMIT = "%s"\nMP4_SHA256 = "%s"\n' % ("9" * 40, "8" * 64))
+        _write(kit / "out" / "petfinder-fur-good-v52-src.zip", b"PK\x05\x06" + b"\x00" * 18)
+        sums = "".join("%s  %s\n" % (_sha((kit / r).read_bytes()), r)
+                       for r in ("out/petfinder-fur-good-v52-src.zip", "pins.py")).encode()
+        _write(kit / "SHA256SUMS", sums)
+        self.pf.ITEM446_SUMS = _sha(sums)
+        self.pf.ITEM446_ENTRIES = 2
+        args = ("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL, "--item446-kit", str(kit))
+        code, out, _ = self.preflight(*args)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["counts"]["warn"], 1)
+        code, _, _ = self.preflight(*args, "--publish-kit446-v52-artefacts")
+        self.assertEqual(code, 1)
+
+
+class TestScan(Base):
+    def setUp(self):
+        super().setUp()
+        self.train = self.tmp / "train.csv"
+        _write(self.train, "Name,RescuerID,PetID\nA,%s,%s\nB,%s,%s\n" % (
+            "ab" * 16, "1a2b3c4d5", "cd" * 16, "9f8e7d6c5"))
+
+    def test_clean_and_leaky(self):
+        clean = self.tmp / "clean"
+        _write(clean / "a.txt", b"nothing here 123\n")
+        code, out, _ = self.run_main("scan", "--train-csv", str(self.train), "--path", str(clean))
+        self.assertEqual(code, 0, out)
+        leaky = self.tmp / "leaky"
+        _write(leaky / "a.js", ("x=deadbeef%s01;" % ("ab" * 16)).encode())
+        _write(leaky / "b.bin", b"\x00ff9f8e7d6c5ee\x00")
+        code, out, _ = self.run_main("scan", "--train-csv", str(self.train), "--path", str(leaky))
+        rep = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertGreaterEqual(rep["hits"]["rescuer_id"], 1)
+        self.assertGreaterEqual(rep["hits"]["pet_id"], 1)
+
+    def test_identity_and_home_path_terms(self):
+        leaky = self.tmp / "t"
+        _write(leaky / "a.md", ("see " + "/" + "Users" + "/someone and x" + "@" + "example.com\n").encode())
+        code, out, _ = self.run_main("scan", "--train-csv", str(self.train), "--path", str(leaky))
+        rep = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual(rep["hits"]["home_path"], 1)
+        self.assertEqual(rep["hits"]["email"], 1)
+
+    def test_identity_terms_whole_words_only(self):
+        d = self.tmp / "ident"
+        _write(d / "a.js", b"function setUpWork() { return startUpWork; }\n")
+        code, _, _ = self.run_main("scan", "--train-csv", str(self.train), "--path", str(d))
+        self.assertEqual(code, 0)
+        _write(d / "b.md", ("hired on " + "Up" + "work and " + "~" + "/notes\n").encode())
+        code, out, _ = self.run_main("scan", "--train-csv", str(self.train), "--path", str(d))
+        rep = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual((rep["hits"]["identity_term"], rep["hits"]["home_path"]), (1, 1))
+
+    def test_empty_dir_is_never_clean(self):
+        (self.tmp / "empty").mkdir()
+        code, _, err = self.run_main("scan", "--train-csv", str(self.train), "--path", str(self.tmp / "empty"))
+        self.assertEqual(code, 2)
+
+
+class TestCli(Base):
+    def test_cli_refusals_exit_2_without_traceback(self):
+        k = str(self.kit)
+        cases = [
+            ["preflight", "--repo", str(COMP), "--item458-kit", k],
+            ["preflight", "--repo-root", str(COMP), "--repo-root", str(COMP), "--item458-kit", k],
+            ["preflight", "--repo-root", str(COMP), "--item458-kit", k, "--bogus"],
+            ["preflight", "--repo-root", str(COMP), "--item458-kit", k, "--key-count", "401"],
+            ["preflight", "--repo-root", str(COMP), "--item458-kit", k, "--code-commit", "FB9A08D6FCCB"],
+            ["preflight", "--repo-root", str(COMP) + "/../x", "--item458-kit", k],
+            ["preflight", "--repo-root", str(COMP) + "\u202e", "--item458-kit", k],
+            ["preflight", "--repo-root", str(self.tmp / "missing"), "--item458-kit", k],
+            ["preflight", "--repo-root", str(COMP), "--item458-kit", str(self.kit / "README.md")],
+            ["preflight", "--repo-root", str(COMP), "--item458-kit", k, "--publish-kit446-v52-artefacts",
+             "--publish-kit446-v52-artefacts"],
+            ["preflight", "--repo-root", str(COMP), "--item458-kit", k, "--youtube-url", "https://youtu.be/a\u200b"],
+            ["pins", "--out", str(self.kit / "README.md")],
+            ["scan", "--train-csv", str(self.tmp / "nope.csv"), "--path", k],
+            ["nope"],
+            [],
+        ]
+        for args in cases:
+            code, _, err = self.cli(*args)
+            self.assertEqual(code, 2, (args, err))
+
+    def test_cli_pins_and_hold(self):
+        code, out, _ = self.cli("pins")
+        self.assertEqual(code, 0)
+        self.assertIn("fb9a08d6fccb", out)
+
+    def test_atomic_out_refuses_existing_and_symlink(self):
+        target = self.tmp / "o.json"
+        target.write_text("x")
+        with self.assertRaises(GIO.Unsafe):
+            GIO.write_new_file(str(target), "y")
+        link = self.tmp / "l.json"
+        os.symlink(self.tmp / "nowhere", link)
+        with self.assertRaises(GIO.Unsafe):
+            GIO.write_new_file(str(link), "y")
+        self.assertEqual(target.read_text(), "x")
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir() if p.name.startswith(("o.json.", "l.json."))), [])
+
+
+class TestGuardIO(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="gio-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_loads_strict(self):
+        self.assertEqual(GIO.loads_strict('{"a": [1, 2.5, "x"]}'), {"a": [1, 2.5, "x"]})
+        self.assertEqual(GIO.loads_strict("\ufeff[1]"), [1])
+        GIO.loads_strict("[" * 64 + "]" * 64)
+        bad = ['{"a":1,"a":2}', "[NaN]", "[Infinity]", "[-Infinity]", "[1e309]", "[1e-400]",
+               "[" + "1" * 4301 + "]", "[" * 65 + "]" * 65, "[" * 5000, '{"a\u202e": 1}', '["\x7f"]',
+               '["\\u0000"]', '["\\ud800"]', "", "[1,]"]
+        for b in bad:
+            with self.assertRaises(GIO.Unsafe, msg=b[:20]):
+                GIO.loads_strict(b)
+        with self.assertRaises(GIO.Unsafe):
+            GIO.loads_strict(b"[1]")
+        self.assertEqual(GIO.loads_strict('["a\\nb"]', allow_text_whitespace=True), ["a\nb"])
+        with self.assertRaises(GIO.Unsafe):
+            GIO.loads_strict('{"a\\nb": 1}', allow_text_whitespace=True)
+        GIO.loads_strict("[" + "1" * 4300 + "]")
+        self.assertTrue(GIO.is_number(1.5) and not GIO.is_number(True) and not GIO.is_int(False))
+
+    def test_depth_same_on_every_python(self):
+        for depth in (65, 1000, 100000):
+            with self.assertRaises(GIO.Unsafe) as cm:
+                GIO.loads_strict("[" * depth + "]" * depth)
+            self.assertIn("deeper than 64", str(cm.exception))
+
+    def test_check_path(self):
+        for bad in (b"/tmp/x", "", "a\x00b", "a/../b", "..", "a\u0085b", "a\u202eb", "a\u200bb", "a\ud800b",
+                    "a\ue000b", "a\u0378b", "a\u2028b", "a\u2029b", "a\x1bb"):
+            with self.assertRaises(GIO.Unsafe, msg=repr(bad)):
+                GIO.check_path(bad)
+        real = self.tmp / "real"
+        real.mkdir()
+        os.symlink(real, self.tmp / "ln")
+        with self.assertRaises(GIO.Unsafe):
+            GIO.check_path(str(self.tmp / "ln" / "x"))
+        with self.assertRaises(GIO.Unsafe):
+            GIO.check_dir(str(self.tmp / "ln"))
+        if os.path.islink("/tmp"):
+            self.assertEqual(GIO.check_dir("/tmp"), "/private/tmp")
+
+    def test_read_bytes_refusals(self):
+        f = self.tmp / "f"
+        f.write_bytes(b"abc")
+        self.assertEqual(GIO.read_bytes(str(f)), b"abc")
+        os.symlink(f, self.tmp / "lf")
+        os.mkfifo(self.tmp / "fifo")
+        for p in ("lf", "fifo", "missing"):
+            with self.assertRaises(GIO.Unsafe):
+                GIO.read_bytes(str(self.tmp / p))
+        with self.assertRaises(GIO.Unsafe):
+            GIO.read_bytes(str(f), max_bytes=2)
+        (self.tmp / "bad.txt").write_bytes(b"\xff\xfe")
+        with self.assertRaises(GIO.Unsafe):
+            GIO.read_text(str(self.tmp / "bad.txt"))
+
+    def test_parse_sums(self):
+        ok = GIO.parse_sums("%s  a/b.txt\n" % ("0" * 64))
+        self.assertEqual(list(ok), ["a/b.txt"])
+        for bad in ("", "x  y\n", "%s  ../x\n" % ("0" * 64), "%s  /x\n" % ("0" * 64),
+                    "%s  a\n%s  a\n" % ("0" * 64, "1" * 64), "%s  a\u202e\n" % ("0" * 64)):
+            with self.assertRaises(GIO.Unsafe, msg=bad[:10]):
+                GIO.parse_sums(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()
