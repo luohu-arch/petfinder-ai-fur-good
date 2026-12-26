@@ -562,6 +562,187 @@ class TestDelta2(unittest.TestCase):
             self.assertEqual(_status(V.check_i4(POSTER, bad), name), "fail", repr(bad)[:60])
 
 
+class TestDelta3(unittest.TestCase):
+    """Delta-2 blind-review probes (D2-I-1..4, D2-N-1..4): each one slipped past 50bcb2d7ff40 and fails closed now,
+    while the unmodified shipped poster still passes every check (0 false positives)."""
+
+    NAME = "src/web_v521/poster_v521.js"
+    I4 = "i4_svg_accessible_name_and_lang"
+    END = 'parts.push("</svg>");'
+    BAD_MARKUP = "parts.push('<rect x=\"0\" y=\"0\" width=\"1080\" height=\"1080\" fill=\"#f0e8e0\" style=\"fill:#f0e8e0\"/><text>untagged</text>');"
+
+    def _poster(self, old, new):
+        bad = POSTER.replace(old, new, 1)
+        self.assertNotEqual(bad, POSTER, old)
+        return bad
+
+    def _hyg(self, text):
+        return V.check_hygiene({self.NAME: text})[0]["status"]
+
+    def _n5(self, text):
+        return V.check_n5(text)[0][0]["status"]
+
+    def _i4(self, text):
+        return _status(V.check_i4(text), self.I4)
+
+    def _i3(self, text):
+        return _status(V.check_i3(text), "i3_parity")
+
+    def test_shipped_poster_zero_false_positives(self):
+        self.assertEqual(self._hyg(POSTER), "pass")
+        self.assertEqual(self._n5(POSTER), "pass")
+        self.assertEqual(self._i4(POSTER), "pass")
+        self.assertEqual(self._i3(POSTER), "pass")
+        code = V.strip_js_comments(POSTER)
+        masked = V.strip_js_comments(POSTER, mask=True)
+        self.assertEqual(len(masked), len(code))
+        self.assertNotIn("\\", masked)
+        body = V.render_svg_body(POSTER)
+        self.assertEqual(body, V.render_svg_body(code))
+        self.assertTrue(body.startswith("export function renderSvg(") and body.endswith(self.END + '\n  return parts.join("");\n}'))
+        self.assertEqual(body.count('fill="${color('), 6)
+
+    # ---- D2-I-1: CR / LS / PS line terminators and regex after a control-header ')'
+    def test_b1_non_lf_line_terminators_refused(self):
+        for eol in ("\r", "\u2028", "\u2029"):
+            with self.assertRaises(ValueError, msg=repr(eol)):
+                V.strip_js_comments("a = 1;" + eol + "b = 2;\n")
+        hidden = {
+            "B1a": "\n// note\u2028export const _b = () => fetch(\"x\");\n",
+            "B1b": "\n// note\u2029export const _b = () => fetch(\"x\");\n",
+            "B1c": "\n// note\rexport const _b = () => eval(\"2+2\");\n",
+            "B1c_crlf": "\r\nconst ok = 1;\r\n",
+        }
+        for probe, extra in hidden.items():
+            self.assertEqual(self._hyg(POSTER + extra), "fail", probe)
+        b1d = self._poster('goal: "Care fund goal: {goal}",', 'goal: "Care fund goal: {goal}", // c\r goal: "Wrong fund: {goal}",')
+        b1e = self._poster('goal: "\u5173\u7231\u57fa\u91d1\u76ee\u6807\uff1a{goal}",',
+                           '// c\u2028goal: "\u533b\u7597\u57fa\u91d1\u76ee\u6807\uff1a{goal}",\n    goal: "\u5173\u7231\u57fa\u91d1\u76ee\u6807\uff1a{goal}",')
+        for probe, bad in (("B1d", b1d), ("B1e", b1e)):
+            self.assertEqual(self._i3(bad), "fail", probe)
+        b1f = self._poster(self.END, "// c\r" + self.BAD_MARKUP + "\n  " + self.END)
+        self.assertEqual(self._n5(b1f), "fail")
+        self.assertEqual(self._i4(b1f), "fail")
+        self.assertEqual(self._hyg(b1f), "fail")
+
+    def test_b2_regex_after_control_header(self):
+        S = V.strip_js_comments
+        for kw in ("if", "while", "for", "with"):
+            src = "%s (1) /[/*]/; fetch(\"x\"); //*/\n" % kw
+            self.assertIn('fetch("x")', S(src), kw)
+        self.assertEqual(S("if (a) /x/.test(b); // c\n"), "if (a) /x/.test(b); \n")
+        # an ordinary call, a parenthesised expression or a property named like a keyword is still division
+        self.assertEqual(S("q = f(a) / g(b) / 2; // c\n"), "q = f(a) / g(b) / 2; \n")
+        self.assertEqual(S("q = (a) / 2 // c\n"), "q = (a) / 2 \n")
+        self.assertEqual(S("q = x.if(a) / 2 // c\n"), "q = x.if(a) / 2 \n")
+        for bad in ("f(a", "f(a))", "(" * (V.JS_MAX_TOKENS + 1)):
+            with self.assertRaises(ValueError, msg=bad[:12]):
+                S(bad)
+        self.assertEqual(self._hyg(POSTER + '\nif (1) /[/*]/; fetch("x"); //*/\n'), "fail")      # B2a
+        self.assertEqual(self._hyg(POSTER + '\nwhile (0) /[/*]/; eval("1"); //*/\n'), "fail")    # B2b
+        b2c = self._poster(self.END, "if (1) /[/*]/; " + self.BAD_MARKUP + " //*/\n  " + self.END)
+        self.assertEqual(self._n5(b2c), "fail")                                                  # B2c
+        self.assertEqual(self._i4(b2c), "fail")
+
+    # ---- D2-I-2: renderSvg body ends at its matching brace, not at the first "\n}\n"
+    def test_b3_render_svg_body_brace_matched(self):
+        b3a = self._poster(self.END, "if (false) {\n}\n  " + self.BAD_MARKUP + "\n  " + self.END)
+        self.assertIn("untagged", V.render_svg_body(b3a))
+        self.assertEqual(self._n5(b3a), "fail")
+        self.assertEqual(self._i4(b3a), "fail")
+        # braces inside strings, templates and regex literals do not count; unbalanced bodies fail closed
+        ok = self._poster(self.END, 'const z = "}{" + `}${"{"}` + /[}]/.source;\n  ' + self.END)
+        self.assertIn("return parts.join", V.render_svg_body(ok))
+        self.assertEqual(V.render_svg_body("export function renderSvg(a) {\n  if (a) {\n"), "")
+        self.assertEqual(V.render_svg_body("no function here"), "")
+
+    # ---- D2-I-3: identifier escapes, global lookups, dangerous schemes
+    def test_b4_hygiene_escapes_globals_and_schemes(self):
+        probes = {
+            "B4a": '\nconst u = "//evil.example/p.js";\n', "B4a2": "\nconst u = '//cdn.example/x';\n",
+            "B4a3": "\nconst u = `//evil.example`;\n",
+            "B4b": '\nconst u = "javascript:alert(1)";\n', "B4i": '\nconst u = "data:text/html,<b>x</b>";\n',
+            "blob": '\nconst u = "blob:abc";\n', "svgdata": '\nconst u = "DATA:image/svg+xml,<svg/>";\n',
+            "B4c": '\nconst g = f\\u0065tch;\n', "B4d": '\nconst r = ev\\u0061l("2+2");\n',
+            "B4c2": '\nconst g = \\u{66}etch;\n',
+            "B4e": '\nglobalThis["fet" + "ch"]("x");\n', "B4f": '\nglobalThis["Func" + "tion"]("return 1")();\n',
+            "B4h": '\nglobalThis["\\x66etch"]("x");\n', "window": '\nwindow["fet" + "ch"]("x");\n',
+            "self": '\nself["fet" + "ch"]("x");\n', "Reflect": '\nReflect.get(Object, "x");\n',
+            "Proxy": '\nconst p = new Proxy({}, {});\n',
+            "B4g": '\nconst F = (() => 0).constructor;\n', "B4g2": '\nconst F = (() => 0)["constructor"];\n',
+            "B4g3": "\nconst F = [][ 'constructor' ][`constructor`];\n", "B4g4": "\nconst F = x. constructor;\n",
+        }
+        self.assertEqual(self._hyg(POSTER), "pass")
+        for probe, extra in probes.items():
+            self.assertEqual(self._hyg(POSTER + extra), "fail", probe)
+        # escapes inside string / regex literals, a class constructor and the words inside comments are fine
+        for extra in ('\nconst s = "\\u2026\\x41";\n', "\nconst r = /\\u0041\\x41/;\n",
+                      "\nclass B { constructor(m) { this.m = m; } }\n", "\n// window self Proxy\n",
+                      '\nconst n = "a//b";\n'):
+            self.assertEqual(self._hyg(POSTER + extra), "pass", extra)
+
+    # ---- D2-I-4: hex outside COLORS, opacity / stroke / colour functions, <text> must be a backtick template
+    def test_b5_paint_guards(self):
+        rx = 'rx="24" fill="${color(e.fill)}"'
+        probes = {
+            "B5a": (rx, 'rx="24" fill-opacity="0.05" fill="${color(e.fill)}"'),
+            "B5b": (rx, 'rx="24" opacity="0.05" fill="${color(e.fill)}"'),
+            "B5c": (rx, 'rx="24" stroke="${color(e.fill)}" fill="${color(e.fill)}"'),
+            "B5c2": (rx, 'rx="24" filter="rgb(255,248,239)" fill="${color(e.fill)}"'),
+            "B5c3": (rx, 'rx="24" fill="${color(e.fill)}" data-x="${var (1)}"'),
+            "stop": (rx, 'rx="24" stop-color="${color(e.fill)}" fill="${color(e.fill)}"'),
+            "B5d": ("fill: COLORS.bar,", 'fill: "#f0e8e0",'),
+            "B5d2": ("const LANG_INDEX", 'const SHADE = "#F0E8E0";\nconst LANG_INDEX'),
+            "B5f": (self.END, 'const c2 = "#" + "f0e8e0";\n  ' + self.END),
+            "B5g": (self.END, "const c2 = '#' + 'f0e8e0';\n  " + self.END),
+        }
+        self.assertEqual(self._n5(POSTER), "pass")
+        for probe, (old, new) in probes.items():
+            self.assertEqual(self._n5(self._poster(old, new)), "fail", probe)
+
+    def test_b6_b8_text_tags_and_foreign_content(self):
+        lines = POSTER.split("\n")
+        idx = [i for i, ln in enumerate(lines) if ln.lstrip().startswith("parts.push(`<text x=\"${num(e.x)}\" y=\"${num(e.y)}\" font-family")]
+        self.assertEqual(len(idx), 1)
+        b6a_lines = list(lines)
+        b6a_lines[idx[0]] = b6a_lines[idx[0]].replace("`", "'")
+        b6a = "\n".join(b6a_lines)
+        self.assertNotEqual(b6a, POSTER)
+        probes = {
+            "B6a": b6a,
+            "B6a2": self._poster(self.END, "parts.push(\"`<text x=\\\"1\\\" ${lng}>x</text>`\");\n  " + self.END),
+            "B8c": self._poster('<text x="${num(e.x)}" y="${num(e.y)}" font-family', '<TEXT x="${num(e.x)}" y="${num(e.y)}" font-family'),
+            "B6b": self._poster(self.END, "parts.push(`<foreignObject><div>untagged</div></foreignObject>`);\n  " + self.END),
+            "script": self._poster(self.END, "parts.push(`<script>1</script>`);\n  " + self.END),
+            "B6d": self._poster(' role="img" aria-labelledby="${tid}"', ' aria-hidden="true" role="img" aria-labelledby="${tid}"'),
+            "B6d2": self._poster('<text x="${num(e.x)}" y="${num(e.y)}" font-family',
+                                 '<text aria-hidden="true" x="${num(e.x)}" y="${num(e.y)}" font-family'),
+        }
+        self.assertEqual(self._i4(POSTER), "pass")
+        for probe, bad in probes.items():
+            self.assertEqual(self._i4(bad), "fail", probe)
+
+    # ---- D2-N-1: only the declared keys per language
+    def test_b7_strings_extra_keys_refused(self):
+        for probe, key in (("B7a", "__proto__"), ("B7b", "extra"), ("story", "story")):
+            bad = self._poster('photo: "Photo",', 'photo: "Photo", %s: "x",' % key)
+            with self.assertRaises(ValueError, msg=probe):
+                V.poster_strings(bad)
+            self.assertEqual(self._i3(bad), "fail", probe)
+        self.assertEqual(V.poster_strings(POSTER)["en"]["ageYears"], "{n} years old")
+
+    # ---- D2-N-3: the raw table text is read from the comment-stripped code
+    def test_n3_strings_block_from_stripped_code(self):
+        decoy = "/* export const STRINGS = deepFreeze({ en: {} \n}); */\n"
+        bad = self._poster("export const STRINGS = deepFreeze({", decoy + "export const STRINGS = deepFreeze({")
+        table = V.strings_block(V.strip_js_comments(bad))
+        self.assertIn("Care fund goal", table)
+        self.assertEqual(self._i3(bad), "pass")
+        drift = self._poster('photo: "Photo",', 'photo: "Photo", /* medical */')
+        self.assertEqual(self._i3(drift), "pass")  # a comment is not shipped text
+        self.assertEqual(self._i3(self._poster('photo: "Photo",', 'photo: "Medical photo",')), "fail")
+
+
 class LayoutAudit(unittest.TestCase):
     FILES = ("web/v52/index.html", "web/v5/styles_v5.css", "web/v51/styles_v51.css", "web/v52/styles_v52.css")
 
