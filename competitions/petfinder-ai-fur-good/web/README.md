@@ -108,10 +108,14 @@ The v5 app lives in `web/v5/` next to the untouched v4.1 page (`web/index.html`)
   (module scripts and the bundle fetch need HTTP; `file://` is not supported for v5).
 - **Test**: `node ../tests/test_web_v5.mjs`.
 
-### v5.2 preview (`v52/`, local only, not deployed)
+### v5.2 (`v52/`, release candidate; GitHub Pages deploy pending)
 
-A standalone preview built beside the judged v5.1 app. `/v51/`, `/v5/` and `/` are not edited, and the
-sealed v5.1 bundle (`data/model_weights_v51.json`, SHA-256 `bf84f90a4bc8`) is reused byte for byte.
+The v5.2 app that `writeup/WRITEUP_V52.md` links as the live app, built beside the v5.1 app. Until the
+owner deploys it, it runs locally only. `/v51/`, `/v5/` and `/` are not edited and stay live for rollback;
+the in-app banner says exactly that ("The earlier version stays live at /v51/ for rollback"), so the app
+and the Writeup no longer disagree about which version to use (Item 455 I-2). The sealed v5.1 bundle
+(`data/model_weights_v51.json`, SHA-256 `bf84f90a4bc8`) is reused byte for byte. The offline cache keeps
+its internal name `furgood-v52-preview-1` (not shown to users) so existing opt-in copies stay removable.
 
 - **`v52/app_v52.js`** is generated from the frozen `v51/app_v51.js` by
   `python3 -B -W error ../scripts/build_v52_preview.py` (`--check` verifies it). It applies the

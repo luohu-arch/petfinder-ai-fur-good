@@ -1,4 +1,4 @@
-/* AI Fur Good v5.2 preview: opt-in offline copy (service worker, scope /v52/ only).
+/* AI Fur Good v5.2: opt-in offline copy (service worker, scope /v52/ only).
  * Registered only when a user taps "Turn on offline mode" on offline.html; never registered automatically.
  * Caches the app's own same-origin files listed in precache_v52.json (code, styles, the sealed v5.1 model
  * bundle). It never caches or sees listings, photos or spreadsheets: those never leave page memory.

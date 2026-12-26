@@ -1,5 +1,5 @@
 /**
- * v5.2 preview: Judge Evidence & Verification Dossier. Pure helpers (exported for Node tests) plus a DOM
+ * v5.2: Judge Evidence & Verification Dossier. Pure helpers (exported for Node tests) plus a DOM
  * mount that builds the table with createElement/textContent only (no innerHTML).
  *
  * Nothing here is a new metric. Every value comes either from the sealed v5.1 engine constants

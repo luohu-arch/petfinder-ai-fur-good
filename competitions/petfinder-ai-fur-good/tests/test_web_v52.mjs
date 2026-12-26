@@ -78,7 +78,7 @@ test("v5.2 N-1: trV52 never returns prototype members; v5.1 keys still resolve i
     assert.equal(I52.trV52(loc, "v51.alert_title"), I52.STRINGS_V52_FULL[loc]["v51.alert_title"]);
   }
   assert.equal(I52.trV52("xx", "v52.tab_evidence"), "Judge evidence");
-  assert.equal(I52.trV52("ms", "v52.preview_banner", { path: "/v51/" }), "Binaan pratonton: versi yang dinilai kekal di /v51/");
+  assert.equal(I52.trV52("ms", "v52.preview_banner", { path: "/v51/" }), "Versi terdahulu kekal tersedia di /v51/ untuk pemulihan");
 });
 
 test("v5.2 strings: additive merge, L1 parity, L13 zero-English leakage, neutral wording, every used key exists", () => {
@@ -285,4 +285,19 @@ test("v5.2 a11y CSS: focus ring colour has >= 3:1 contrast on white and on the p
   assert.ok(ratio(hexOf("warn"), "#ffffff") >= 3, "warn vs white");
   assert.ok(ratio(hexOf("warn"), hexOf("bg")) >= 3, "warn vs bg");
   assert.ok(ratio(hexOf("warn"), hexOf("warn-bg")) >= 3, "warn vs warn-bg");
+});
+
+test("v5.2 Item 455 I-2: banner and copy agree with WRITEUP_V52 (v5.2 is the app, /v51/ stays only for rollback)", () => {
+  const T = I52.STRINGS_V52;
+  const STALE = /preview|judged|pratonton|dinilai|预览|参评/i;
+  for (const loc of LOCS) for (const [k, v] of Object.entries(T[loc])) assert.doesNotMatch(v, STALE, `${loc}: ${k}`);
+  assert.equal(I52.trV52("en", "v52.preview_banner", { path: "/v51/" }), "The earlier version stays live at /v51/ for rollback");
+  assert.equal(I52.trV52("zh-Hans", "v52.preview_banner", { path: "/v51/" }), "上一版本仍保留在 /v51/，可随时回退");
+  const app = readText(path.join(V52, "app_v52.js"));
+  assert.match(app, /^export const VERSION = "5\.2";$/m);
+  assert.match(app, /t\("v52\.preview_banner", \{ path: "\/v51\/" \}\)/);
+  for (const f of ["index.html", "offline.html"]) assert.doesNotMatch(readText(path.join(V52, f)).replace(/preview-badge/g, ""), STALE, f);
+  const w = readText(rel("writeup", "WRITEUP_V52.md"));
+  assert.match(w, /Live app: https:\/\/luohu-arch\.github\.io\/petfinder-ai-fur-good\/v52\/ \(`\/v51\/`, `\/v5\/` and the site root stay live, unchanged, for rollback\)/);
+  assert.doesNotMatch(w, STALE);
 });

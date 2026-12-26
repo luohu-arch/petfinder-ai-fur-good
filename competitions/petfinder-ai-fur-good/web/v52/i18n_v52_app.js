@@ -1,5 +1,5 @@
 /**
- * v5.2 preview strings: the full v5.1 table (imported read-only from ../v51/, unchanged) plus the `v52.*`
+ * v5.2 strings: the full v5.1 table (imported read-only from ../v51/, unchanged) plus the `v52.*`
  * judge-evidence keys and the `v52o.*` offline-drill / privacy keys below, merged additively with the v5.1
  * kit's `mergeStrings` (throws on any collision). Same L1 parity and L13 zero-English-leakage checks as v5.1.
  * Product names, units, file types and versions go in {placeholders}.
@@ -14,7 +14,7 @@ import { STRINGS_V51_FULL } from "../v51/i18n_v51_app.js";
 /* eslint-disable */
 export const STRINGS_V52 = Object.freeze({
   en: Object.freeze({
-    "v52.preview_banner": "Preview build: the judged version stays at {path}",
+    "v52.preview_banner": "The earlier version stays live at {path} for rollback",
     "v52.offline_link": "Offline drill & privacy",
     "v52.tab_evidence": "Judge evidence",
     "v52.ev_title": "Judge evidence and verification dossier",
@@ -36,7 +36,7 @@ export const STRINGS_V52 = Object.freeze({
     "v52.ev_leak": "Rescuer IDs / pet IDs found in the bundle and test fixtures",
     "v52.ev_speed": "Similar-text check on 15,000 synthetic listings in a background worker (median / {p95})",
     "v52.ev_external": "Requests to other websites since this page opened (live)",
-    "v52.ev_offline": "Offline mode for this preview (opt-in)",
+    "v52.ev_offline": "Offline mode for this version (opt-in)",
     "v52.ev_offline_on": "On: this page is served from the on-device copy",
     "v52.ev_offline_off": "Off: turn it on in the offline drill page",
     "v52.ev_partner": "Shelter partner or real outcome data",
@@ -50,11 +50,11 @@ export const STRINGS_V52 = Object.freeze({
     "v52.ev_done": "Live checks updated: {n} requests to other websites",
     "v52.ev_note": "Copied, not recomputed: the model is not retrained here. Read the limits in the write-up before trusting any single score.",
     "v52o.title": "Offline shelter drill and privacy",
-    "v52o.intro": "Shelter volunteers often work with weak mobile coverage. This page lets the preview work without a connection and shows exactly which data stays on your device.",
+    "v52o.intro": "Shelter volunteers often work with weak mobile coverage. This page lets the app work without a connection and shows exactly which data stays on your device.",
     "v52o.drill_title": "Five-minute offline drill",
     "v52o.step1": "While you still have a connection, tap “Turn on offline mode” below.",
     "v52o.step2": "Wait until the check shows every file saved and the model fingerprint matching.",
-    "v52o.step3": "Switch on airplane mode, then reload the preview.",
+    "v52o.step3": "Switch on airplane mode, then reload the app.",
     "v52o.step4": "Check one listing and run the synthetic batch: both should work with no connection.",
     "v52o.step5": "To undo, tap “Remove the offline copy”.",
     "v52o.btn_enable": "Turn on offline mode",
@@ -88,10 +88,10 @@ export const STRINGS_V52 = Object.freeze({
     "v52o.cost_body": "Running cost for a shelter: {cost} (static hosting, no server).",
     "v52o.limits_title": "Limits",
     "v52o.limits_body": "We have not yet tested this with real shelter staff. The offline copy follows browser storage rules, and the browser may clear it when space is low.",
-    "v52o.back": "Back to the preview",
+    "v52o.back": "Back to the app",
   }),
   ms: Object.freeze({
-    "v52.preview_banner": "Binaan pratonton: versi yang dinilai kekal di {path}",
+    "v52.preview_banner": "Versi terdahulu kekal tersedia di {path} untuk pemulihan",
     "v52.offline_link": "Latihan luar talian & privasi",
     "v52.tab_evidence": "Bukti untuk juri",
     "v52.ev_title": "Dosier bukti dan pengesahan untuk juri",
@@ -113,7 +113,7 @@ export const STRINGS_V52 = Object.freeze({
     "v52.ev_leak": "ID penyelamat / ID haiwan yang ditemui dalam berkas dan fikstur ujian",
     "v52.ev_speed": "Semakan teks serupa bagi 15,000 senarai sintetik dalam pekerja latar (median / {p95})",
     "v52.ev_external": "Permintaan ke laman web lain sejak halaman ini dibuka (langsung)",
-    "v52.ev_offline": "Mod luar talian untuk pratonton ini (pilihan sendiri)",
+    "v52.ev_offline": "Mod luar talian untuk versi ini (pilihan sendiri)",
     "v52.ev_offline_on": "Hidup: halaman ini disajikan daripada salinan pada peranti",
     "v52.ev_offline_off": "Mati: hidupkan di halaman latihan luar talian",
     "v52.ev_partner": "Rakan kongsi pusat perlindungan atau data hasil sebenar",
@@ -127,11 +127,11 @@ export const STRINGS_V52 = Object.freeze({
     "v52.ev_done": "Semakan langsung dikemas kini: {n} permintaan ke laman web lain",
     "v52.ev_note": "Disalin, bukan dikira semula: model tidak dilatih semula di sini. Baca had dalam laporan sebelum mempercayai mana-mana skor.",
     "v52o.title": "Latihan luar talian dan privasi untuk pusat perlindungan",
-    "v52o.intro": "Sukarelawan pusat perlindungan sering bekerja dengan liputan mudah alih yang lemah. Halaman ini membolehkan pratonton berfungsi tanpa sambungan dan menunjukkan data yang kekal pada peranti anda.",
+    "v52o.intro": "Sukarelawan pusat perlindungan sering bekerja dengan liputan mudah alih yang lemah. Halaman ini membolehkan aplikasi berfungsi tanpa sambungan dan menunjukkan data yang kekal pada peranti anda.",
     "v52o.drill_title": "Latihan luar talian lima minit",
     "v52o.step1": "Semasa masih ada sambungan, ketik “Hidupkan mod luar talian” di bawah.",
     "v52o.step2": "Tunggu sehingga semakan menunjukkan semua fail disimpan dan cap jari model sepadan.",
-    "v52o.step3": "Hidupkan mod pesawat, kemudian muat semula pratonton.",
+    "v52o.step3": "Hidupkan mod pesawat, kemudian muat semula aplikasi.",
     "v52o.step4": "Semak satu senarai dan jalankan kelompok sintetik: kedua-duanya patut berfungsi tanpa sambungan.",
     "v52o.step5": "Untuk membatalkan, ketik “Buang salinan luar talian”.",
     "v52o.btn_enable": "Hidupkan mod luar talian",
@@ -165,10 +165,10 @@ export const STRINGS_V52 = Object.freeze({
     "v52o.cost_body": "Kos operasi untuk pusat perlindungan: {cost} (hos statik, tiada pelayan).",
     "v52o.limits_title": "Had",
     "v52o.limits_body": "Kami belum mengujinya bersama kakitangan pusat perlindungan sebenar. Salinan luar talian mengikut peraturan storan pelayar, dan pelayar mungkin memadamnya apabila ruang rendah.",
-    "v52o.back": "Kembali ke pratonton",
+    "v52o.back": "Kembali ke aplikasi",
   }),
   "zh-Hans": Object.freeze({
-    "v52.preview_banner": "预览版本：参评版本仍位于 {path}",
+    "v52.preview_banner": "上一版本仍保留在 {path}，可随时回退",
     "v52.offline_link": "离线演练与隐私",
     "v52.tab_evidence": "评审证据",
     "v52.ev_title": "评审证据与核验档案",
@@ -190,7 +190,7 @@ export const STRINGS_V52 = Object.freeze({
     "v52.ev_leak": "模型包与测试夹具中出现的救助者编号 / 宠物编号",
     "v52.ev_speed": "后台线程对 15,000 条合成列表做相似文本检查（中位数 / {p95}）",
     "v52.ev_external": "自本页打开以来对其他网站的请求数（实时）",
-    "v52.ev_offline": "本预览的离线模式（自愿开启）",
+    "v52.ev_offline": "本版本的离线模式（自愿开启）",
     "v52.ev_offline_on": "已开启：本页由设备上的副本提供",
     "v52.ev_offline_off": "未开启：可在离线演练页面开启",
     "v52.ev_partner": "收容所合作伙伴或真实结果数据",
@@ -204,11 +204,11 @@ export const STRINGS_V52 = Object.freeze({
     "v52.ev_done": "实时检查已更新：对其他网站的请求数为 {n}",
     "v52.ev_note": "以上数值为摘录而非重新计算：此处不会重新训练模型。请先阅读报告中的局限性，再采信任何单一分数。",
     "v52o.title": "收容所离线演练与隐私说明",
-    "v52o.intro": "收容所志愿者常在手机信号较弱的地方工作。本页可让预览版在无网络时运行，并清楚说明哪些数据留在您的设备上。",
+    "v52o.intro": "收容所志愿者常在手机信号较弱的地方工作。本页可让应用在无网络时运行，并清楚说明哪些数据留在您的设备上。",
     "v52o.drill_title": "五分钟离线演练",
     "v52o.step1": "在仍有网络时，点击下方的“开启离线模式”。",
     "v52o.step2": "等待检查显示所有文件已保存且模型指纹一致。",
-    "v52o.step3": "开启飞行模式，然后重新加载预览版。",
+    "v52o.step3": "开启飞行模式，然后重新加载应用。",
     "v52o.step4": "检查一条列表并运行合成批量示例：两者都应在无网络时正常工作。",
     "v52o.step5": "如需撤销，请点击“删除离线副本”。",
     "v52o.btn_enable": "开启离线模式",
@@ -242,7 +242,7 @@ export const STRINGS_V52 = Object.freeze({
     "v52o.cost_body": "收容所运行成本：{cost}（静态托管，无服务器）。",
     "v52o.limits_title": "局限",
     "v52o.limits_body": "我们尚未与真实收容所工作人员一起测试。离线副本遵循浏览器存储规则，存储空间不足时可能被浏览器清除。",
-    "v52o.back": "返回预览版",
+    "v52o.back": "返回应用",
   }),
 });
 /* eslint-enable */

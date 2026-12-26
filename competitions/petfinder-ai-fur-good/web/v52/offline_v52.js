@@ -1,5 +1,5 @@
 /**
- * v5.2 preview: offline shelter drill and privacy page (offline.html). Trilingual via trV52; the offline
+ * v5.2: offline shelter drill and privacy page (offline.html). Trilingual via trV52; the offline
  * copy is opt-in (sw_v52.js is registered only on a button tap) and can be removed in one tap.
  * Readiness check = every precache_v52.json entry present in the cache + SHA-256 of the cached model bundle
  * equal to the sealed v5.1 pin. Same-origin only; no innerHTML.
