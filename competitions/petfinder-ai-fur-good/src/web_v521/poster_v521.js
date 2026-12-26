@@ -61,6 +61,8 @@ const FORBIDDEN_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/u;
 // No links or contact handles on a share image.
 const LINKISH_RE = /:\/\/|www\.|@|\.com\b|\.my\b/i;
 const DIGIT_RUN_RE = /\d{7}/;
+// Spaces and hyphens are removed before the digit-run check, so "012-345-6789" and "012 345 6789" are refused too.
+const PHONE_JOINER_RE = /[\s-]+/g;
 const DATA_URL_RE = /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -219,7 +221,7 @@ function cleanText(v, what, max, allowEmpty) {
   // silently drop \t \n \r U+2028 U+2029 U+FEFF at the boundaries).
   if (FORBIDDEN_RE.test(v) || FORBIDDEN_RE.test(nfc)) throw new PosterError(`${what}: control or invisible character refused`);
   const s = trimSpaces(nfc);
-  if (LINKISH_RE.test(s) || DIGIT_RUN_RE.test(s)) throw new PosterError(`${what}: links, handles and phone numbers are not allowed`);
+  if (LINKISH_RE.test(s) || DIGIT_RUN_RE.test(s.replace(PHONE_JOINER_RE, ""))) throw new PosterError(`${what}: links, handles and phone numbers are not allowed`);
   if ([...s].length > max) throw new PosterError(`${what}: longer than ${max} characters`);
   if (!allowEmpty && s === "") throw new PosterError(`${what}: empty`);
   return s;
@@ -389,6 +391,8 @@ export function posterLayout(input, lang, size, opts) {
   }
   const pct = Math.floor((v.raisedSen * 100) / v.goalSen);
   const barY = h - margin - 250;
+  // lowest baseline of the top block, taken before any progress-block element is pushed
+  const topMaxY = els.reduce((m, e) => (e.kind === "text" && e.y > m ? e.y : m), 0);
   els.push({ kind: "text", x: margin, y: barY - 70, size: 38, weight: 700, fill: COLORS.ink,
     text: wrapText(fmt(S.goal, { goal: rm(v.goalSen) }), 38, inner, 1)[0] });
   els.push({ kind: "text", x: margin, y: barY - 20, size: 34, weight: 400, fill: COLORS.muted,
@@ -401,8 +405,7 @@ export function posterLayout(input, lang, size, opts) {
     text: wrapText(S.watermark, 28, inner, 1)[0] });
   // geometry invariant: every text baseline stays inside the canvas and above the progress block
   const textEls = els.filter((e) => e.kind === "text");
-  const top = textEls.filter((e) => e.y < barY - 70);
-  const overflow = top.some((e) => e.y > barY - 70 - 40) || textEls.some((e) => e.y > h || textWidth(e.text, e.size) > inner);
+  const overflow = topMaxY > barY - 70 - 40 || textEls.some((e) => e.y > h || textWidth(e.text, e.size) > inner);
   const title = fmt(S.title, { name: v.name, goal: rm(v.goalSen) });
   return { schema: SCHEMA_POSTER, lang, langTag: LANG_TAGS[lang], title, size: key, w, h, overflow,
     photoDataUrl: v.photoDataUrl, elements: els };
@@ -425,6 +428,11 @@ export function renderSvg(layout, opts) {
     if (!isInt(n) || Math.abs(n) > 100000) throw new PosterError("renderSvg: integer geometry required");
     return String(n);
   };
+  // widths, heights, font sizes and the progress fill are never negative
+  const dim = (n) => {
+    if (isInt(n) && n < 0) throw new PosterError("renderSvg: non-negative size required");
+    return num(n);
+  };
   const color = (c) => {
     if (typeof c !== "string" || !/^#[0-9a-f]{6}$/.test(c)) throw new PosterError("renderSvg: #rrggbb colour required");
     return c;
@@ -435,24 +443,24 @@ export function renderSvg(layout, opts) {
   const lng = `lang="${tag}" xml:lang="${tag}"`;
   const tid = titleIdFor(layout, opts);
   const title = escapeXml(layout.title);
-  const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${num(layout.w)}" height="${num(layout.h)}" viewBox="0 0 ${num(layout.w)} ${num(layout.h)}" role="img" aria-labelledby="${tid}" aria-label="${title}" ${lng}>`,
+  const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${dim(layout.w)}" height="${dim(layout.h)}" viewBox="0 0 ${dim(layout.w)} ${dim(layout.h)}" role="img" aria-labelledby="${tid}" aria-label="${title}" ${lng}>`,
     `<title id="${tid}" ${lng}>${title}</title>`];
   for (const e of layout.elements) {
     if (!e || typeof e !== "object") throw new PosterError("renderSvg: element must be an object");
     if (e.kind === "rect") {
-      parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${num(e.w)}" height="${num(e.h)}" fill="${color(e.fill)}"/>`);
+      parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${dim(e.w)}" height="${dim(e.h)}" fill="${color(e.fill)}"/>`);
     } else if (e.kind === "photo") {
-      parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${num(e.w)}" height="${num(e.h)}" rx="24" fill="${color(e.fill)}"/>`);
+      parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${dim(e.w)}" height="${dim(e.h)}" rx="24" fill="${color(e.fill)}"/>`);
       if (e.hasImage && typeof layout.photoDataUrl === "string" && DATA_URL_RE.test(layout.photoDataUrl)) {
-        parts.push(`<image x="${num(e.x)}" y="${num(e.y)}" width="${num(e.w)}" height="${num(e.h)}" preserveAspectRatio="xMidYMid slice" href="${escapeXml(layout.photoDataUrl)}"/>`);
+        parts.push(`<image x="${num(e.x)}" y="${num(e.y)}" width="${dim(e.w)}" height="${dim(e.h)}" preserveAspectRatio="xMidYMid slice" href="${escapeXml(layout.photoDataUrl)}"/>`);
       } else {
         parts.push(`<text x="${num(e.x + Math.floor(e.w / 2))}" y="${num(e.y + Math.floor(e.h / 2))}" font-family="sans-serif" font-size="40" text-anchor="middle" fill="${color(COLORS.muted)}" ${lng}>${escapeXml(String(e.label))}</text>`);
       }
     } else if (e.kind === "text") {
-      parts.push(`<text x="${num(e.x)}" y="${num(e.y)}" font-family="sans-serif" font-size="${num(e.size)}" font-weight="${num(e.weight)}" fill="${color(e.fill)}" ${lng}>${escapeXml(String(e.text))}</text>`);
+      parts.push(`<text x="${num(e.x)}" y="${num(e.y)}" font-family="sans-serif" font-size="${dim(e.size)}" font-weight="${num(e.weight)}" fill="${color(e.fill)}" ${lng}>${escapeXml(String(e.text))}</text>`);
     } else if (e.kind === "bar") {
-      parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${num(e.w)}" height="${num(e.h)}" rx="18" fill="${color(e.fill)}"/>`);
-      parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${num(e.fillW)}" height="${num(e.h)}" rx="18" fill="${color(e.fillColor)}"/>`);
+      parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${dim(e.w)}" height="${dim(e.h)}" rx="18" fill="${color(e.fill)}"/>`);
+      parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${dim(e.fillW)}" height="${dim(e.h)}" rx="18" fill="${color(e.fillColor)}"/>`);
     } else {
       throw new PosterError("renderSvg: unknown element");
     }

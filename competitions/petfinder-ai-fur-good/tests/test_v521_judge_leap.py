@@ -119,6 +119,12 @@ class WriteupMutations(unittest.TestCase):
                                 "Everything runs on the volunteer's own device. Teacher AUC 0.7072.")
         self._fails(moved, "writeup_auc_in_section3")
 
+    def test_n4_single_listing_auc_must_not_lead(self):
+        moved = WRITEUP.replace("Everything runs on the volunteer's own device.",
+                                "Everything runs on the volunteer's own device. Student AUC 0.6954.")
+        self.assertNotEqual(moved, WRITEUP)
+        self._fails(moved, "writeup_auc_in_section3")
+
     def test_held_back_rows(self):
         lines = [ln for ln in WRITEUP.split("\n") if "HOLD_V531_GATE" not in ln]
         self._fails("\n".join(lines), "writeup_held_back_table")
@@ -148,6 +154,48 @@ class WalkthroughMutations(unittest.TestCase):
         self.assertEqual(_status(V.check_walkthrough(WALK.replace("**0** adoption effect", "some adoption effect")),
                                  "walkthrough_disclaimers"), "fail")
 
+    def _mut(self, old, new, name):
+        bad = WALK.replace(old, new, 1)
+        self.assertNotEqual(bad, WALK, old)
+        self.assertEqual(_status(V.check_walkthrough(bad), name), "fail", (old, new))
+
+    def test_m13_pixel_effect_must_be_integer_zero(self):
+        for new in ("false", "0.0", "null", '"0"', "[]"):
+            self._mut('"pixel_edit_effect_pp": 0', '"pixel_edit_effect_pp": ' + new, "walkthrough_json")
+        self._mut('  "pixel_edit_effect_pp": 0,\n', "", "walkthrough_json")
+
+    def test_numeric_bounds_and_labels(self):
+        self._mut('"p100": 0.6089, "label30"', '"p100": 0.5900, "label30"', "walkthrough_json")   # a.p100 < 0.60
+        self._mut('"p100": 0.5298', '"p100": 0.4400', "walkthrough_json")                         # b.p100 < 0.45
+        self._mut('"p100": 0.5298', '"p100": 0.6200', "walkthrough_json")                         # b >= 0.60
+        self._mut('"p30": 0.8130', '"p30": true', "walkthrough_json")
+        self._mut('"p30": 0.8130', '"p30": 1', "walkthrough_json")
+        self._mut('"label100": "61%"', '"label100": "60%"', "walkthrough_json")
+        self._mut('"photos_only": {"overrides": {"PhotoAmt": "3"}, "p30": 0.8010, "p100": 0.5614, "band": "R2"},',
+                  "", "walkthrough_json")
+
+    def test_m11_prose_table_must_quote_json(self):
+        name = "walkthrough_prose_matches_json"
+        self._mut("61% (0.6089) | R3", "99% (0.9900) | R3", name)
+        self._mut("81% (0.8130) | 61%", "81% (0.8131) | 61%", name)
+        self._mut("| 53% (0.5298) | R2", "| 53% (0.5299) | R2", name)
+        self._mut("| 53% (0.5298) | R2", "| 53% (0.5298) | R3", name)
+        self._mut("goal RM250", "goal RM300", name)
+        self._mut("| 0.5614 | -4.7 pp |", "| 0.5614 | -9.7 pp |", name)
+        self._mut("| 0.6112 | +0.2 pp |", "| 0.6112 | -0.2 pp |", name)
+        self._mut("| 0.5563 | -5.3 pp |", "| 0.5564 | -5.3 pp |", name)
+        self._mut("falls by 7.9 percentage points", "falls by 9.9 percentage points", name)
+        self._mut("(0.8130 -> 0.8053)", "(0.8130 -> 0.8000)", name)
+        self._mut("foster care: RM500", "foster care: RM900", name)
+        self._mut("R3: 61% chance", "R3: 71% chance", name)
+        self._mut("53%, band R2", "55%, band R2", name)
+        dup = WALK.replace("| (b) Gaps fixed", "| (a) Copy | x | 81% (0.8130) | 61% (0.6089) | R3 |\n| (b) Gaps fixed", 1)
+        self.assertEqual(_status(V.check_walkthrough(dup), name), "fail")
+        # A JSON value and its 4-decimal quote moved together still fail: the label and the changes no longer agree.
+        both = WALK.replace("0.6089", "0.9900").replace('"label100": "61%"', '"label100": "99%"')
+        self.assertEqual(_status(V.check_walkthrough(both), "walkthrough_json"), "pass")
+        self.assertEqual(_status(V.check_walkthrough(both), name), "fail")
+
 
 class LeakScan(unittest.TestCase):
     RESC = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
@@ -166,13 +214,35 @@ class LeakScan(unittest.TestCase):
             p = os.path.join(d, "train.csv")
             with open(p, "w", encoding="utf-8", newline="") as f:
                 f.write("Type,RescuerID,PetID\n1,%s,%s\n2,%s,zzzzzzzzz\n" % (self.RESC, self.PET, self.RESC))
-            r, pt = V.load_ids(p)
+            r, pt = V.load_ids(p, expect_counts=None)
             self.assertEqual((r, pt), ({self.RESC}, {self.PET, "zzzzzzzzz"}))
+            self.assertEqual(V.load_ids(p, expect_counts=(1, 2)), (r, pt))
             bad = os.path.join(d, "bad.csv")
             with open(bad, "w", encoding="utf-8") as f:
                 f.write("Type,Name\n1,a\n")
             with self.assertRaises(V.Unsafe):
-                V.load_ids(bad)
+                V.load_ids(bad, expect_counts=None)
+
+    def test_m15_empty_or_truncated_train_csv_fails_closed(self):
+        self.assertEqual(V.TRAIN_ID_COUNTS, (5595, 14993))
+        with tempfile.TemporaryDirectory() as d:
+            files = {"header_only.csv": "RescuerID,PetID\n", "empty.csv": "",
+                     "truncated.csv": "Type,RescuerID,PetID\n1,%s,%s\n" % (self.RESC, self.PET)}
+            for name, body in files.items():
+                p = os.path.join(d, name)
+                with open(p, "w", encoding="utf-8", newline="") as f:
+                    f.write(body)
+                with self.assertRaises(V.Unsafe, msg=name):
+                    V.load_ids(p)
+                with self.assertRaises(V.Unsafe, msg=name):
+                    V.verify(str(COMP), p)
+                code, out, err = Cli()._run(["verify", "--repo-root", str(COMP), "--train-csv", p])
+                self.assertEqual((code, out), (2, ""), name)
+                self.assertIn("FAIL_CLOSED", err)
+            with self.assertRaises(V.Unsafe):
+                V.load_ids(os.path.join(d, "truncated.csv"), expect_counts=(1, 2))
+        # An empty id set never passes as 0/0, even when handed to check_leaks directly.
+        self.assertEqual(_status(V.check_leaks({"f": "clean"}, set(), set()), "leak_ids"), "fail")
 
     def test_identity_terms(self):
         home = "/" + "Users" + "/someone/x"
@@ -202,6 +272,50 @@ class PosterSourceMutations(unittest.TestCase):
             self.assertNotEqual(bad, POSTER)
             self.assertEqual(_status(V.check_i3(bad), "i3_parity"), "fail", old)
 
+    def test_m08_escaped_or_unparsed_strings_fail_closed(self):
+        zh_title = 'title: "{name}\u7684\u9886\u517b\u6d77\u62a5'
+        self.assertIn(zh_title, POSTER)
+        for new in ('title: "{name}\\u533b\\u7597', 'title: "{name}\\x41', "title: '{name}\u7684\u9886\u517b\u6d77\u62a5",
+                    "title: `{name}\u7684\u9886\u517b\u6d77\u62a5"):
+            bad = POSTER.replace(zh_title, new, 1)
+            self.assertNotEqual(bad, POSTER)
+            self.assertEqual(_status(V.check_i3(bad), "i3_parity"), "fail", new)
+            self.assertEqual(_status(V.check_i4(bad), "i4_no_staged_wording"), "fail", new)
+            with self.assertRaises(ValueError):
+                V.poster_strings(bad)
+        bad = POSTER.replace('cta: "Ask the shelter to meet me"', "cta: CTA_EN", 1)
+        self.assertNotEqual(bad, POSTER)
+        self.assertEqual(_status(V.check_i3(bad), "i3_parity"), "fail")
+
+    def test_required_keys_present_and_non_empty(self):
+        for key in V.STRING_KEYS:
+            for lang_marker in ("  en: Object.freeze({", "  ms: Object.freeze({", "  zh: Object.freeze({"):
+                start = POSTER.index(lang_marker)
+                seg_end = POSTER.index("}),", start)
+                seg = POSTER[start:seg_end]
+                i = seg.find(" %s: \"" % key)
+                self.assertGreaterEqual(i, 0, (key, lang_marker))
+                j = seg.index('"', i + len(key) + 4)
+                emptied = seg[:i + len(key) + 4] + seg[j:]
+                bad = POSTER[:start] + emptied + POSTER[seg_end:]
+                self.assertEqual(_status(V.check_i3(bad), "i3_parity"), "fail", (key, lang_marker, "empty"))
+                renamed = seg[:i] + " x" + key + seg[i + 1 + len(key):]
+                bad = POSTER[:start] + renamed + POSTER[seg_end:]
+                self.assertEqual(_status(V.check_i3(bad), "i3_parity"), "fail", (key, lang_marker, "missing"))
+
+    def test_m09_drift_scanned_in_every_key(self):
+        cases = (('raised: "Terkumpul setakat ini', 'raised: "Terkumpul untuk rawatan'),
+                 ('cta: "Ask the shelter to meet me"', 'cta: "Ask about medical help"'),
+                 ('watermark: "\u6a21\u62df\u6f14\u793a', 'watermark: "\u6cbb\u7597\u6f14\u793a'),
+                 ('photo: "Foto"', 'photo: "Foto perubatan"'),
+                 ('region: "Adoption poster maker"', 'region: "Treatment poster maker"'),
+                 ('cat: "Kucing"', 'cat: "Kucing rawatan"'),
+                 ('headline: "\u9886\u517b{name}"', 'headline: "\u533b\u836f{name}"'))
+        for old, new in cases:
+            bad = POSTER.replace(old, new, 1)
+            self.assertNotEqual(bad, POSTER, old)
+            self.assertEqual(_status(V.check_i3(bad), "i3_parity"), "fail", new)
+
     def test_i3_metadata(self):
         bad = POSTER.replace("ms: { needsNativeReview: true", "ms: { needsNativeReview: false", 1)
         self.assertEqual(_status(V.check_i3(bad), "i3_native_review_metadata"), "fail")
@@ -215,6 +329,68 @@ class PosterSourceMutations(unittest.TestCase):
         self.assertEqual(_status(V.check_i4(bad), "i4_svg_accessible_name_and_lang"), "fail")
         bad = POSTER.replace('aria-labelledby="${tid}"', "", 1)
         self.assertEqual(_status(V.check_i4(bad), "i4_svg_accessible_name_and_lang"), "fail")
+
+    def test_m06c_svg_root_needs_lang_and_name_together(self):
+        name = "i4_svg_accessible_name_and_lang"
+        root_tail = 'role="img" aria-labelledby="${tid}" aria-label="${title}" ${lng}>`,'
+        self.assertEqual(POSTER.count(root_tail), 1)
+        for new in ('role="img" aria-labelledby="${tid}" aria-label="${title}">`,',
+                    'role="img" aria-labelledby="${tid}" ${lng}>`,',
+                    'aria-labelledby="${tid}" aria-label="${title}" ${lng}>`,',
+                    'role="img" aria-label="${title}" ${lng}>`,'):
+            bad = POSTER.replace(root_tail, new, 1)
+            self.assertEqual(_status(V.check_i4(bad), name), "fail", new)
+        # The attributes moved off the root (into a decoy string elsewhere) do not count.
+        decoy = POSTER.replace(root_tail, 'aria-label="${title}">`,', 1) + (
+            '\nconst decoy = `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="${tid}" '
+            'aria-label="${title}" ${lng}>`;\n')
+        self.assertEqual(_status(V.check_i4(decoy), name), "fail")
+        twice = POSTER + '\nconst again = `<svg xmlns="http://www.w3.org/2000/svg" x role="img" ' \
+            'aria-labelledby="${tid}" aria-label="${title}" ${lng}>`;\n'
+        self.assertEqual(_status(V.check_i4(twice), name), "fail")
+
+    def test_m04b_staged_word_in_writeup_or_walkthrough(self):
+        word = "Pre" + "view"
+        others = {"writeup/WRITEUP_V521_DRAFT.md": WRITEUP, "docs/v521_before_after_walkthrough.md": WALK}
+        self.assertEqual(_status(V.check_i4(POSTER, others), "i4_no_staged_wording"), "pass")
+        for rel in others:
+            bad = dict(others)
+            bad[rel] = others[rel] + "\nA " + word + " build.\n"
+            self.assertEqual(_status(V.check_i4(POSTER, bad), "i4_no_staged_wording"), "fail", rel)
+        self.assertEqual(V.STAGED_SCAN_FILES, ("src/web_v521/poster_v521.js", "writeup/WRITEUP_V521_DRAFT.md",
+                                               "docs/v521_before_after_walkthrough.md"))
+
+    def _verify_copy(self, rel, suffix):
+        """Run verify() on a temporary copy of the competition tree with `suffix` appended to `rel`."""
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("web", "writeup", "docs", "scripts", "src", "tests"):
+                shutil.copytree(str(COMP / sub), os.path.join(d, sub))
+            code, rep = V.verify(d)
+            self.assertEqual([c["check"] for c in rep["checks"] if c["status"] == "fail"], [])
+            with open(os.path.join(d, rel), "a", encoding="utf-8") as f:
+                f.write(suffix)
+            return V.verify(d)
+
+    def test_m04b_verify_scans_writeup_and_walkthrough(self):
+        word = "pre" + "view"
+        for rel in ("writeup/WRITEUP_V521_DRAFT.md", "docs/v521_before_after_walkthrough.md"):
+            code, rep = self._verify_copy(rel, "\nSee the " + word.title() + ".\n")
+            self.assertEqual(code, 1, rel)
+            self.assertEqual(_status(rep["checks"], "i4_no_staged_wording"), "fail", rel)
+
+    def test_m16_verify_refuses_https_and_dynamic_import(self):
+        for suffix in ('\nconst u = "https://evil.example/x";\n', "\nconst m = await import (\"./x.js\");\n"):
+            code, rep = self._verify_copy("src/web_v521/poster_v521.js", suffix)
+            self.assertEqual(code, 1, suffix)
+            self.assertEqual(_status(rep["checks"], "hygiene"), "fail", suffix)
+
+    def test_m12_literal_fill_in_render_svg(self):
+        bad = POSTER.replace('fill="${color(e.fill)}"/>`);', 'fill="#f0e8e0"/>`);', 1)
+        self.assertNotEqual(bad, POSTER)
+        self.assertEqual(V.check_n5(bad)[0][0]["status"], "fail")
+        bad = POSTER.replace("export function renderSvg(", "export function renderSvgOld(", 1)
+        self.assertEqual(V.check_n5(bad)[0][0]["status"], "fail")
+        self.assertEqual(V.render_svg_body(POSTER).count('fill="${color('), 6)
 
     def test_n5_refusals(self):
         bad = POSTER.replace('bar: "#b48563"', 'bar: "#f3d9c4"', 1)
@@ -230,6 +406,10 @@ class PosterSourceMutations(unittest.TestCase):
         self.assertEqual(V.python_hygiene(src), (0, []))
         res = V.check_hygiene({"src/web_v521/poster_v521.js": POSTER + "\nfetch(x)"})
         self.assertEqual(res[0]["status"], "fail")
+        self.assertEqual(V.check_hygiene({"src/web_v521/poster_v521.js": POSTER})[0]["status"], "pass")
+        for extra in ('\n"https://evil.example/x"', "\nimport(x)", "\nimport  (x)", "\nimport\n(x)"):
+            res = V.check_hygiene({"src/web_v521/poster_v521.js": POSTER + extra})
+            self.assertEqual(res[0]["status"], "fail", extra)
 
 
 class LayoutAudit(unittest.TestCase):
@@ -265,6 +445,25 @@ class LayoutAudit(unittest.TestCase):
             res, rows = V.check_layout(d, POSTER)
             self.assertEqual(_status(res, "i5_viewports"), "fail")
             self.assertEqual([r["ok"] for r in rows], [False, False, True])
+
+    def test_n3_unwrapped_table_without_thead_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._copy(d)
+            p = os.path.join(d, "web", "v52", "index.html")
+            with open(p, encoding="utf-8") as f:
+                html = f.read()
+            # inserted before the first table, so a later table's </thead> cannot be borrowed
+            i = html.index('<p id="urgent-status">')
+            for extra in ("<table><tr><td>a</td></tr></table>\n",
+                          "<table><thead><tr><th>a</th><th>b</th><th>c</th></tr></thead></table>\n"):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(html[:i] + extra + html[i:])
+                res, _ = V.check_layout(d, POSTER)
+                self.assertEqual(_status(res, "i5_tables"), "fail", extra)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(html[:i] + "<table><thead><tr><th>a</th></tr></thead></table>\n" + html[i:])
+            res, _ = V.check_layout(d, POSTER)
+            self.assertEqual(_status(res, "i5_tables"), "pass")
 
     def test_geometry_drift_detected(self):
         bad = POSTER.replace("cardPad: { wide: 16, narrow: 12 }", "cardPad: { wide: 16, narrow: 8 }", 1)
@@ -306,7 +505,11 @@ class Cli(unittest.TestCase):
         rep = json.loads(out)
         self.assertEqual(code, 0, rep)
         self.assertLess(rep["max_ms"], 40.0)
+        self.assertLess(rep["wall_max_ms"], 40.0)
         self.assertEqual(rep["kib"], 72)
+        for f in ("check_i3", "check_i4", "check_walkthrough", "walk_prose", "check_hygiene"):
+            self.assertIn(f, rep["per_function_max_ms"])
+            self.assertIn(f, rep["per_function_wall_max_ms"])
 
 
 if __name__ == "__main__":

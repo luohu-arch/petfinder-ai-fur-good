@@ -256,6 +256,36 @@ test("walkthrough: every number re-scored from the live /v52/ code and the froze
   assert.ok(!Object.keys(data.states.b.overrides).some((k) => /pixel|image|photo_?data/i.test(k)));
 });
 
+test("N-2: spaced or hyphenated phone numbers refused; renderSvg refuses negative sizes; top block tracked directly", () => {
+  for (const name of ["012-345-6789", "Tel 012 345 6789", "0123-4567", "01-2-3-4-5-6-7"]) {
+    assert.throws(() => P.posterLayout({ ...BASE, name }, "en", "square", ON), P.PosterError, name);
+  }
+  assert.throws(() => P.posterLayout({ ...BASE, story: "Call 03 2222 3333 today" }, "en", "story", ON), P.PosterError);
+  for (const name of ["Biscuit 2", "Ah Boy 123", "Lucky 12-34"]) {
+    assert.equal(P.posterLayout({ ...BASE, name }, "en", "square", ON).overflow, false, name);
+  }
+  const L = P.posterLayout(BASE, "en", "square", ON);
+  assert.ok(P.renderSvg(L, ON).startsWith("<svg "));
+  const tamper = (fn) => {
+    const copy = JSON.parse(JSON.stringify(L));
+    fn(copy);
+    return copy;
+  };
+  const bar = L.elements.findIndex((e) => e.kind === "bar");
+  const text = L.elements.findIndex((e) => e.kind === "text");
+  for (const fn of [
+    (c) => { c.w = -1080; }, (c) => { c.h = -1; },
+    (c) => { c.elements[0].w = -5; }, (c) => { c.elements[0].h = -5; },
+    (c) => { c.elements[bar].fillW = -10; }, (c) => { c.elements[text].size = -38; },
+  ]) assert.throws(() => P.renderSvg(tamper(fn), ON), P.PosterError);
+  // negative coordinates stay allowed (x/y are positions, not sizes)
+  assert.ok(P.renderSvg(tamper((c) => { c.elements[text].x = -4; }), ON).includes('x="-4"'));
+  const src = fs.readFileSync(rel("src", "web_v521", "poster_v521.js"), "utf8");
+  const body = src.slice(src.indexOf("export function posterLayout("), src.indexOf("const TITLE_ID_RE"));
+  assert.ok(body.indexOf("const topMaxY") >= 0 && body.indexOf("const topMaxY") < body.indexOf("y: barY - 70"));
+  assert.match(body, /const overflow = topMaxY > barY - 70 - 40 \|\|/);
+});
+
 test("isolation: nothing under web/ imports the v5.2.1 poster; the poster has no network or storage API", () => {
   const hits = [];
   const walk = (d) => {

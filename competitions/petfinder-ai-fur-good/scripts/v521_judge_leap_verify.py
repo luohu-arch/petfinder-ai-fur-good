@@ -10,16 +10,21 @@ It reads, and never writes, the v5.2.1 default-off candidate files and the froze
                    bytes), a 50-70 word pilot protocol (stepped, days to adoption, no personal data, shelter-reported),
                    the unchanged bundle bf84f90a4bc8 and the synthetic-examples disclaimer.
   walkthrough      docs/v521_before_after_walkthrough.md carries the composite disclaimer, 0 pixel-edit effect and a
-                   parseable machine-checked JSON block (tests/test_v521_poster.mjs re-scores it on the live bundle).
+                   parseable machine-checked JSON block (integer 0 pixel-edit effect, p30/p100 bounds, labels), and
+                   its prose tables quote exactly those JSON values (tests/test_v521_poster.mjs re-scores the JSON on
+                   the live bundle).
   leaks            0 of the 5,595 RescuerIDs and 0 of the 14,993 PetIDs as substrings of any new file (with
-                   --train-csv), and always 0 e-mail addresses, home-directory paths and commercial-identity terms.
+                   --train-csv, which must hold exactly 5,595 / 14,993 distinct ids or exit 2), and always 0 e-mail
+                   addresses, home-directory paths and commercial-identity terms.
   i3_parity        the poster's EN / BM / ZH funding line is a care fund in all three languages, with no narrow
-                   medical or treatment wording; BM and ZH are marked needsNativeReview in metadata only.
+                   medical or treatment wording in any key of any language; every required key is present and
+                   non-empty, and an escape or unparsed value fails closed; BM and ZH are marked needsNativeReview in
+                   metadata only.
   i4_a11y          the SVG root is role="img" with a localised <title id> named by aria-labelledby, root and every
-                   <text> carry lang and xml:lang, the mount container label is localised, and the file never uses
-                   the staged-release word that the v5.2 preflight forbids.
+                   <text> carry lang and xml:lang, the mount container label is localised, and neither the poster
+                   nor the Writeup draft nor the walkthrough uses the staged-release word the v5.2 preflight forbids.
   n5_contrast      exact WCAG 2.1 relative-luminance ratios of the poster colours: track on page >= 3.0:1 (1.4.11),
-                   fill on track and every text pair >= 4.5:1.
+                   fill on track and every text pair >= 4.5:1; renderSvg takes every fill from color(...).
   i5_layout        offline deterministic layout audit at 360x800, 390x844 and 1440x900 from the shipped /v52/
                    stylesheets (breakpoints, paddings, grid minimums, fixed widths, wrapped tables) and the poster's
                    PAGE_GEOMETRY; this is an offline check, not a measurement on a real phone.
@@ -28,14 +33,14 @@ It reads, and never writes, the v5.2.1 default-off candidate files and the froze
   preflight        with the three sealed kits, scripts/v52_launch_preflight.py (imported, run in-process) still
                    exits 5 HOLD_H0_AND_H1 with 65 pass / 2 warn / 0 fail.
   hygiene          the new Python files contain 0 assert statements and import no process, socket or HTTP module;
-                   the poster module uses no network API.
+                   the poster module uses no network API, http(s) URL or dynamic import().
 
   v521_judge_leap_verify.py verify --repo-root <competitions/petfinder-ai-fur-good> [--train-csv <train.csv>]
         [--item458-kit <dir> --item429-kit <dir> --item446-kit <dir>] [--out <new.json>]
   v521_judge_leap_verify.py redos [--kib 72]
 
 Exit codes: 0 every check ran and passed; 1 a check failed; 2 bad command line or unreadable input; 3 no check
-failed but some did not run (no --train-csv or no kits). `redos` exits 0 when every scanner stays under 40 ms CPU.
+failed but some did not run (no --train-csv or no kits). `redos` exits 0 when every scanner stays under 40 ms CPU and wall (best of 3 per probe, worst probe).
 """
 
 from __future__ import annotations
@@ -179,7 +184,7 @@ def check_writeup(text):
     # Teacher/student AUC belongs in section 3, not in the header, opening or walkthrough sections.
     early = "\n".join(s[0] + "\n" + s[1] for s in secs[:3])
     auc_sec = [i for i, s in enumerate(secs) if "0.7072" in s[1]]
-    auc_ok = "0.7072" not in early and "0.7038" not in early and auc_sec[:1] == [3]
+    auc_ok = all(a not in early for a in ("0.7072", "0.7038", "0.6954")) and auc_sec[:1] == [3]
     res.append(_check("writeup_auc_in_section3", auc_ok, "teacher AUC 0.7072 in section index %s" % auc_sec))
     held = [s for s in secs if fold(s[0]).startswith("4. tried and held back")]
     if held:
@@ -234,27 +239,117 @@ def check_walkthrough(text):
     except ValueError as e:
         return [_check("walkthrough_json", False, str(e))]
     st = data.get("states") if isinstance(data, dict) else None
-    ok = (isinstance(st, dict) and data.get("schema") == "furgood-v521-walkthrough/1"
-          and data.get("bundle_sha256_12") == "bf84f90a4bc8" and data.get("pixel_edit_effect_pp") == 0
-          and data.get("claim") == WALK_CLAIM and st.get("a", {}).get("band") == "R3"
-          and st.get("b", {}).get("band") == "R2" and st.get("b", {}).get("overrides", {}).get("PhotoAmt") == "3"
-          and st.get("a", {}).get("overrides") == {})
-    res = [_check("walkthrough_json", ok, "%d states, a=%s -> b=%s" % (
-        len(st) if isinstance(st, dict) else 0,
-        st.get("a", {}).get("band") if isinstance(st, dict) else None,
-        st.get("b", {}).get("band") if isinstance(st, dict) else None))]
+    if not isinstance(st, dict) or not all(isinstance(st.get(k), dict) for k in WALK_STATES):
+        return [_check("walkthrough_json", False, "states %s missing or not objects" % (WALK_STATES,)),
+                _check("walkthrough_prose_matches_json", False, "not checked: no states")]
+    a, b = st["a"], st["b"]
+    pixel = data.get("pixel_edit_effect_pp")
+    probs_ok = all(_is_prob(st[k].get(f)) for k in WALK_STATES for f in ("p30", "p100"))
+    bounds_ok = probs_ok and a["p100"] >= 0.60 and 0.45 <= b["p100"] < 0.60 and b["p100"] < a["p100"]
+    labels_ok = probs_ok and all(st[k].get(lab) == _pct_label(st[k][p]) for k in ("a", "b")
+                                 for lab, p in (("label30", "p30"), ("label100", "p100")))
+    ok = (data.get("schema") == "furgood-v521-walkthrough/1"
+          and data.get("bundle_sha256_12") == "bf84f90a4bc8" and type(pixel) is int and pixel == 0
+          and data.get("claim") == WALK_CLAIM and a.get("band") == "R3"
+          and b.get("band") == "R2" and isinstance(b.get("overrides"), dict)
+          and b["overrides"].get("PhotoAmt") == "3" and a.get("overrides") == {}
+          and bounds_ok and labels_ok)
+    res = [_check("walkthrough_json", ok, "%d states, a=%s -> b=%s, pixel_edit_effect_pp %r, bounds %s, labels %s" % (
+        len(st), a.get("band"), b.get("band"), pixel, bounds_ok, labels_ok))]
+    res.append(_check_walk_prose(text, st, probs_ok))
     prose = [WALK_CLAIM in ft, "photo **count**" in text, "**0** adoption effect from pixel edits" in text,
              "bf84f90a4bc8" in text]
     res.append(_check("walkthrough_disclaimers", all(prose), "composite/count/0-pixel/bundle = %s" % prose))
     return res
 
 
+WALK_STATES = ("a", "photos_only", "health_only", "health_described", "b")
+
+
+def _is_prob(v):
+    return type(v) is float and 0.0 < v < 1.0
+
+
+def _pct_label(p):
+    return "%d%%" % int(p * 100 + 0.5)
+
+
+def _pp_close(cell, value, suffix):
+    """`cell` is a signed one-decimal number (then `suffix`) within 0.06 of `value`, with the same sign."""
+    m = re.fullmatch(r"([+-])(\d{1,2}\.\d)" + re.escape(suffix), cell or "")
+    if not m:
+        return False
+    got = float(m.group(2)) * (1 if m.group(1) == "+" else -1)
+    return abs(got - value) <= 0.06 and (got > 0) == (value > 0)
+
+
+def _table_row(text, prefix):
+    """The single Markdown table row that starts with `prefix`, split into stripped cells (None unless exactly one)."""
+    rows = [ln for ln in text.split("\n") if ln.startswith(prefix)]
+    if len(rows) != 1:
+        return None
+    return [c.strip() for c in rows[0].strip().strip("|").split("|")]
+
+
+def _check_walk_prose(text, st, probs_ok):
+    """The prose tables quote exactly the formatted JSON values (labels, p30/p100 to 4 places, goals, bands)."""
+    if not probs_ok:
+        return _check("walkthrough_prose_matches_json", False, "not checked: p30/p100 are not probabilities")
+    a, b = st["a"], st["b"]
+    bad = []
+    for key, prefix in (("a", "| (a) "), ("b", "| (b) ")):
+        s = st[key]
+        cells = _table_row(text, prefix)
+        want = ["%s (%.4f)" % (s.get("label30"), s["p30"]), "%s (%.4f)" % (s.get("label100"), s["p100"])]
+        if cells is None or len(cells) != 5 or cells[2:4] != want or not cells[4].startswith(str(s.get("band"))):
+            bad.append("row %s: want %s / %s" % (key, want, s.get("band")))
+    c_row = _table_row(text, "| (c) ")
+    if c_row is None or "goal %s" % b.get("goal") not in c_row[1]:
+        bad.append("row c: want goal %s" % b.get("goal"))
+    for key, prefix in (("photos_only", "| Photos 1 -> 3 only "), ("health_only", "| Vaccination and deworming recorded, "),
+                        ("health_described", "| Vaccination and deworming recorded and described "),
+                        ("b", "| All of state (b) ")):
+        cells = _table_row(text, prefix)
+        # The JSON keeps 4 decimals and the page rounds the exact live change to 0.1 pp, so the quoted change
+        # must agree with the JSON values to within that rounding (0.06 pp), with the same sign.
+        delta = (st[key]["p100"] - a["p100"]) * 100
+        if (cells is None or len(cells) != 3 or cells[1] != "%.4f" % st[key]["p100"]
+                or not _pp_close(cells[2], delta, " pp")):
+            bad.append("edit %s: want %.4f / %+.1f pp" % (key, st[key]["p100"], delta))
+    flat = " ".join(text.split())
+    drop = (a["p100"] - b["p100"]) * 100
+    m = re.search(r"falls by (\d{1,2}\.\d) percentage points " + re.escape("(%.4f -> %.4f)" % (a["p100"], b["p100"])), flat)
+    if not m or not _pp_close("-" + m.group(1), -drop, ""):
+        bad.append("drop: want %.1f percentage points (%.4f -> %.4f)" % (drop, a["p100"], b["p100"]))
+    for phrase in ("(%.4f -> %.4f)" % (a["p30"], b["p30"]), "foster care: %s" % a.get("goal"),
+                   "%s chance of a 100+ day wait" % a.get("label100"), "%s, band %s" % (b.get("label100"), b.get("band"))):
+        if phrase not in flat:
+            bad.append("phrase %r" % phrase)
+    return _check("walkthrough_prose_matches_json", not bad, "mismatches %s" % bad)
+
+
 # ------------------------------------------------------------------------------------------- leaks
 
-def load_ids(train_csv):
+TRAIN_ID_COUNTS = (5595, 14993)  # distinct RescuerID, distinct PetID in the competition train.csv
+
+
+def load_ids(train_csv, expect_counts=TRAIN_ID_COUNTS):
+    """Distinct RescuerIDs and PetIDs. With expect_counts (the default for `verify`), an empty, truncated or
+    padded file is refused (Unsafe, exit 2) unless it holds exactly that many distinct ids of each kind; pass
+    expect_counts=None only for small synthetic fixtures."""
+    rescuers, pets = _read_ids(train_csv)
+    if expect_counts is not None and (len(rescuers), len(pets)) != tuple(expect_counts):
+        raise Unsafe("--train-csv: %d RescuerIDs / %d PetIDs, expected exactly %d / %d" % (
+            len(rescuers), len(pets), expect_counts[0], expect_counts[1]))
+    return rescuers, pets
+
+
+def _read_ids(train_csv):
     data = _read_bytes(train_csv, 64 * 1024 * 1024).decode("utf-8-sig")
     reader = csv.reader(io.StringIO(data))
-    header = next(reader)
+    header = next(reader, None)
+    if header is None:
+        raise Unsafe("--train-csv: empty file")
     try:
         ri, pi = header.index("RescuerID"), header.index("PetID")
     except ValueError:
@@ -318,7 +413,8 @@ def check_leaks(texts, rescuers=None, pets=None):
     if rescuers is not None:
         rh = sum(id_hits(t, rescuers) for t in texts.values())
         ph = sum(id_hits(t, pets) for t in texts.values())
-        res.append(_check("leak_ids", rh == 0 and ph == 0, "RescuerID %d/%d, PetID %d/%d across %d files" % (
+        # An empty id set proves nothing, so it fails rather than passing as "0/0".
+        res.append(_check("leak_ids", rh == 0 and ph == 0 and bool(rescuers) and bool(pets), "RescuerID %d/%d, PetID %d/%d across %d files" % (
             rh, len(rescuers), ph, len(pets), len(texts))))
     else:
         res.append(_check("leak_ids", False, "not run: pass --train-csv", status="not_run"))
@@ -332,25 +428,50 @@ def check_leaks(texts, rescuers=None, pets=None):
 
 # ------------------------------------------------------------------------------------------- poster source
 
-_STR_RE = re.compile(r'\b(headline|goal|title|region|cta): "([^"\\\n]{0,400})"')
+_STR_RE = re.compile(r'\b([A-Za-z]\w{0,23}): "([^"\\\n]{0,400})"')
+_KEY_RE = re.compile(r"\b([A-Za-z]\w{0,23}):[ ]{0,4}(.)")
+STRING_KEYS = ("headline", "goal", "raised", "cta", "watermark", "photo", "title", "region")
+POSTER_LANGS = ("en", "ms", "zh")
+
+
+def strings_block(src):
+    start = src.find("export const STRINGS = deepFreeze({")
+    end = src.find("\n});", start) if start >= 0 else -1
+    if start < 0 or end < 0:
+        raise ValueError("STRINGS table not found")
+    return src[start:end]
 
 
 def poster_strings(src):
-    """{lang: {key: value}} for the STRINGS table of poster_v521.js (source parse, no JS execution)."""
-    start = src.find("export const STRINGS = deepFreeze({")
-    end = src.find("\n});", start)
-    if start < 0 or end < 0:
-        raise ValueError("STRINGS table not found")
-    block = src[start:end]
+    """{lang: {key: value}} for the STRINGS table of poster_v521.js (source parse, no JS execution).
+
+    Fails closed (ValueError) on anything this simple parser could misread: a backslash escape, a single-quoted
+    or template value, a key whose value is not a plain double-quoted string or a nested object, a duplicate
+    language block, or a key outside a language block.
+    """
+    block = strings_block(src)
+    if "\\" in block or "'" in block or "`" in block:
+        raise ValueError("STRINGS table holds an escape, single quote or template literal")
     out = {}
     cur = None
-    for line in block.split("\n"):
+    for line in block.split("\n")[1:]:
         m = re.match(r"^  (en|ms|zh): Object\.freeze\(\{", line)
         if m:
+            if m.group(1) in out:
+                raise ValueError("duplicate STRINGS block %s" % m.group(1))
             cur = m.group(1)
             out[cur] = {}
-        if cur is not None:
-            for k, v in _STR_RE.findall(line):
+            line = line[m.end():]
+        parsed = dict(_STR_RE.findall(line))
+        for k, nxt in _KEY_RE.findall(line):
+            if nxt == "{":
+                continue
+            if nxt != '"' or k not in parsed:
+                raise ValueError("unparsed STRINGS value for key %s" % k)
+        if parsed and cur is None:
+            raise ValueError("STRINGS key outside a language block")
+        for k, v in parsed.items():
+            if cur is not None:
                 out[cur][k] = v
     return out
 
@@ -368,13 +489,17 @@ def check_i3(src):
         s = poster_strings(src)
     except ValueError as e:
         return [_check("i3_parity", False, str(e))]
-    goals = {k: s.get(k, {}).get("goal", "") for k in ("en", "ms", "zh")}
-    drift = sorted({t for l in ("en", "ms", "zh") for key in ("goal", "title") for t in _DRIFT_TERMS
-                    if t in fold(s.get(l, {}).get(key, ""))})
-    ok = (goals["en"] == "Care fund goal: {goal}" and "dana penjagaan" in goals["ms"]
+    goals = {k: s.get(k, {}).get("goal", "") for k in POSTER_LANGS}
+    missing = ["%s.%s" % (l, k) for l in POSTER_LANGS for k in STRING_KEYS if not s.get(l, {}).get(k, "").strip()]
+    extra_langs = sorted(set(s) - set(POSTER_LANGS))
+    # Every value of every language, plus the raw table text, is scanned for narrow medical/treatment wording.
+    folded = [fold(v) for l in s.values() for v in l.values()] + [fold(strings_block(src))]
+    drift = sorted({t for t in _DRIFT_TERMS for v in folded if t in v})
+    ok = (not missing and not extra_langs and goals["en"] == "Care fund goal: {goal}" and "dana penjagaan" in goals["ms"]
           and "\u5173\u7231\u57fa\u91d1" in goals["zh"] and not drift
           and "sebagai haiwan peliharaan" not in src)
-    res = [_check("i3_parity", ok, "goals %s, drift terms %s" % (json.dumps(goals, ensure_ascii=False), drift))]
+    res = [_check("i3_parity", ok, "goals %s, drift terms %s, missing/empty keys %s, extra languages %s" % (
+        json.dumps(goals, ensure_ascii=False), drift, missing, extra_langs))]
     meta_start = src.find("export const STRING_META = deepFreeze({")
     meta = src[meta_start:src.find("\n});", meta_start)] if meta_start >= 0 else ""
     flags = {l: bool(re.search(r"^  %s: \{ needsNativeReview: true\b" % l, meta, re.M)) for l in ("ms", "zh")}
@@ -385,25 +510,40 @@ def check_i3(src):
     return res
 
 
-def check_i4(src):
+# The one <svg ...> root template: role, accessible name and lang/xml:lang must all sit on the root element itself.
+_SVG_ROOT_RE = re.compile(r'`<svg xmlns="http://www\.w3\.org/2000/svg" [^`\n>]{0,400}'
+                          r' role="img" aria-labelledby="\$\{tid\}" aria-label="\$\{title\}" \$\{lng\}>`')
+STAGED_SCAN_FILES = ("src/web_v521/poster_v521.js", "writeup/WRITEUP_V521_DRAFT.md", "docs/v521_before_after_walkthrough.md")
+
+
+def check_i4(src, others=None):
+    """`others` maps further repo-relative paths (the Writeup draft and the walkthrough) to their text; each must
+    also be free of the staged-release word."""
     res = []
-    req = ['role="img" aria-labelledby="${tid}"', 'aria-label="${title}"', '<title id="${tid}" ${lng}>',
+    req = ['<title id="${tid}" ${lng}>',
            'const lng = `lang="${tag}" xml:lang="${tag}"`', 'box.setAttribute("aria-label", STRINGS[l].region)',
            'box.setAttribute("lang", LANG_TAGS[l])', 'zh: "zh-Hans"']
     missing = [r for r in req if r not in src]
+    svg_tpl = src.count("`<svg ")
+    svg_root = len(_SVG_ROOT_RE.findall(src))
+    if not (svg_tpl == svg_root == 1):
+        missing.append("<svg> root with role/aria-labelledby/aria-label/${lng} (templates %d, complete %d)" % (svg_tpl, svg_root))
     text_tpl = src.count("parts.push(`<text ")
     text_lng = len(re.findall(r"parts\.push\(`<text [^`\n]{0,400}\$\{lng\}>", src))
     res.append(_check("i4_svg_accessible_name_and_lang", not missing and text_tpl == text_lng == 2,
                       "missing %s, <text> templates %d with lang %d" % (missing, text_tpl, text_lng)))
-    staged = fold(src).count(_STAGED_WORD)
+    staged_by = {STAGED_SCAN_FILES[0]: fold(src).count(_STAGED_WORD)}
+    for rel, t in sorted((others or {}).items()):
+        staged_by[rel] = fold(t).count(_STAGED_WORD)
+    staged = sum(staged_by.values())
     try:
         regions = {k: v.get("region", "") for k, v in poster_strings(src).items()}
     except ValueError:
         regions = {}
     labels_ok = len(regions) == 3 and all(regions.values()) and len(set(regions.values())) == 3
     res.append(_check("i4_no_staged_wording", staged == 0 and labels_ok,
-                      "staged word x%d in poster_v521.js; localised region labels %s" % (
-                          staged, json.dumps(regions, ensure_ascii=False))))
+                      "staged word per file %s; localised region labels %s" % (
+                          json.dumps(staged_by, sort_keys=True), json.dumps(regions, ensure_ascii=False))))
     return res
 
 
@@ -436,8 +576,21 @@ def check_n5(src):
         return [_check("n5_contrast", False, "colours: %s" % e)], {}
     fails = ["%s/%s" % (f, b) for f, b, m in WCAG_PAIRS if contrast(cols[f], cols[b]) < m]
     old_track = "#f3d9c4" in src
-    return [_check("n5_contrast", not fails and not old_track,
-                   "ratios %s, below minimum %s, old track present %s" % (json.dumps(ratios), fails, old_track))], ratios
+    # Every fill in renderSvg goes through color(...) over COLORS; a literal fill="#..." would bypass the audit.
+    body = render_svg_body(src)
+    literal_fills = len(re.findall(r'fill="(?!\$\{color\()', body)) if body else -1
+    color_fills = body.count('fill="${color(') if body else 0
+    fills_ok = literal_fills == 0 and color_fills >= 6
+    return [_check("n5_contrast", not fails and not old_track and fills_ok,
+                   "ratios %s, below minimum %s, old track present %s, renderSvg fills via color() %d, literal %d" % (
+                       json.dumps(ratios), fails, old_track, color_fills, literal_fills))], ratios
+
+
+def render_svg_body(src):
+    """Source of `export function renderSvg(...) { ... }` up to its closing line, or '' when it is missing."""
+    start = src.find("export function renderSvg(")
+    end = src.find("\n}\n", start) if start >= 0 else -1
+    return src[start:end] if start >= 0 and end >= 0 else ""
 
 
 # ------------------------------------------------------------------------------------------- CSS layout audit
@@ -567,7 +720,11 @@ def check_layout(comp, poster_src):
     for m in re.finditer(r"<table([^>]{0,200})>", html):
         before = html[max(0, m.start() - 60):m.start()]
         if "table-wrap" not in before:
-            head_end = html.find("</thead>", m.end())
+            table_end = html.find("</table>", m.end())
+            head_end = html.find("</thead>", m.end(), table_end) if table_end >= 0 else -1
+            if head_end < 0:
+                unwrapped_cols.append(-1)  # no </thead>: the column count is unknown, so the check fails closed
+                continue
             unwrapped_cols.append(len(re.findall(r"<th[\s>]", html[m.end():head_end])))
     rows = []
     geom_fail = []
@@ -608,7 +765,7 @@ def check_layout(comp, poster_src):
     res = [
         _check("i5_page_shell", order_ok and viewport_ok,
                "viewport meta %s, stylesheet order v5 -> v51 -> v52 %s, breakpoints %s px" % (viewport_ok, order_ok, breakpoints)),
-        _check("i5_tables", wrapped + len(unwrapped_cols) == tables and all(c <= 2 for c in unwrapped_cols),
+        _check("i5_tables", wrapped + len(unwrapped_cols) == tables and all(0 <= c <= 2 for c in unwrapped_cols),
                "%d tables, %d in overflow-x wrappers, unwrapped column counts %s" % (tables, wrapped, unwrapped_cols)),
         _check("i5_viewports", not geom_fail, "overflow at %s; grid minimums %s; fixed widths %s" % (
             geom_fail, [g for _, g in grid_mins], [w for _, _, w in fixed])),
@@ -699,7 +856,8 @@ def python_hygiene(src):
 
 
 _JS_NET = ("fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "importScripts", "child_process",
-           "localStorage", "indexedDB", "http://", "eval(", "new Function(")
+           "localStorage", "indexedDB", "http://", "https://", "import(", "eval(", "new Function(")
+_JS_DYNAMIC_IMPORT_RE = re.compile(r"\bimport\s{0,16}\(")
 
 
 def check_hygiene(texts):
@@ -713,7 +871,10 @@ def check_hygiene(texts):
             ok = ok and a == 0 and not bad
     poster = texts.get("src/web_v521/poster_v521.js", "")
     # The SVG namespace URI is a name, not a request; every other http:// is refused.
-    js_hits = [k for k in _JS_NET if poster.replace('xmlns="http://www.w3.org/2000/svg"', "").count(k)]
+    scrubbed = poster.replace('xmlns="http://www.w3.org/2000/svg"', "")
+    js_hits = [k for k in _JS_NET if scrubbed.count(k)]
+    if _JS_DYNAMIC_IMPORT_RE.search(scrubbed) and "import(" not in js_hits:
+        js_hits.append("import(")
     detail["poster_net_api"] = js_hits
     ok = ok and not js_hits
     res.append(_check("hygiene", ok, json.dumps(detail, sort_keys=True)))
@@ -722,7 +883,7 @@ def check_hygiene(texts):
 
 # ------------------------------------------------------------------------------------------- verify
 
-def verify(comp, train_csv=None, kits=(None, None, None)):
+def verify(comp, train_csv=None, kits=(None, None, None), expect_counts=TRAIN_ID_COUNTS):
     if not os.path.isdir(comp):
         raise Unsafe("--repo-root is not a directory")
     checks = []
@@ -735,10 +896,10 @@ def verify(comp, train_csv=None, kits=(None, None, None)):
     checks += check_walkthrough(texts.get("docs/v521_before_after_walkthrough.md", ""))
     rescuers = pets = None
     if train_csv:
-        rescuers, pets = load_ids(train_csv)
+        rescuers, pets = load_ids(train_csv, expect_counts)
     checks += check_leaks(texts, rescuers, pets)
     checks += check_i3(poster)
-    checks += check_i4(poster)
+    checks += check_i4(poster, {r: texts.get(r, "") for r in STAGED_SCAN_FILES[1:]})
     n5, ratios = check_n5(poster)
     checks += n5
     layout, rows = check_layout(comp, poster)
@@ -764,25 +925,49 @@ def redos_report(kib=72):
         "dots": "a@" + "." * (n - 2), "hex": "0123456789abcdef" * (n // 16), "braces": "{" * n,
         "comment_open": "/*" * (n // 2), "minmax": "minmax(" * (n // 7), "headings": "## x\n" * (n // 5),
         "quotes": 'goal: "' * (n // 7), "pipes": "|" * n, "cjk": "\u5173" * n,
+        "svg_root": '`<svg xmlns="http://www.w3.org/2000/svg" ' * (n // 42),
+        "string_keys": "  en: Object.freeze({ a: " * (n // 26),
+        "table_rows": "| (a) x | 81% (0.8130) |\n" * (n // 26),
+        "falls_by": "falls by 7.9 percentage points " * (n // 31),
+        "json_fence": "```json\n{\"states\": {" + " " * (n - 22) + "\n```",
     }
     ids = {"0123456789abcdef0123456789abcdef", "aBcDeFgHi"}
     fns = {
         "word_count": word_count, "email_hits": email_hits, "identity_hits": identity_hits,
         "id_hits": lambda t: id_hits(t, ids), "sections": sections, "check_writeup": check_writeup,
         "check_walkthrough": check_walkthrough, "css_rules": css_rules, "check_i3": check_i3, "check_i4": check_i4,
-        "check_n5": check_n5,
+        "check_n5": check_n5, "walk_prose": _redos_walk_prose, "check_hygiene": _redos_hygiene,
     }
-    worst = {}
+    worst, worst_wall = {}, {}
     for fname, fn in fns.items():
-        w = 0.0
+        w = ww = 0.0
         for text in probes.values():
-            t0 = time.process_time()
-            fn(text)
-            w = max(w, (time.process_time() - t0) * 1000.0)
+            # best of 3 per probe (scheduler noise), worst over probes (the adversarial input)
+            cpu, wall = [], []
+            for _ in range(3):
+                t0, w0 = time.process_time(), time.perf_counter()
+                fn(text)
+                cpu.append((time.process_time() - t0) * 1000.0)
+                wall.append((time.perf_counter() - w0) * 1000.0)
+            w, ww = max(w, min(cpu)), max(ww, min(wall))
         worst[fname] = round(w, 3)
-    mx = max(worst.values())
-    return (0 if mx < REDOS_LIMIT_MS else 1), {"schema": SCHEMA + "#redos", "kib": kib, "limit_ms": REDOS_LIMIT_MS,
-                                                 "max_ms": mx, "per_function_max_ms": worst}
+        worst_wall[fname] = round(ww, 3)
+    mx, mxw = max(worst.values()), max(worst_wall.values())
+    return (0 if mx < REDOS_LIMIT_MS and mxw < REDOS_LIMIT_MS else 1), {
+        "schema": SCHEMA + "#redos", "kib": kib, "limit_ms": REDOS_LIMIT_MS, "max_ms": mx, "wall_max_ms": mxw,
+        "per_function_max_ms": worst, "per_function_wall_max_ms": worst_wall}
+
+
+_REDOS_STATES = {k: {"p30": 0.8, "p100": 0.6 if k == "a" else 0.5, "label30": "80%", "label100": "60%", "band": "R2",
+                     "goal": "RM250"} for k in WALK_STATES}
+
+
+def _redos_walk_prose(text):
+    return _check_walk_prose(text, _REDOS_STATES, True)
+
+
+def _redos_hygiene(text):
+    return check_hygiene({"src/web_v521/poster_v521.js": text})
 
 
 # ------------------------------------------------------------------------------------------- cli
