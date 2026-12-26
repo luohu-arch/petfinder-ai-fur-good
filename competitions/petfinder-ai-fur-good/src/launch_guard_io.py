@@ -163,6 +163,18 @@ def read_text(path, max_bytes=MAX_FILE_BYTES, what="file"):
         raise Unsafe("%s: not valid UTF-8 at byte %d" % (what, e.start)) from None
 
 
+def canonical_output(path, what="output"):
+    """Item 464 I-4: the real destination of an output path: realpath of its (checked) parent + basename.
+
+    ``/tmp/x`` and ``/private/tmp/x`` give the same answer, so two outputs can be compared before any write.
+    """
+    absolute = check_path(path, what)
+    parent, name = os.path.split(absolute)
+    if name in ("", ".", ".."):
+        raise Unsafe("%s: not a file name" % what)
+    return os.path.join(os.path.realpath(parent), name)
+
+
 def write_new_file(path, data, what="output"):
     """Atomically create ``path`` (never overwriting or following anything) with ``data`` (bytes or str)."""
     if isinstance(data, str):
@@ -362,7 +374,9 @@ def parse_sums(text, what="SHA256SUMS"):
             raise Unsafe("%s: malformed line %d" % (what, i))
         rel = m.group(2)
         check_text(rel, "%s path" % what)
-        if rel.startswith("/") or ".." in rel.split("/"):
+        parts = rel.split("/")
+        # Item 464 N-1: absolute, backslash, '.', '..' and empty components and a self entry are refused here.
+        if rel.startswith("/") or "\\" in rel or any(p in ("", ".", "..") for p in parts) or rel == "SHA256SUMS":
             raise Unsafe("%s: unsafe path on line %d" % (what, i))
         if rel in out:
             raise Unsafe("%s: duplicate path on line %d" % (what, i))

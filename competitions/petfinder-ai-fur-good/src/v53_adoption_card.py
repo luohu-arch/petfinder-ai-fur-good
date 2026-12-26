@@ -295,7 +295,7 @@ def validate_listing(listing):
         for ch in nick:
             if ch not in NICK_CHAR_OK and not unicodedata.category(ch).startswith("L"):
                 raise CardError("nickname may hold letters, spaces, hyphens and apostrophes only")
-        if HEX_RUN_RE.search(nick):
+        if HEX_RUN_RE.search(unicodedata.normalize("NFKC", nick)):  # Item 464 I-5: fullwidth hex too
             raise CardError("nickname looks like an ID (9+ hex characters) and is refused")
         if nick != nick.strip() or "  " in nick:
             raise CardError("nickname has leading, trailing or double spaces")

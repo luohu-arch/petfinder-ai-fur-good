@@ -117,6 +117,34 @@ test("enhanced pixels follow the LUT, alpha is untouched, oversize images are re
   assert.throws(() => C.enhancePreview(10, 10, new Uint8Array(400), "ig_square", { enabled: true, maxPixels: 50 }), /larger/);
 });
 
+test("Item 464 I-5: fullwidth hex nicknames are refused as IDs (NFKC fold, same as Python)", () => {
+  const base = { ...FIX.listings[1] };
+  for (const nick of ["\uff41\uff42\uff43\uff44\uff45\uff46\uff41\uff42\uff43", "\uff21\uff22\uff23\uff24\uff25\uff26\uff21\uff22\uff23"]) {
+    assert.throws(() => C.buildCardSpec({ ...base, nickname: nick }, "en", "ig_square", ON), /ID/);
+  }
+});
+
+test("Item 464 N-2: maxPixels must be an integer in [1, MAX_PIXELS]; the hard cap matches Python (4,000,000)", () => {
+  const img = C.syntheticImage(4, 4, 1);
+  for (const bad of [0, -1, 1.5, NaN, Infinity, "16", 4000001]) {
+    assert.throws(() => C.enhancePreview(4, 4, img, "ig_square", { enabled: true, maxPixels: bad }), /maxPixels/, String(bad));
+  }
+  assert.throws(() => C.enhancePreview(2001, 2001, new Uint8Array(2001 * 2001 * 4), "ig_square", ON), /larger/);
+});
+
+test("Item 464 N-3: bad crops and prototype-inherited listings are refused", () => {
+  const ctx = new Proxy({}, { get: () => () => {}, set: () => true });
+  const spec = FIX.cards[0].spec;
+  const photo = { width: 400, height: 300 };
+  for (const crop of [{ x: 0, y: 0, w: 0, h: 300 }, { x: 0, y: 0, w: 240, h: 0 }, { x: -1, y: 0, w: 10, h: 10 },
+    { x: 0, y: 0, w: 401, h: 300 }, { x: 0.5, y: 0, w: 10, h: 10 }, { x: 0, y: 0, w: NaN, h: 10 }]) {
+    assert.throws(() => C.renderCard(ctx, spec, { enabled: true, photo, crop }), /crop/, JSON.stringify(crop));
+  }
+  assert.throws(() => C.renderCard(ctx, spec, { enabled: true, photo: { width: 0, height: 10 } }), /photo/);
+  const inherited = Object.create({ ...FIX.listings[1] });
+  assert.throws(() => C.buildCardSpec(inherited, "en", "ig_square", ON), /missing/);
+});
+
 test("module source has no network, storage or dynamic-code APIs and no shipped page loads it", () => {
   const src = fs.readFileSync(MOD_PATH, "utf8");
   for (const bad of ["fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "localStorage",

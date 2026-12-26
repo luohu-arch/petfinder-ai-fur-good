@@ -117,7 +117,8 @@ class TestCard(unittest.TestCase):
                dict(BASE, risk_band="R4"), dict(BASE, species="bird"), dict(BASE, gender="x"),
                dict(BASE, nickname="abcdefabc"), dict(BASE, nickname="Bo1"), dict(BASE, nickname=""),
                dict(BASE, nickname="a" * 25), dict(BASE, nickname=" Bo"), dict(BASE, nickname="a\u202eb"),
-               dict(BASE, nickname="a  b"), {k: v for k, v in BASE.items() if k != "state"}, [], "x"]
+               dict(BASE, nickname="a  b"), dict(BASE, nickname="\uff41\uff42\uff43\uff44\uff45\uff46\uff41\uff42\uff43"),
+               {k: v for k, v in BASE.items() if k != "state"}, [], "x"]
         for listing in bad:
             with self.assertRaises(C.CardError, msg=repr(listing)[:60]):
                 C.build_card_spec(listing, "en", "wa_status", enabled=True)
@@ -242,6 +243,40 @@ class TestCli(unittest.TestCase):
                      ["parity-fixture"], []):
             code, _, err = self.cli(*args)
             self.assertEqual(code, 2, (args, err))
+
+    def test_i4_alias_outputs_refused_without_files(self):
+        """Item 464 I-4: /tmp vs /private/tmp style aliases of one destination are refused before any write."""
+        alias = Path(os.path.realpath(self.tmp))
+        self.assertNotEqual(str(alias), str(self.tmp))
+        img = C.synthetic_image(4, 4, 1)
+        rgb = bytearray(4 * 4 * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = img[0::4], img[1::4], img[2::4]
+        ppm = self.tmp / "p.ppm"
+        ppm.write_bytes(b"P6\n4 4\n255\n" + bytes(rgb))
+        code, _, err = self.cli("enhance", "--enable", "--ppm", str(ppm), "--out", str(self.tmp / "x"),
+                                "--out-ppm", str(alias / "x"))
+        self.assertEqual(code, 2, err)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["p.ppm"])
+        mod = _load("t_v53_cli_orphan", SCRIPT)
+
+        def boom(obj):
+            raise mod.gio.Unsafe("simulated report failure")
+
+        mod._dump = boom
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = mod.main(["enhance", "--enable", "--ppm", str(ppm), "--out-ppm", str(self.tmp / "o.ppm")])
+        self.assertEqual(code, 2)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["p.ppm"])
+
+
+class TestDelta1(unittest.TestCase):
+    def test_i5_fullwidth_hex_nickname_refused_as_id(self):
+        for nick in ("\uff41\uff42\uff43\uff44\uff45\uff46\uff41\uff42\uff43", "\uff21\uff22\uff23\uff24\uff25\uff26\uff21\uff22\uff23"):
+            with self.assertRaises(C.CardError) as cm:
+                C.build_card_spec(dict(BASE, nickname=nick), "en", "wa_status", enabled=True)
+            self.assertIn("ID", str(cm.exception))
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ export const FORMATS = Object.freeze({
 const PHOTO_PERMILLE = Object.freeze({ wa_status: 480, ig_story: 480, ig_square: 340, ig_portrait: 400 });
 const MARGIN = 72, BLOCK_GAP = 16, PHOTO_GAP = 40, PHOTO_MIN = 200, PHOTO_STEP = 40;
 const TEXT_SCALES = Object.freeze([100, 85, 72]);
-const MAX_NICKNAME = 24, MAX_AGE_MONTHS = 300, MAX_PIXELS = 12000000, MAX_SIDE = 8192;
+const MAX_NICKNAME = 24, MAX_AGE_MONTHS = 300, MAX_PIXELS = 4000000, MAX_SIDE = 8192;
 const ELLIPSIS = "\u2026";
 
 export const STATES = Object.freeze({
@@ -201,7 +201,7 @@ export function validateListing(listing) {
   if (!listing || typeof listing !== "object" || Array.isArray(listing)) throw new CardError("listing must be an object");
   const extra = Object.keys(listing).filter((k) => !LISTING_KEYS.includes(k)).sort();
   if (extra.length) throw new CardError(`unknown listing fields refused: ${extra.join(", ")}`);
-  const missing = REQUIRED_KEYS.filter((k) => !(k in listing));
+  const missing = REQUIRED_KEYS.filter((k) => !Object.prototype.hasOwnProperty.call(listing, k));
   if (missing.length) throw new CardError(`missing listing fields: ${missing.join(", ")}`);
   if (!["dog", "cat"].includes(listing.species)) throw new CardError("species must be 'dog' or 'cat'");
   if (!isInt(listing.age_months) || listing.age_months < 0 || listing.age_months > MAX_AGE_MONTHS)
@@ -218,7 +218,7 @@ export function validateListing(listing) {
       throw new CardError(`nickname must be 1-${MAX_NICKNAME} characters`);
     for (const ch of chars)
       if (!" -'".includes(ch) && !LETTER_RE.test(ch)) throw new CardError("nickname may hold letters, spaces, hyphens and apostrophes only");
-    if (HEX_RUN_RE.test(nick)) throw new CardError("nickname looks like an ID (9+ hex characters) and is refused");
+    if (HEX_RUN_RE.test(nick.normalize("NFKC"))) throw new CardError("nickname looks like an ID (9+ hex characters) and is refused");
     if (nick !== nick.trim() || nick.includes("  ")) throw new CardError("nickname has leading, trailing or double spaces");
   }
   return listing;
@@ -308,12 +308,20 @@ export function buildCardSpec(listing, lang = "en", format = "wa_status", opts =
 export function renderCard(ctx, spec, opts = {}) {
   requireEnabled(opts, "adoption card");
   if (!spec || spec.schema !== SCHEMA_CARD) throw new CardError("not a v5.3 card spec");
+  let c = null;
+  if (opts.photo) {
+    const pw = opts.photo.width, ph = opts.photo.height;
+    if (!isInt(pw) || !isInt(ph) || pw < 1 || ph < 1) throw new CardError("photo must have positive integer width and height");
+    c = opts.crop || { x: 0, y: 0, w: pw, h: ph };
+    // Item 464 N-3: a crop must be a non-empty integer rectangle inside the photo (no divide by zero).
+    if (![c.x, c.y, c.w, c.h].every(isInt) || c.w < 1 || c.h < 1 || c.x < 0 || c.y < 0 || c.x + c.w > pw || c.y + c.h > ph)
+      throw new CardError("crop must be a non-empty integer rectangle inside the photo");
+  }
   ctx.save();
   ctx.fillStyle = "#fffaf2";
   ctx.fillRect(0, 0, spec.width, spec.height);
   const p = spec.photo;
   if (opts.photo) {
-    const c = opts.crop || { x: 0, y: 0, w: opts.photo.width, h: opts.photo.height };
     const scale = Math.max(p.w / c.w, p.h / c.h);
     const sw = Math.floor(p.w / scale), sh = Math.floor(p.h / scale);
     const sx = c.x + Math.floor((c.w - sw) / 2), sy = c.y + Math.floor((c.h - sh) / 2);
@@ -439,7 +447,14 @@ export function compositionCrop(width, height, cx, cy, aspect) {
 export function enhancePreview(width, height, rgba, target = "ig_portrait", opts = {}) {
   requireEnabled(opts, "photo enhance");
   if (!Object.prototype.hasOwnProperty.call(FORMATS, target)) throw new CardError(`target must be one of ${Object.keys(FORMATS).sort().join(", ")}`);
-  checkImage(width, height, rgba, opts.maxPixels || MAX_PIXELS);
+  // Item 464 N-2: same 4,000,000-pixel cap as the Python twin; a caller may only lower it.
+  let maxPixels = MAX_PIXELS;
+  if (opts.maxPixels !== undefined) {
+    if (!isInt(opts.maxPixels) || opts.maxPixels < 1 || opts.maxPixels > MAX_PIXELS)
+      throw new CardError(`maxPixels must be an integer in [1, ${MAX_PIXELS}]`);
+    maxPixels = opts.maxPixels;
+  }
+  checkImage(width, height, rgba, maxPixels);
   const hist = luminanceHistogram(rgba);
   const params = exposureParams(hist);
   const lut = buildLut(params.lo, params.hi, params.gamma);

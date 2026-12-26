@@ -126,12 +126,14 @@ def main(argv=None):
     if a.cmd != "parity-fixture" and a.enable is not True:
         sys.stderr.write("v5.3 %s is off by default; pass --enable\n" % a.cmd)
         return 3
+    written = []
     try:
+        # Item 464 I-4: canonical destinations (/tmp == /private/tmp) are compared before anything is written.
         outs = [x for x in (a.out, getattr(a, "out_ppm", None)) if x]
-        absolute = [gio.check_path(x, "output") for x in outs]
-        if len(set(absolute)) != len(absolute):
+        canon = [gio.canonical_output(x, "output") for x in outs]
+        if len(set(canon)) != len(canon):
             raise gio.Unsafe("--out and --out-ppm must differ")
-        for x in absolute:
+        for x in canon:
             if os.path.lexists(x):
                 raise gio.Unsafe("output already exists (outputs are never overwritten)")
         if a.cmd == "card":
@@ -142,6 +144,7 @@ def main(argv=None):
             report = card.enhance_preview(w, h, rgba, a.target, enabled=True)
             if a.out_ppm:
                 gio.write_new_file(a.out_ppm, to_ppm(w, h, card.apply_lut(rgba, report["lut"])))
+                written.append(gio.canonical_output(a.out_ppm))
         else:
             report = card.parity_fixture()
         text = _dump(report)
@@ -155,6 +158,11 @@ def main(argv=None):
         sys.stderr.write("ERROR: %s\n" % ex)
         return 1
     except (gio.Unsafe, OSError, UnicodeError, RecursionError) as ex:
+        for p in written:  # no orphan output on exit 2
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
         sys.stderr.write("FAIL_CLOSED: %s: %s\n" % (type(ex).__name__, ex))
         return 2
 

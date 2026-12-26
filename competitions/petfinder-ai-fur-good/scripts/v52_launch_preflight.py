@@ -47,6 +47,7 @@ import os
 import re
 import sys
 import types
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -144,7 +145,25 @@ V51_PINS = (
     ("v51/v51_engine.js", 5611, "7335e5b4186299437be6e2a23ea31031d6b9019e212d372e60fed0a178530a0b"),
 )
 
+#: Non-documentation files (competition-relative) changed in 11b49a27979a..HEAD: the v5.2 app and its tests and
+#: tools (11b49a27979a..fb9a08d6fccb, from `git diff --name-only`, *.md excluded) and the files this branch adds.
+NON_DOC_SINCE_ROLLBACK = (
+    "scripts/build_v52_preview.py", "scripts/check_writeup_v52.py", "scripts/v53_shelter_ops.py",
+    "scripts/verify_v52_chrome.mjs", "src/v53_shelter_ops.py", "tests/test_check_writeup_v52.py",
+    "tests/test_v53_shelter_ops.py", "tests/test_web_v52.mjs",
+    "web/v52/app_v52.js", "web/v52/evidence_v52.js", "web/v52/i18n_v52_app.js", "web/v52/index.html",
+    "web/v52/offline.html", "web/v52/offline_v52.js", "web/v52/precache_v52.json", "web/v52/styles_v52.css",
+    "web/v52/sw_v52.js",
+    "scripts/v52_launch_preflight.py", "scripts/v53_adoption_card.py", "src/launch_guard_io.py",
+    "src/v53_adoption_card.py", "src/web_v53/adoption_card_v53.js", "tests/fixtures/v53_card_parity.json",
+    "tests/test_gate3_v52_launch_v53.py", "tests/test_v52_launch_preflight.py", "tests/test_v53_adoption_card.py",
+    "tests/test_web_v53.mjs",
+)
+
 # ---------------------------------------------------------------------------------------------- patterns
+#: Item 464 I-1: matched on NFKC-folded, lower-cased Writeup text.
+KAGGLE_CODE_RE = re.compile(r"https://www\.kaggle\.com/code/[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_-]{1,100}")
+DOCS_ONLY_RE = re.compile(r"later\s{1,4}commits\s{1,4}(?:are\s{1,4})?docs?\s{1,4}only")
 #: All bounded and linear (no nested quantifiers over overlapping classes).
 YOUTU_BE_RE = re.compile(r"\Ahttps://youtu\.be/([A-Za-z0-9_-]{11})\Z")
 COMMIT_RE = re.compile(r"\A[0-9a-f]{12,40}\Z")
@@ -161,7 +180,7 @@ HEXRUN_B_RE = re.compile(rb"[0-9a-fA-F]{9,}")
 HOME_RE = re.compile(re.escape("/" + "Users" + "/") + "|" + re.escape("/" + "home" + "/") + "|" + re.escape("~" + "/"))
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}")
 ALLOWED_EMAIL = "72773552+luohu-arch@users.noreply.github.com"
-#: Whole words only, so camelCase identifiers such as setUpWork are not counted.
+#: Whole words only, so a term embedded in a longer camelCase identifier is not counted.
 IDENTITY_RE = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join((
     "xu" + "luohu", "fiv" + "err", "up" + "work", "con" + r"tra\.com", "xian" + "yu", "go" + "ofish"))
     + r")(?![A-Za-z0-9])|" + "闲" + "鱼", re.I)
@@ -302,12 +321,17 @@ def gate_writeup(rows, root, urls):
     g = "writeup_v52"
     path = _join(root, WRITEUP_REL)
     raw = gio.read_bytes(path, 262_144, "WRITEUP_V52.md")
-    rows.add(g, "writeup_sha256_unchanged", hashlib.sha256(raw).hexdigest() == WRITEUP_SHA256,
-             hashlib.sha256(raw).hexdigest()[:12])
+    digest = hashlib.sha256(raw).hexdigest()
+    # The fb9a08d6fccb Writeup is known; a later launch-prep edit (e.g. the line-5 fix) is allowed and is then
+    # judged by the content gates below and by the sha-pinned checker, so this row only warns.
+    rows.add(g, "writeup_sha256_known", digest == WRITEUP_SHA256,
+             digest[:12] if digest == WRITEUP_SHA256 else "%s (edited since fb9a08d6fccb; content gates apply)"
+             % digest[:12], warn=True)
     try:
         text = raw.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         raise Unsafe("WRITEUP_V52.md: not UTF-8") from None
+    gate_docs_only_claim(rows, root, text)
     for ph in (PLACEHOLDER_VIDEO, PLACEHOLDER_COMMIT, PLACEHOLDER_KEYS):
         rows.add(g, "placeholder_once:" + ph, text.count(ph) == 1, text.count(ph))
     header = "\n".join(text.split("\n")[:8])
@@ -320,6 +344,24 @@ def gate_writeup(rows, root, urls):
     rows.add(g, "header_keeps_v51_video", ("https://youtu.be/" + V51_VIDEO_ID) in header, V51_VIDEO_ID)
     rows.add(g, "no_stale_launch_claims", not STALE_RE.search(text), "0")
     return text
+
+
+def gate_docs_only_claim(rows, root, text):
+    """Item 464 I-1: the Writeup must not say "later commits docs only" while code changed after the bundle.
+
+    Pure stdlib (no git): NON_DOC_SINCE_ROLLBACK lists the non-documentation files that changed in
+    11b49a27979a..HEAD; any of them present under --repo-root proves the claim false, and the gate fails.
+    """
+    g = "writeup_v52"
+    folded = unicodedata.normalize("NFKC", text).lower()
+    claim = DOCS_ONLY_RE.search(folded)
+    present = [rel for rel in NON_DOC_SINCE_ROLLBACK if os.path.lexists(_join(root, rel))]
+    ok = claim is None or not present
+    detail = ("no docs-only claim" if claim is None else
+              "line says 'later commits docs only' but %d non-doc files changed in %s..HEAD (e.g. %s); "
+              "update WRITEUP_V52.md line 5 in a launch-prep commit" % (len(present), ROLLBACK_COMMIT[:12],
+                                                                        ", ".join(present[:3])))
+    rows.add(g, "no_false_docs_only_claim", ok, detail)
 
 
 def load_checker(root):
@@ -353,6 +395,10 @@ def gate_filled(rows, root, text, commit, key_count, video_url):
     if video_url is None:
         rows.add(g, "checker_launched_mode", False, "needs H1 YouTube URL", warn=True)
         return None
+    # Item 464 N-4: no default commit; the filled Writeup must name the pushed launch HEAD.
+    if not rows.add(g, "code_commit_given", commit is not None,
+                    commit if commit is not None else "pass --code-commit <pushed launch HEAD>"):
+        return None
     filled = fill_writeup(text, commit, key_count, video_url)
     try:
         rep = checker.evaluate(filled, launched=True)
@@ -364,9 +410,21 @@ def gate_filled(rows, root, text, commit, key_count, video_url):
     return filled
 
 
-def gate_kaggle(rows, root, kit446, publish_446):
+def writeup_notebook_urls(text):
+    """Every Kaggle code URL in the Writeup header (first 8 lines), in order."""
+    header = "\n".join(text.split("\n")[:8])
+    return KAGGLE_CODE_RE.findall(header)
+
+
+def gate_kaggle(rows, root, kit446, publish_446, text, urls):
     g = "kaggle_notebook"
-    rows.add(g, "writeup_and_video_notebook_agree", True, CPU_NOTEBOOK.rsplit("/", 1)[1])
+    # Item 464 I-3: computed from both surfaces, never assumed.
+    found = writeup_notebook_urls(text)
+    card = urls.get("cpu_notebook")
+    agree = found == [CPU_NOTEBOOK] and card == CPU_NOTEBOOK
+    rows.add(g, "writeup_and_video_notebook_agree", agree,
+             "writeup=%s card=%s" % (",".join(u.rsplit("/", 1)[1] for u in found) or "none",
+                                     card.rsplit("/", 1)[1] if isinstance(card, str) else None))
     raw = gio.read_bytes(_join(root, NOTEBOOK_REL), 4 << 20, "v5.1 CPU notebook")
     rows.add(g, "local_notebook_sha256", hashlib.sha256(raw).hexdigest() == NOTEBOOK_SHA256,
              hashlib.sha256(raw).hexdigest()[:12])
@@ -398,7 +456,11 @@ def gate_kaggle(rows, root, kit446, publish_446):
             info = zf.getinfo(member)
         except KeyError:
             info = None
-        if info is not None and info.file_size <= MAX_ZIP_MEMBER:
+        if info is None:
+            stale.append("zip lacks web/v52/i18n_v52_app.js")
+        elif info.file_size > MAX_ZIP_MEMBER or info.compress_size > MAX_ZIP_MEMBER:
+            stale.append("zip web/v52/i18n_v52_app.js larger than %d bytes" % MAX_ZIP_MEMBER)
+        else:
             data = zf.read(info)
             if hashlib.sha256(data).hexdigest() != dict((r, s) for r, _, s in V52_PINS)["v52/i18n_v52_app.js"]:
                 stale.append("zip web/v52 differs from fb9a08d6fccb")
@@ -438,7 +500,7 @@ def run_preflight(a):
     urls = gate_video(rows, a.item458_kit)
     gate_pages(rows, root)
     text = gate_writeup(rows, root, urls)
-    gate_kaggle(rows, root, a.item446_kit, a.publish_kit446_v52_artefacts)
+    gate_kaggle(rows, root, a.item446_kit, a.publish_kit446_v52_artefacts, text, urls)
     h0_ok, h0_detail = check_h0(a.owner_audio_signoff)
     h1_ok, h1_detail, _vid = check_h1(a.youtube_url)
     filled = gate_filled(rows, root, text, a.code_commit, a.key_count, a.youtube_url if h1_ok else None)
@@ -477,8 +539,10 @@ def run_rollback(a):
         {"id": "R-0", "when": "before push", "do": "nothing to undo; /v51/ stays the live release",
          "cmd": "git rev-parse origin/main"},
         {"id": "R-1", "when": "after push, /v52/ regression",
-         "do": "point the Writeup and the app badge back to /v51/; /v51/, /v5/ and / were never changed",
-         "cmd": "git revert --no-edit <launch-commit>  # never force-push"},
+         "do": "revert every commit since the live v5.1 docs commit so the tree equals %s again (this removes "
+         "/v52/; /v51/, /v5/ and / were never changed)" % ROLLBACK_COMMIT[:12],
+         "cmd": "git revert --no-edit %s..HEAD  # never force-push" % ROLLBACK_COMMIT,
+         "verify": "git diff --stat %s HEAD  # expect empty" % ROLLBACK_COMMIT},
         {"id": "R-2", "when": "Writeup", "do": "paste the saved v5.1 Writeup (%s) and set the Media Gallery "
          "video back to https://youtu.be/%s" % (WRITEUP_V51_REL, V51_VIDEO_ID)},
         {"id": "R-3", "when": "YouTube", "do": "set the v5.2 video (MP4 %s) to Private; keep the v5.1 video "
@@ -518,6 +582,12 @@ def load_ids(train_csv):
 def scan_blob(data, rescuers, pets, text_file):
     """Count exact RescuerID / PetID hits (sliding windows over hex runs) and, for text, identity leaks."""
     hits = {"rescuer_id": 0, "pet_id": 0, "home_path": 0, "email": 0, "identity_term": 0}
+    text = None
+    if text_file:
+        # Item 464 I-5: NFKC folds fullwidth Latin letters and digits to ASCII (ASCII itself is unchanged), so
+        # fullwidth-encoded IDs and terms are found too; the ID windows then run over the folded text.
+        text = unicodedata.normalize("NFKC", data.decode("utf-8", errors="replace"))
+        data = text.encode("utf-8")
     for m in HEXRUN_B_RE.finditer(data):
         run = m.group(0).decode("ascii").lower()
         n = len(run)
@@ -528,8 +598,7 @@ def scan_blob(data, rescuers, pets, text_file):
         for i in range(n - 8):
             if run[i:i + 9] in pets:
                 hits["pet_id"] += 1
-    if text_file:
-        text = data.decode("utf-8", errors="replace")
+    if text is not None:
         hits["home_path"] = len(HOME_RE.findall(text))
         hits["email"] = sum(1 for e in EMAIL_RE.findall(text) if e != ALLOWED_EMAIL)
         hits["identity_term"] = len(IDENTITY_RE.findall(text))
@@ -639,7 +708,8 @@ def build_parser():
     f.add_argument("--item446-kit", action=_Once, type=_path_arg, default=None)
     f.add_argument("--owner-audio-signoff", action=_Once, type=_text_arg, default=None)
     f.add_argument("--youtube-url", action=_Once, type=_text_arg, default=None)
-    f.add_argument("--code-commit", action=_Once, type=_commit_arg, default=ITEM457_COMMIT[:12])
+    f.add_argument("--code-commit", action=_Once, type=_commit_arg, default=None,
+                   help="the pushed launch HEAD that fills [[PENDING_V52_CODE_COMMIT]] (required for LAUNCH_GO)")
     f.add_argument("--key-count", action=_Once, type=_key_count_arg, default=KEY_COUNT)
     f.add_argument("--publish-kit446-v52-artefacts", action=_Once, nargs=0, default=False)
     f.add_argument("--out", action=_Once, type=_path_arg, default=None)
@@ -655,11 +725,12 @@ def build_parser():
 
 
 def _outputs(a):
+    """Item 464 I-4: compare canonical destinations (/tmp and /private/tmp are the same place) before any write."""
     outs = [p for p in (getattr(a, "out", None), getattr(a, "filled_writeup_out", None)) if p]
-    absolute = [gio.check_path(p, "output") for p in outs]
-    if len(set(absolute)) != len(absolute):
+    canon = [gio.canonical_output(p, "output") for p in outs]
+    if len(set(canon)) != len(canon):
         raise Unsafe("--out and --filled-writeup-out must differ")
-    for p in absolute:
+    for p in canon:
         if os.path.lexists(p):
             raise Unsafe("output already exists (outputs are never overwritten)")
 
@@ -679,6 +750,7 @@ def main(argv=None):
         a = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     except SystemExit as e:
         return 2 if e.code not in (0, None) else 0
+    written = []
     try:
         _outputs(a)
         if a.cmd == "pins":
@@ -688,6 +760,7 @@ def main(argv=None):
             if a.filled_writeup_out:
                 if code == 0 and filled is not None:
                     gio.write_new_file(a.filled_writeup_out, filled)
+                    written.append(gio.canonical_output(a.filled_writeup_out))
                     report["filled_writeup"] = os.path.basename(a.filled_writeup_out)
                 else:
                     report["filled_writeup"] = None
@@ -698,6 +771,11 @@ def main(argv=None):
         _emit(report, a.out)
         return code
     except (Unsafe, OSError, UnicodeError, csv.Error, zipfile.BadZipFile, RecursionError) as e:
+        for p in written:  # no orphan output on exit 2
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
         sys.stderr.write("FAIL_CLOSED: %s: %s\n" % (type(e).__name__, e))
         return 2
 

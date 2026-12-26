@@ -36,6 +36,9 @@ ENV.pop("PYTHONWARNINGS", None)
 
 FAKE_MP4 = b"\x00\x00\x00\x18ftypmp42synthetic-test-mp4" * 64
 GOOD_URL = "https://youtu.be/AbCdEfGhIj0"
+LAUNCH_COMMIT = "7c36f0e1dc9c"
+FALSE_CLAIM = "(bundle unchanged since v5.1 `bb04c28c3c21`; later commits docs only)"
+FIXED_CLAIM = "(model bundle `bf84f90a4bc8` unchanged since v5.1 `bb04c28c3c21`)"
 
 
 def _sha(b):
@@ -92,8 +95,18 @@ class Base(unittest.TestCase):
             code = self.pf.main(list(args))
         return code, out.getvalue(), err.getvalue()
 
-    def preflight(self, *extra, root=None):
-        return self.run_main("preflight", "--repo-root", str(root or COMP), "--item458-kit", str(self.kit), *extra)
+    def preflight(self, *extra, root=None, commit=True):
+        """Default root: a copy of this checkout whose Writeup line 5 no longer claims "docs only" (I-1)."""
+        if root is None:
+            root = self.fixed_root()
+        if commit and "--youtube-url" in extra and "--code-commit" not in extra:
+            extra = extra + ("--code-commit", LAUNCH_COMMIT)
+        return self.run_main("preflight", "--repo-root", str(root), "--item458-kit", str(self.kit), *extra)
+
+    def fixed_root(self):
+        if getattr(self, "_fixed", None) is None:
+            self._fixed = self.copy_repo(fixed=True)
+        return self._fixed
 
     def cli(self, *args):
         p = subprocess.run([sys.executable, "-B", str(SCRIPT)] + list(args), capture_output=True, text=True,
@@ -101,12 +114,18 @@ class Base(unittest.TestCase):
         self.assertNotIn("Traceback", p.stderr)
         return p.returncode, p.stdout, p.stderr
 
-    def copy_repo(self):
-        dst = self.tmp / "repo"
+    def copy_repo(self, fixed=False, name="repo"):
+        """Copy the surfaces (web/v52 is non-doc code changed since 11b49a27979a, so the I-1 gate applies)."""
+        dst = self.tmp / name
         for rel in ([p for p, _, _ in self.pf.V52_PINS] + [p for p, _, _ in self.pf.V51_PINS]):
             _write(dst / "web" / rel, (COMP / "web" / rel).read_bytes())
         for rel in (self.pf.WRITEUP_REL, self.pf.WRITEUP_V51_REL, self.pf.CHECKER_REL, self.pf.NOTEBOOK_REL):
             _write(dst / rel, (COMP / rel).read_bytes())
+        if fixed:
+            p = dst / self.pf.WRITEUP_REL
+            text = p.read_text(encoding="utf-8")
+            self.assertEqual(text.count(FALSE_CLAIM), 1)
+            p.write_text(text.replace(FALSE_CLAIM, FIXED_CLAIM), encoding="utf-8")
         return dst
 
 
@@ -154,7 +173,7 @@ class TestHumanGates(Base):
         text = out_md.read_text(encoding="utf-8")
         self.assertNotIn("[[PENDING_", text)
         self.assertEqual(text.count(GOOD_URL), 1)
-        self.assertIn("fb9a08d6fccb", text)
+        self.assertIn("commit `%s`" % LAUNCH_COMMIT, text)
         self.assertIn("402-key", text)
         self.assertEqual(_sha((COMP / self.pf.WRITEUP_REL).read_bytes()), before)
 
@@ -251,10 +270,12 @@ class TestSurfaces(Base):
         self.assertEqual(code, 0)
         gates = {r["gate"] for r in rep["rows"]}
         self.assertEqual(gates, {"youtube_video", "pages_v52", "writeup_v52", "kaggle_notebook"})
-        self.assertTrue(all(r["status"] == "pass" for r in rep["rows"]))
+        # The only non-pass row is the advisory: line 5 had to be edited, so the Writeup differs from its pin.
+        self.assertEqual([r["check"] for r in rep["rows"] if r["status"] != "pass"], ["writeup_sha256_known"])
+        self.assertEqual(rep["counts"]["fail"], 0)
 
     def test_stale_banner_fails(self):
-        root = self.copy_repo()
+        root = self.copy_repo(fixed=True, name="r2")
         p = root / "web" / "v52" / "i18n_v52_app.js"
         p.write_text(p.read_text(encoding="utf-8").replace(
             "The earlier version stays live at {path} for rollback",
@@ -267,7 +288,7 @@ class TestSurfaces(Base):
         self.assertIn("banner_rollback_wording_3_languages", failed)
 
     def test_writeup_change_fails(self):
-        root = self.copy_repo()
+        root = self.copy_repo(fixed=True, name="r2")
         p = root / self.pf.WRITEUP_REL
         p.write_text(p.read_text(encoding="utf-8").replace("/v52/", "/v53/", 1), encoding="utf-8")
         code, out, _ = self.preflight("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL,
@@ -275,7 +296,7 @@ class TestSurfaces(Base):
         self.assertEqual(code, 1)
 
     def test_rollback_target_drift_fails(self):
-        root = self.copy_repo()
+        root = self.copy_repo(fixed=True, name="r2")
         with open(root / "web" / "v51" / "index.html", "ab") as f:
             f.write(b" ")
         code, out, _ = self.preflight(root=root)
@@ -304,7 +325,7 @@ class TestSurfaces(Base):
         args = ("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL, "--item446-kit", str(kit))
         code, out, _ = self.preflight(*args)
         self.assertEqual(code, 0, out)
-        self.assertEqual(json.loads(out)["counts"]["warn"], 1)
+        self.assertEqual(json.loads(out)["counts"]["warn"], 2)  # stale kit 446 + edited-Writeup advisory
         code, _, _ = self.preflight(*args, "--publish-kit446-v52-artefacts")
         self.assertEqual(code, 1)
 
@@ -341,7 +362,7 @@ class TestScan(Base):
 
     def test_identity_terms_whole_words_only(self):
         d = self.tmp / "ident"
-        _write(d / "a.js", b"function setUpWork() { return startUpWork; }\n")
+        _write(d / "a.js", ("function setUp" + "Work() { return startUp" + "Work; }\n").encode())
         code, _, _ = self.run_main("scan", "--train-csv", str(self.train), "--path", str(d))
         self.assertEqual(code, 0)
         _write(d / "b.md", ("hired on " + "Up" + "work and " + "~" + "/notes\n").encode())
@@ -397,6 +418,141 @@ class TestCli(Base):
             GIO.write_new_file(str(link), "y")
         self.assertEqual(target.read_text(), "x")
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir() if p.name.startswith(("o.json.", "l.json."))), [])
+
+
+class TestDelta1(Base):
+    """Dedicated regressions for the Item 464 blind-review findings I-1..I-5 and N-1..N-5."""
+
+    H = property(lambda self: ("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL))
+
+    def failed(self, out):
+        return {r["check"] for r in json.loads(out)["rows"] if r["status"] == "fail"}
+
+    # I-1 ---------------------------------------------------------------------------------------------------
+    def test_i1_real_checkout_false_docs_only_claim_fails_closed(self):
+        out_md = self.tmp / "filled.md"
+        code, out, _ = self.preflight(*self.H, "--filled-writeup-out", str(out_md), root=COMP)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no_false_docs_only_claim", self.failed(out))
+        self.assertNotEqual(json.loads(out)["verdict"], "LAUNCH_GO")
+        self.assertFalse(out_md.exists())
+
+    def test_i1_unfixed_copy_fails_and_fixed_copy_goes(self):
+        code, out, _ = self.preflight(*self.H, root=self.copy_repo(name="unfixed"))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.failed(out), {"no_false_docs_only_claim"})
+        code, out, _ = self.preflight(*self.H)
+        self.assertEqual(code, 0, out)
+        rows = {r["check"]: r["status"] for r in json.loads(out)["rows"]}
+        self.assertEqual(rows["no_false_docs_only_claim"], "pass")
+        self.assertEqual(rows["writeup_sha256_known"], "warn")
+
+    def test_i1_fullwidth_and_spaced_claims_detected(self):
+        for claim in ("later commits are docs only", "ｌａｔｅｒ ｃｏｍｍｉｔｓ ｄｏｃｓ ｏｎｌｙ", "Later  Commits  Doc  Only"):
+            rows = self.pf.Rows()
+            self.pf.gate_docs_only_claim(rows, str(self.fixed_root()), "x (%s) y" % claim)
+            self.assertEqual([r["status"] for r in rows.rows], ["fail"], claim)
+
+    def test_i1_claim_true_when_no_non_doc_file_present(self):
+        empty = self.tmp / "docs_only"
+        _write(empty / "README.md", b"x\n")
+        rows = self.pf.Rows()
+        self.pf.gate_docs_only_claim(rows, str(empty), "later commits docs only")
+        self.assertEqual([r["status"] for r in rows.rows], ["pass"])
+
+    # I-2 ---------------------------------------------------------------------------------------------------
+    def test_i2_rollback_reverts_full_range(self):
+        code, out, _ = self.run_main("rollback", "--repo-root", str(COMP))
+        self.assertEqual(code, 0)
+        r1 = {s["id"]: s for s in json.loads(out)["plan"]}["R-1"]
+        self.assertIn("git revert --no-edit 11b49a27979a6cf1efd2c1dba9defa20dfc0e754..HEAD", r1["cmd"])
+        self.assertIn("git diff --stat 11b49a27979a6cf1efd2c1dba9defa20dfc0e754 HEAD", r1["verify"])
+
+    # I-3 ---------------------------------------------------------------------------------------------------
+    def test_i3_card_notebook_mismatch_fails_agree(self):
+        urls = {"live_v52": self.pf.LIVE_V52, "live_v51": self.pf.LIVE_V51, "source": self.pf.SOURCE_URL,
+                "cpu_notebook": "https://www.kaggle.com/code/someone/other-notebook"}
+        self.build_kit(pin_overrides={"public_urls_on_closing_card": urls})
+        code, out, _ = self.preflight(*self.H)
+        self.assertEqual(code, 1)
+        self.assertIn("writeup_and_video_notebook_agree", self.failed(out))
+
+    def test_i3_second_writeup_notebook_fails_agree(self):
+        root = self.copy_repo(fixed=True, name="r3")
+        p = root / self.pf.WRITEUP_REL
+        lines = p.read_text(encoding="utf-8").split("\n")
+        lines[4] += " · https://www.kaggle.com/code/someone/other-notebook"
+        p.write_text("\n".join(lines), encoding="utf-8")
+        code, out, _ = self.preflight(*self.H, root=root)
+        self.assertEqual(code, 1)
+        self.assertIn("writeup_and_video_notebook_agree", self.failed(out))
+
+    def _kit446(self, members):
+        import zipfile
+        kit = self.tmp / "kit446"
+        if kit.exists():
+            shutil.rmtree(kit)
+        _write(kit / "pins.py", 'RC_COMMIT = "%s"\nMP4_SHA256 = "%s"\n' % (self.pf.ITEM457_COMMIT, self.pf.MP4_SHA256))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for name, data in members.items():
+                zf.writestr(name, data)
+        _write(kit / "out" / "petfinder-fur-good-v52-src.zip", buf.getvalue())
+        sums = "".join("%s  %s\n" % (_sha((kit / r).read_bytes()), r)
+                       for r in ("out/petfinder-fur-good-v52-src.zip", "pins.py")).encode()
+        _write(kit / "SHA256SUMS", sums)
+        self.pf.ITEM446_SUMS = _sha(sums)
+        self.pf.ITEM446_ENTRIES = 2
+        return kit
+
+    def test_i3_kit446_missing_or_oversized_member_refused(self):
+        member = "competitions/petfinder-ai-fur-good/web/v52/i18n_v52_app.js"
+        for members, reason in (({"other.txt": "x"}, "zip lacks"), ({member: "x" * 64}, "larger than")):
+            self.pf.MAX_ZIP_MEMBER = 32
+            kit = self._kit446(members)
+            code, out, _ = self.preflight(*self.H, "--item446-kit", str(kit), "--publish-kit446-v52-artefacts")
+            self.assertEqual(code, 1, out)
+            self.assertIn(reason, out)
+
+    # I-4 ---------------------------------------------------------------------------------------------------
+    def test_i4_tmp_alias_outputs_refused_without_files(self):
+        alias = Path(os.path.realpath(self.tmp))
+        self.assertNotEqual(str(alias), str(self.tmp))  # mkdtemp lives under a symlinked OS root on macOS
+        code, _, err = self.preflight(*self.H, "--out", str(self.tmp / "x.json"),
+                                      "--filled-writeup-out", str(alias / "x.json"))
+        self.assertEqual(code, 2, err)
+        self.assertFalse((self.tmp / "x.json").exists())
+
+    def test_i4_failure_after_filled_write_leaves_no_orphan(self):
+        out_md = self.tmp / "filled.md"
+
+        def boom(report, out):
+            raise self.pf.Unsafe("simulated report failure")
+
+        self.pf._emit = boom
+        code, _, err = self.preflight(*self.H, "--filled-writeup-out", str(out_md))
+        self.assertEqual(code, 2, err)
+        self.assertFalse(out_md.exists())
+        self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith("filled")], [])
+
+    # I-5 ---------------------------------------------------------------------------------------------------
+    def test_i5_scan_folds_fullwidth(self):
+        train = self.tmp / "train.csv"
+        _write(train, "Name,RescuerID,PetID\nA,%s,%s\n" % ("ab" * 16, "1a2b3c4d5"))
+        d = self.tmp / "fw"
+        fw = "".join(chr(ord(c) + 0xFEE0) for c in "1a2b3c4d5")
+        _write(d / "a.md", ("id " + fw + " and hired on " + "".join(chr(ord(c) + 0xFEE0) for c in "Up" + "work")
+                            + "\n").encode())
+        code, out, _ = self.run_main("scan", "--train-csv", str(train), "--path", str(d))
+        rep = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual((rep["hits"]["pet_id"], rep["hits"]["identity_term"]), (1, 1))
+
+    # N-1 / N-4 ---------------------------------------------------------------------------------------------
+    def test_n4_go_requires_code_commit(self):
+        code, out, _ = self.preflight(*self.H, commit=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("code_commit_given", self.failed(out))
 
 
 class TestGuardIO(unittest.TestCase):
@@ -467,6 +623,19 @@ class TestGuardIO(unittest.TestCase):
                     "%s  a\n%s  a\n" % ("0" * 64, "1" * 64), "%s  a\u202e\n" % ("0" * 64)):
             with self.assertRaises(GIO.Unsafe, msg=bad[:10]):
                 GIO.parse_sums(bad)
+
+    def test_n1_parse_sums_rejects_odd_paths(self):
+        z = "0" * 64
+        for rel in ("a\\b", "./a", "a//b", "a/./b", "a/", "SHA256SUMS", "x/../y"):
+            with self.assertRaises(GIO.Unsafe, msg=rel):
+                GIO.parse_sums("%s  %s\n" % (z, rel))
+
+    def test_i4_canonical_output_folds_aliases(self):
+        real = os.path.realpath(self.tmp)
+        self.assertEqual(GIO.canonical_output(str(self.tmp / "o.json")), os.path.join(real, "o.json"))
+        self.assertEqual(GIO.canonical_output(os.path.join(real, "o.json")), os.path.join(real, "o.json"))
+        with self.assertRaises(GIO.Unsafe):
+            GIO.canonical_output("/")
 
 
 if __name__ == "__main__":
