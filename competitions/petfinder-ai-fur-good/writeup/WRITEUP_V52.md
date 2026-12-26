@@ -2,7 +2,7 @@
 
 > Demo video: [[PENDING_V52_VIDEO_URL]] (v5.1 video: https://youtu.be/rQQIAKekwXc)
 > Live app: https://luohu-arch.github.io/petfinder-ai-fur-good/v52/ (`/v51/`, `/v5/` and the site root stay live, unchanged, for rollback)
-> Code: `luohu-arch/petfinder-ai-fur-good`, commit `[[PENDING_V52_CODE_COMMIT]]` (bundle unchanged since v5.1 `bb04c28c3c21`; later commits docs only) · MIT code, CC BY 4.0 text · academic entry
+> Code: `luohu-arch/petfinder-ai-fur-good`, commit `[[PENDING_V52_CODE_COMMIT]]` (model bundle `bf84f90a4bc8` unchanged since v5.1 `bb04c28c3c21`) · MIT code, CC BY 4.0 text · academic entry
 > Kaggle notebook (CPU, 0 GPU, rebuilds the bundle): https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro
 
 ## 1. Problem and who acts

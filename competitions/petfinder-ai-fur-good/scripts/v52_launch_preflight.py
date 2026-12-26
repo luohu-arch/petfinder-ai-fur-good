@@ -7,13 +7,16 @@ they say the same thing:
   Pages /v52/      the 9 web/v52 files pinned at the Item 457 head fb9a08d6fccb, VERSION 5.2, the rollback banner
                    pointing at /v51/ in all three languages, no stale "not deployed" / "judged version stays"
                    wording, 28 offline files, the bundle bf84f90a4bc8 and the 27 /v51/ rollback pins.
-  Kaggle notebook  the notebook WRITEUP_V52.md links equals the one on the video's closing card; the local copy
-                   parses as strict JSON and names the bundle. The sealed Item 446 v5.2 dataset/notebook were built
-                   from the older RC 98bddabe2d60 and are reported as stale (fail only if you say you will publish
-                   them with --publish-kit446-v52-artefacts).
-  WRITEUP_V52.md   byte-pinned (e9031e4d5e4d), each of the three placeholders exactly once, header links equal the
-                   video closing-card URLs; the filled text must pass the sha-pinned check_writeup_v52.py in
-                   launched mode.
+  Kaggle notebook  the one canonical notebook is the public v5.1 CPU notebook (Item 473 I-4): it is the only
+                   Kaggle code URL in the Writeup and in docs/v52_launch_card.md, and it equals the one on the
+                   video's closing card; the local copy parses as strict JSON and names the bundle. The sealed
+                   Item 446 v5.2 dataset/notebook were built from the older RC 98bddabe2d60 with the old banner;
+                   they are superseded by the `stage` output (Item 473 I-2) and are a hard failure with
+                   --publish-kit446-v52-artefacts.
+  WRITEUP_V52.md   byte-pinned (97dedcfb770a, line 5 "model bundle bf84f90a4bc8 unchanged since v5.1", Item 473
+                   I-3; the superseded e9031e4d5e4d is refused), each of the three placeholders exactly once,
+                   header links equal the video closing-card URLs; the filled text must pass the sha-pinned
+                   check_writeup_v52.py in launched mode.
   YouTube video    the sealed Item 458 v1.1.0 kit (SHA256SUMS 0c757cf55a38, 29 entries, exact file set, every entry
                    re-hashed), MP4 ecbeb7cb2e03 and its launch_pin_v10.json (all machine gates true).
 
@@ -29,8 +32,19 @@ Exit codes: 0 launch GO; 1 a machine gate failed; 2 bad command line or unsafe i
         [--item429-kit <kit>] [--item446-kit <kit>] [--owner-audio-signoff ecbeb7cb2e03]
         [--youtube-url https://youtu.be/<id>] [--code-commit <12-40 hex>] [--key-count 402]
         [--publish-kit446-v52-artefacts] [--out <new.json>] [--filled-writeup-out <new.md>]
+  v52_launch_preflight.py stage     --repo-root <competitions/petfinder-ai-fur-good> --out-zip <new.zip>
+        [--out <new.json>]
   v52_launch_preflight.py rollback  --repo-root <competitions/petfinder-ai-fur-good> [--out <new.json>]
   v52_launch_preflight.py scan      --train-csv <train.csv> --path <file-or-dir> [--path ...] [--out <new.json>]
+
+The pinned values form the successor pin set of the sealed Item 446 v1.1.0 kit (Item 473 I-1): RC 98bddabe2d60 ->
+fb9a08d6fccb, MP4 707a92c7775b -> ecbeb7cb2e03, video kit ace0ea99109b -> Item 458 v1.1.0 0c757cf55a38, Writeup
+e9031e4d5e4d -> 97dedcfb770a. The launch commit cannot pin itself; it is passed with --code-commit and must not be
+the live v5.1 commit, the superseded RC or a commit of the RC lineage whose Writeup line 5 is still false.
+
+`stage` writes a deterministic launch staging zip (stored, fixed timestamps) of the pinned web/v52 tree, the
+bundle, the Writeup and the canonical v5.1 CPU notebook, then re-reads it and checks the /v51/ rollback banner in
+three languages and zero preview or stale wording. v5.3 files are never staged (v5.3 stays default-off).
 
 Nothing here pushes, deploys, uploads or opens a connection; the rollback command prints a plan for the owner.
 """
@@ -90,8 +104,27 @@ PLACEHOLDER_VIDEO = "[[PENDING_V52_VIDEO_URL]]"
 PLACEHOLDER_COMMIT = "[[PENDING_V52_CODE_COMMIT]]"
 PLACEHOLDER_KEYS = "[[PENDING_V52_KEY_COUNT]]"
 
+#: Item 473 I-1: the zero-contradiction RC lineage. The Item 457 head, then the launch-preflight commits whose
+#: Writeup line 5 still said "later commits docs only". The launch commit descends from them and is given with
+#: --code-commit (a commit cannot pin its own hash).
+RC_LINEAGE = (ITEM457_COMMIT, "7c36f0e1dc9c36eb9a92d86a79a316ab44088b26",
+              "f77461eeaa5327ff3a9f7321a9a0d3869c7cbdf0")
+#: The superseded Item 446 v1.1.0 pins (pins.py) and outputs; read-only history, never launchable.
+ITEM446_RC_COMMIT = "98bddabe2d60ba0664371a75de170c4e6e320dd3"
+ITEM429_MP4_SHA256 = "707a92c7775b37759dce47b12f7a5a6b365eb849c99d452e0d47fa43475afbc8"
+ITEM446_ZIP_SHA256 = "7e57a97d8253adf41f8c593f9579568198cc4973214315153a090cecaa28a1af"
+ITEM446_NOTEBOOK_SHA256 = "561f769fc56566f909d294e457189f7be34091b4b4255a4ae3a76a1e3d458050"
+#: No [[PENDING_V52_CODE_COMMIT]] fill may name these: live v5.1, the superseded RC, or the pre-fix lineage.
+NON_LAUNCH_COMMITS = (ROLLBACK_COMMIT, ITEM446_RC_COMMIT) + RC_LINEAGE
+
 WRITEUP_REL = "writeup/WRITEUP_V52.md"
-WRITEUP_SHA256 = "e9031e4d5e4d5b74e9ada871636d55e19c59bbd99badb2127e917913b12fcb2b"
+#: Item 473 I-3: line 5 reads "(model bundle `bf84f90a4bc8` unchanged since v5.1 `bb04c28c3c21`)".
+WRITEUP_SHA256 = "97dedcfb770a03d6becd702c066949cb5db5553c2488b069962c98e4259f3a19"
+WRITEUP_WORDS = 1484
+#: The fb9a08d6fccb Writeup whose line 5 is false at the launch commit.
+SUPERSEDED_WRITEUP_SHA256 = "e9031e4d5e4d5b74e9ada871636d55e19c59bbd99badb2127e917913b12fcb2b"
+LINE5_CLAIM = "(model bundle `bf84f90a4bc8` unchanged since v5.1 `bb04c28c3c21`)"
+LAUNCH_CARD_REL = "docs/v52_launch_card.md"
 WRITEUP_V51_REL = "writeup/WRITEUP_V51.md"
 CHECKER_REL = "scripts/check_writeup_v52.py"
 CHECKER_SHA256 = "ecfe5151bedfdaa94a855bef6a3fa5a19f00d4451eff69117b04fa3d0376fcc7"
@@ -160,6 +193,24 @@ NON_DOC_SINCE_ROLLBACK = (
     "tests/test_web_v53.mjs",
 )
 
+#: Item 473 I-1: the successor pin set of the sealed Item 446 v1.1.0 kit, as (name, superseded, current).
+SUCCESSOR_PINS = (
+    ("rc_commit", ITEM446_RC_COMMIT, ITEM457_COMMIT),
+    ("mp4_sha256", ITEM429_MP4_SHA256, MP4_SHA256),
+    ("owner_audio_signoff", ITEM429_MP4_SHA256[:12], H0_SIGNOFF),
+    ("video_kit_sha256sums", ITEM429_SUMS, ITEM458_SUMS),
+    ("writeup_sha256", SUPERSEDED_WRITEUP_SHA256, WRITEUP_SHA256),
+)
+
+#: Item 473 I-2: the launch staging zip (stored, so the bytes are the same on every Python and zlib).
+STAGE_SCHEMA = "petfinder-v52-launch-staging/1"
+STAGE_PREFIX = "competitions/petfinder-ai-fur-good/"
+STAGE_DATE = (1980, 1, 1, 0, 0, 0)
+#: The staged zip from the pinned inputs above (same bytes on Python 3.9, 3.12 and 3.13).
+STAGE_ZIP_SHA256 = "a2fe02195812563aac4bfa4d39119da724b0f27abe24b852f93229bf565b087a"
+STAGE_ZIP_BYTES = 389_961
+STAGE_COMMENT = b"petfinder-v52-launch-staging/1 rollback=/v51/ supersedes item446 zip 7e57a97d8253"
+
 # ---------------------------------------------------------------------------------------------- patterns
 #: Item 464 I-1: matched on NFKC-folded, lower-cased Writeup text.
 KAGGLE_CODE_RE = re.compile(r"https://www\.kaggle\.com/code/[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_-]{1,100}")
@@ -173,6 +224,14 @@ VERSION_RE = re.compile(r'export const VERSION = "([0-9.]{1,8})";')
 BANNER_CALL = 't("v52.preview_banner", { path: "/v51/" })'
 BANNER_KEY_RE = re.compile(r'"v52\.preview_banner": "([^"\\\n]{1,200})"')
 ROLLBACK_WORDS = ("rollback", "pemulihan", "回退")
+#: Item 473 I-2: user-visible "preview" wording in EN/BM/ZH (key names and element ids are not visible text).
+PREVIEW_WORD_RE = re.compile(r"preview|pratonton|预览|預覽", re.I)
+#: Anywhere in a file (keys and ids never contain these): the old banner phrases in all three languages.
+PREVIEW_ANYWHERE_RE = re.compile(r"preview\s{1,4}build|pratonton|预览|預覽", re.I)
+I18N_VALUE_RE = re.compile(r'^\s{0,16}"[A-Za-z0-9_.]{1,80}": "((?:[^"\\\n]|\\.){0,2000})",?\s{0,4}$', re.M)
+TAG_RE = re.compile(r"<[^<>]{0,8192}>")
+#: The Kaggle notebook and dataset slugs Item 446 assumed would go public; this launch links neither (I-4).
+NON_CANONICAL_KAGGLE_SLUGS = ("petfinder-v52-cpu-repro", "petfinder-fur-good-v52-src")
 PIN_RC_RE = re.compile(r'RC_COMMIT = "([0-9a-f]{40})"')
 PIN_MP4_RE = re.compile(r'MP4_SHA256 = "([0-9a-f]{64})"')
 HEXRUN_B_RE = re.compile(rb"[0-9a-fA-F]{9,}")
@@ -278,6 +337,40 @@ def gate_video(rows, kit):
     return urls
 
 
+#: web-relative files whose wording is checked (stale launch claims everywhere, visible "preview" in i18n values
+#: and HTML text).
+WORDING_FILES = ("v52/i18n_v52_app.js", "v52/index.html", "v52/offline.html", "v52/offline_v52.js",
+                 "v52/evidence_v52.js", "v52/app_v52.js")
+
+
+def visible_preview_hits(rel, text):
+    """User-visible "preview" wording: i18n string values and HTML text (not keys or ids), plus the old banner
+    phrases anywhere in the file."""
+    hits = [rel + ":" + m for m in PREVIEW_ANYWHERE_RE.findall(text)]
+    if rel.endswith("i18n_v52_app.js"):
+        visible = I18N_VALUE_RE.findall(text)
+    elif rel.endswith(".html"):
+        visible = [TAG_RE.sub(" ", text)]
+    else:
+        return hits
+    return hits + [rel + ":" + m for v in visible for m in PREVIEW_WORD_RE.findall(v)]
+
+
+def wording_rows(rows, g, texts):
+    """Rollback banner in 3 languages, 0 stale launch claims, 0 visible preview wording (Item 473 I-2)."""
+    banners = BANNER_KEY_RE.findall(texts.get("v52/i18n_v52_app.js", ""))
+    ok = len(banners) == 3 and all("{path}" in b for b in banners) and all(
+        any(w in b for b in banners) for w in ROLLBACK_WORDS)
+    rows.add(g, "banner_rollback_wording_3_languages", ok, "%d banners" % len(banners))
+    stale, preview = [], []
+    for rel in WORDING_FILES:
+        text = texts.get(rel, "")
+        stale += [rel + ":" + s for s in STALE_RE.findall(text)]
+        preview += visible_preview_hits(rel, text)
+    rows.add(g, "no_stale_launch_claims", not stale, ";".join(stale[:4]) or "0")
+    rows.add(g, "no_visible_preview_wording", not preview and len(banners) == 3, ";".join(preview[:4]) or "0")
+
+
 def gate_pages(rows, root):
     g = "pages_v52"
     web = _join(root, "web")
@@ -287,17 +380,8 @@ def gate_pages(rows, root):
     m = VERSION_RE.search(app)
     rows.add(g, "version_5_2", bool(m) and m.group(1) == "5.2", m.group(1) if m else None)
     rows.add(g, "banner_points_at_v51", BANNER_CALL in app, "/v51/")
-    i18n = gio.read_text(_join(web, "v52/i18n_v52_app.js"), 1 << 20, "i18n_v52_app.js")
-    banners = BANNER_KEY_RE.findall(i18n)
-    ok = len(banners) == 3 and all("{path}" in b for b in banners) and all(
-        any(w in b for b in banners) for w in ROLLBACK_WORDS)
-    rows.add(g, "banner_rollback_wording_3_languages", ok, "%d banners" % len(banners))
-    stale = []
-    for rel in ("v52/i18n_v52_app.js", "v52/index.html", "v52/offline.html", "v52/offline_v52.js",
-                "v52/evidence_v52.js", "v52/app_v52.js"):
-        text = gio.read_text(_join(web, rel), 1 << 20, rel)
-        stale += [rel + ":" + s for s in STALE_RE.findall(text)]
-    rows.add(g, "no_stale_launch_claims", not stale, ";".join(stale[:4]) or "0")
+    texts = {rel: gio.read_text(_join(web, rel), 1 << 20, rel) for rel in WORDING_FILES}
+    wording_rows(rows, g, texts)
     pre = gio.loads_strict(gio.read_text(_join(web, "v52/precache_v52.json"), 1 << 20, "precache_v52.json"))
     files = pre.get("files") if isinstance(pre, dict) else None
     rows.add(g, "offline_files_28", isinstance(files, list) and len(files) == 28 and len(set(files)) == 28,
@@ -322,16 +406,19 @@ def gate_writeup(rows, root, urls):
     path = _join(root, WRITEUP_REL)
     raw = gio.read_bytes(path, 262_144, "WRITEUP_V52.md")
     digest = hashlib.sha256(raw).hexdigest()
-    # The fb9a08d6fccb Writeup is known; a later launch-prep edit (e.g. the line-5 fix) is allowed and is then
-    # judged by the content gates below and by the sha-pinned checker, so this row only warns.
-    rows.add(g, "writeup_sha256_known", digest == WRITEUP_SHA256,
-             digest[:12] if digest == WRITEUP_SHA256 else "%s (edited since fb9a08d6fccb; content gates apply)"
-             % digest[:12], warn=True)
+    # Item 473 I-1/I-3: the launch Writeup is byte-pinned again (line 5 fixed); any other bytes fail.
+    rows.add(g, "writeup_sha256_pinned", digest == WRITEUP_SHA256,
+             digest[:12] if digest == WRITEUP_SHA256 else
+             ("%s is the superseded fb9a08d6fccb Writeup (false line 5)" % digest[:12]
+              if digest == SUPERSEDED_WRITEUP_SHA256 else "%s != pinned %s" % (digest[:12], WRITEUP_SHA256[:12])))
     try:
         text = raw.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         raise Unsafe("WRITEUP_V52.md: not UTF-8") from None
     gate_docs_only_claim(rows, root, text)
+    lines = text.split("\n")
+    rows.add(g, "line5_model_bundle_claim", len(lines) > 4 and LINE5_CLAIM in lines[4],
+             "model bundle %s unchanged since v5.1" % BUNDLE_SHA256[:12])
     for ph in (PLACEHOLDER_VIDEO, PLACEHOLDER_COMMIT, PLACEHOLDER_KEYS):
         rows.add(g, "placeholder_once:" + ph, text.count(ph) == 1, text.count(ph))
     header = "\n".join(text.split("\n")[:8])
@@ -399,6 +486,12 @@ def gate_filled(rows, root, text, commit, key_count, video_url):
     if not rows.add(g, "code_commit_given", commit is not None,
                     commit if commit is not None else "pass --code-commit <pushed launch HEAD>"):
         return None
+    # Item 473 I-1: the fill must be the reviewed zero-contradiction launch commit, not live v5.1, the superseded
+    # Item 446 RC or a pre-fix lineage commit whose Writeup line 5 is still false.
+    bad = [c[:12] for c in NON_LAUNCH_COMMITS if c.startswith(commit)]
+    if not rows.add(g, "code_commit_is_launch_commit", not bad,
+                    "%s is not a launch commit (%s)" % (commit, ",".join(bad)) if bad else commit):
+        return None
     filled = fill_writeup(text, commit, key_count, video_url)
     try:
         rep = checker.evaluate(filled, launched=True)
@@ -425,6 +518,16 @@ def gate_kaggle(rows, root, kit446, publish_446, text, urls):
     rows.add(g, "writeup_and_video_notebook_agree", agree,
              "writeup=%s card=%s" % (",".join(u.rsplit("/", 1)[1] for u in found) or "none",
                                      card.rsplit("/", 1)[1] if isinstance(card, str) else None))
+    # Item 473 I-4: one canonical notebook across the Writeup (whole text) and the launch card; no v5.2
+    # notebook or dataset is linked or announced for this launch.
+    card_text = gio.read_text(_join(root, LAUNCH_CARD_REL), 262_144, "v52_launch_card.md")
+    for name, body in (("writeup", text), ("launch_card", card_text)):
+        urls_found = KAGGLE_CODE_RE.findall(body)
+        rows.add(g, "single_canonical_notebook:" + name, bool(urls_found) and set(urls_found) == {CPU_NOTEBOOK},
+                 ",".join(sorted({u.rsplit("/", 1)[1] for u in urls_found})) or "none")
+    rows.add(g, "writeup_names_no_v52_kaggle_artefact",
+             not any(s in text for s in NON_CANONICAL_KAGGLE_SLUGS), "0")
+    gate_launch_card(rows, card_text)
     raw = gio.read_bytes(_join(root, NOTEBOOK_REL), 4 << 20, "v5.1 CPU notebook")
     rows.add(g, "local_notebook_sha256", hashlib.sha256(raw).hexdigest() == NOTEBOOK_SHA256,
              hashlib.sha256(raw).hexdigest()[:12])
@@ -467,9 +570,26 @@ def gate_kaggle(rows, root, kit446, publish_446, text, urls):
             if STALE_RE.search(data.decode("utf-8", errors="replace")):
                 stale.append("zip banner has stale wording")
     rows.add(g, "item446_v52_artefacts_current", not stale,
-             "; ".join(stale) + ("" if publish_446 else " (do not publish the Item 446 v5.2 dataset/notebook "
-                                 "until it is rebuilt at fb9a08d6fccb)") if stale else "current",
+             "; ".join(stale) + ("" if publish_446 else " (superseded by the `stage` launch zip; never publish "
+                                 "the Item 446 v5.2 dataset/notebook)") if stale else "current",
              warn=not publish_446)
+
+
+def gate_launch_card(rows, card):
+    """Item 473 I-1/I-4: docs/v52_launch_card.md names every current successor pin, marks every superseded value
+    as superseded, and names the single canonical notebook."""
+    g = "launch_card"
+    missing = [name for name, _old, new in SUCCESSOR_PINS if new[:12] not in card]
+    rows.add(g, "names_current_successor_pins", not missing, ",".join(missing) or "%d/%d" % (
+        len(SUCCESSOR_PINS), len(SUCCESSOR_PINS)))
+    unmarked = []
+    for line in card.split("\n"):
+        for name, old, _new in SUCCESSOR_PINS:
+            if old[:12] in line and "superseded" not in line.lower():
+                unmarked.append(name)
+    rows.add(g, "superseded_values_marked", not unmarked, ",".join(sorted(set(unmarked))) or "0")
+    rows.add(g, "names_rc_lineage", all(c[:12] in card for c in RC_LINEAGE), ",".join(c[:7] for c in RC_LINEAGE))
+    rows.add(g, "v53_default_off", "default-off" in card, "v5.3 default-off")
 
 
 def gate_sealed(rows, kit, sums, entries, what):
@@ -489,7 +609,97 @@ def pins_report():
             "writeup_sha256": WRITEUP_SHA256, "checker_sha256": CHECKER_SHA256, "bundle_sha256": BUNDLE_SHA256,
             "v52_pins": [list(p) for p in V52_PINS], "v51_rollback_pins": len(V51_PINS),
             "urls": {"live_v52": LIVE_V52, "live_v51": LIVE_V51, "source": SOURCE_URL,
-                     "cpu_notebook": CPU_NOTEBOOK}}
+                     "cpu_notebook": CPU_NOTEBOOK},
+            "writeup_words": WRITEUP_WORDS, "line5_claim": LINE5_CLAIM,
+            "rc_lineage": list(RC_LINEAGE), "launch_commit": "given with --code-commit (descends from rc_lineage)",
+            "non_launch_commits": list(NON_LAUNCH_COMMITS),
+            "successor_pins": {name: {"superseded": old, "current": new} for name, old, new in SUCCESSOR_PINS},
+            "superseded_item446_outputs": {"zip_sha256": ITEM446_ZIP_SHA256,
+                                           "notebook_sha256": ITEM446_NOTEBOOK_SHA256, "replaced_by": "stage"},
+            "stage_zip": {"sha256": STAGE_ZIP_SHA256, "bytes": STAGE_ZIP_BYTES},
+            "canonical_notebook": CPU_NOTEBOOK, "v53": "default-off; never staged, linked or mentioned"}
+
+
+# ------------------------------------------------------------------------------------------------ staging
+
+def stage_members(rows, root):
+    """The pinned launch files as (archive name, bytes); a pin mismatch is a failed row and stops staging."""
+    g = "stage_inputs"
+    wanted = [("web/" + rel, size, sha) for rel, size, sha in V52_PINS]
+    wanted += [(BUNDLE_REL, BUNDLE_BYTES, BUNDLE_SHA256), (WRITEUP_REL, None, WRITEUP_SHA256),
+               (NOTEBOOK_REL, None, NOTEBOOK_SHA256)]
+    members = []
+    for rel, size, sha in sorted(wanted):
+        data = gio.read_bytes(_join(root, rel), 4 << 20, rel)
+        got = hashlib.sha256(data).hexdigest()
+        ok = got == sha and (size is None or len(data) == size)
+        rows.add(g, "pin:" + rel, ok, "%d B %s" % (len(data), got[:12]))
+        members.append((STAGE_PREFIX + rel, data))
+    return members
+
+
+def build_stage_zip(members):
+    """Deterministic: sorted names, stored entries, fixed time, Unix 0644 mode, fixed comment."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        for name, data in sorted(members):
+            info = zipfile.ZipInfo(name, date_time=STAGE_DATE)
+            info.compress_type = zipfile.ZIP_STORED
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            zf.writestr(info, data)
+        zf.comment = STAGE_COMMENT
+    return buf.getvalue()
+
+
+def verify_stage_zip(rows, blob):
+    """Re-read the staged zip: rollback banner, 0 stale or visible preview wording, no v5.3 files, exact set."""
+    g = "stage_output"
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        infos = zf.infolist()
+        names = [i.filename for i in infos]
+        want = sorted([STAGE_PREFIX + "web/" + r for r, _, _ in V52_PINS]
+                      + [STAGE_PREFIX + r for r in (BUNDLE_REL, WRITEUP_REL, NOTEBOOK_REL)])
+        rows.add(g, "exact_member_set", names == want, "%d members" % len(names))
+        rows.add(g, "no_v53_files", not any("v53" in n for n in names), "v5.3 default-off")
+        texts = {}
+        for info in infos:
+            if info.file_size > MAX_ZIP_MEMBER:
+                raise Unsafe("staged member larger than %d bytes" % MAX_ZIP_MEMBER)
+            rel = info.filename[len(STAGE_PREFIX):]
+            if rel.startswith("web/") and rel[4:] in WORDING_FILES:
+                texts[rel[4:]] = zf.read(info).decode("utf-8", errors="strict")
+        wording_rows(rows, g, texts)
+        rows.add(g, "banner_call_points_at_v51", BANNER_CALL in texts.get("v52/app_v52.js", ""), "/v51/")
+        rows.add(g, "zip_comment", zf.comment == STAGE_COMMENT, zf.comment.decode("ascii", errors="replace"))
+    digest = hashlib.sha256(blob).hexdigest()
+    rows.add(g, "zip_sha256_pinned", digest == STAGE_ZIP_SHA256 and len(blob) == STAGE_ZIP_BYTES,
+             "%d B %s" % (len(blob), digest[:12]))
+    rows.add(g, "supersedes_item446_zip", digest != ITEM446_ZIP_SHA256, "%s replaces %s" % (
+        digest[:12], ITEM446_ZIP_SHA256[:12]))
+    return digest
+
+
+def run_stage(a):
+    rows = Rows()
+    root = gio.check_dir(a.repo_root, "--repo-root")
+    members = stage_members(rows, root)
+    blob = None
+    if not rows.failed():
+        blob = build_stage_zip(members)
+        digest = verify_stage_zip(rows, blob)
+    code = 1 if rows.failed() else 0
+    report = {"schema": STAGE_SCHEMA, "verdict": "STAGE_READY" if code == 0 else "STAGE_REFUSED",
+              "exit_code": code, "zip": None,
+              "supersedes": {"item446_zip_sha256": ITEM446_ZIP_SHA256,
+                             "item446_notebook_sha256": ITEM446_NOTEBOOK_SHA256},
+              "canonical_notebook": CPU_NOTEBOOK, "rollback_banner_path": "/v51/",
+              "members": [{"name": n, "bytes": len(d), "sha256": hashlib.sha256(d).hexdigest()}
+                          for n, d in sorted(members)],
+              "rows": rows.rows}
+    if code == 0:
+        report["zip"] = {"name": os.path.basename(a.out_zip), "bytes": len(blob), "sha256": digest}
+    return code, report, (blob if code == 0 else None)
 
 
 def run_preflight(a):
@@ -518,7 +728,10 @@ def run_preflight(a):
               "launch_order": ["L-1 push the launch commit; /v52/ must return HTTP 200 first",
                                "L-2 publish nothing on YouTube or the Media Gallery before L-1 is live",
                                "L-3 YouTube Unlisted upload of MP4 %s (H1)" % H0_SIGNOFF,
-                               "L-4 paste the filled WRITEUP_V52 and swap the Media Gallery video"],
+                               "L-4 paste the filled WRITEUP_V52 and swap the Media Gallery video",
+                               "L-5 Kaggle: no change; %s stays the one canonical notebook (no v5.2 notebook "
+                               "or dataset is linked)" % CPU_NOTEBOOK,
+                               "L-6 post-launch leak scan of the live pages and the Writeup"],
               "rows": rows.rows}
     return code, report, filled
 
@@ -547,7 +760,8 @@ def run_rollback(a):
          "video back to https://youtu.be/%s" % (WRITEUP_V51_REL, V51_VIDEO_ID)},
         {"id": "R-3", "when": "YouTube", "do": "set the v5.2 video (MP4 %s) to Private; keep the v5.1 video "
          "Unlisted" % H0_SIGNOFF},
-        {"id": "R-4", "when": "Kaggle", "do": "keep kaee0088/petfinder-v51-cpu-repro public; nothing else changes"},
+        {"id": "R-4", "when": "Kaggle", "do": "keep kaee0088/petfinder-v51-cpu-repro public (the one canonical "
+         "notebook); no v5.2 notebook or dataset is part of this launch, so nothing else changes"},
         {"id": "R-5", "when": "verify", "do": "27/27 rollback pins byte-match on Pages; %s returns 200 in EN, "
          "BM and ZH" % LIVE_V51, "cmd": "v52_launch_preflight.py rollback --repo-root <dir>"},
     ]
@@ -714,6 +928,10 @@ def build_parser():
     f.add_argument("--publish-kit446-v52-artefacts", action=_Once, nargs=0, default=False)
     f.add_argument("--out", action=_Once, type=_path_arg, default=None)
     f.add_argument("--filled-writeup-out", action=_Once, type=_path_arg, default=None)
+    st = sp("stage", "write the deterministic launch staging zip and re-check its wording")
+    st.add_argument("--repo-root", action=_Once, type=_path_arg, required=True)
+    st.add_argument("--out-zip", action=_Once, type=_path_arg, required=True)
+    st.add_argument("--out", action=_Once, type=_path_arg, default=None)
     r = sp("rollback", "check the /v51/ rollback target and print the rollback plan")
     r.add_argument("--repo-root", action=_Once, type=_path_arg, required=True)
     r.add_argument("--out", action=_Once, type=_path_arg, default=None)
@@ -726,10 +944,11 @@ def build_parser():
 
 def _outputs(a):
     """Item 464 I-4: compare canonical destinations (/tmp and /private/tmp are the same place) before any write."""
-    outs = [p for p in (getattr(a, "out", None), getattr(a, "filled_writeup_out", None)) if p]
+    outs = [p for p in (getattr(a, "out", None), getattr(a, "filled_writeup_out", None),
+                        getattr(a, "out_zip", None)) if p]
     canon = [gio.canonical_output(p, "output") for p in outs]
     if len(set(canon)) != len(canon):
-        raise Unsafe("--out and --filled-writeup-out must differ")
+        raise Unsafe("output paths must differ")
     for p in canon:
         if os.path.lexists(p):
             raise Unsafe("output already exists (outputs are never overwritten)")
@@ -764,6 +983,11 @@ def main(argv=None):
                     report["filled_writeup"] = os.path.basename(a.filled_writeup_out)
                 else:
                     report["filled_writeup"] = None
+        elif a.cmd == "stage":
+            code, report, blob = run_stage(a)
+            if blob is not None:
+                gio.write_new_file(a.out_zip, blob, "--out-zip")
+                written.append(gio.canonical_output(a.out_zip))
         elif a.cmd == "rollback":
             code, report = run_rollback(a)
         else:

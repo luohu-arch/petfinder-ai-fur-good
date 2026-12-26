@@ -85,7 +85,7 @@ class CliI1(unittest.TestCase):
         r = run_cli()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('"ok": true', r.stdout)
-        self.assertIn('"words": 1486', r.stdout)
+        self.assertIn('"words": 1484', r.stdout)
 
     def test_launched_fails_with_pending_placeholders(self):
         r = run_cli("--launched")
@@ -257,7 +257,7 @@ class RegexN2(_Sandbox):
 
     def test_pre_release_and_launched_parity_on_writeup(self):
         pre = cw.check(WRITEUP)
-        self.assertEqual(pre["words"], 1486)
+        self.assertEqual(pre["words"], 1484)
         self.assertEqual(pre["pending"], sorted(cw.PRE_RELEASE_PLACEHOLDERS))
         with self.assertRaisesRegex(cw.GateError, "pending placeholders left"):
             cw.check(WRITEUP, launched=True)
