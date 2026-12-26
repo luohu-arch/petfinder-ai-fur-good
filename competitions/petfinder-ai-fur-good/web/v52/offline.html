@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
+  />
+  <meta name="referrer" content="no-referrer" />
+  <title data-i18n="v52o.title">Offline shelter drill and privacy</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="../v5/styles_v5.css" />
+  <link rel="stylesheet" href="../v51/styles_v51.css" />
+  <link rel="stylesheet" href="styles_v52.css" />
+  <script type="module" src="offline_v52.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main" data-i18n="nav.skip">Skip to main content</a>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">🐾</span>
+      <div>
+        <h1 data-i18n="v52o.title">Offline shelter drill and privacy</h1>
+        <p class="sub" data-i18n="v52o.intro">Shelter volunteers often work with weak mobile coverage.</p>
+      </div>
+    </div>
+    <div class="lang" role="group" data-i18n-attr="aria-label:lang.label" aria-label="Language">
+      <button type="button" id="lang-en" class="lang-btn" lang="en">EN</button>
+      <button type="button" id="lang-bm" class="lang-btn" lang="ms">BM</button>
+      <button type="button" id="lang-zh" class="lang-btn" lang="zh-Hans">中文</button>
+      <span id="lang-status" class="sr-only" aria-live="polite"></span>
+    </div>
+  </header>
+
+  <p class="badges">
+    <a class="badge link" href="index.html" data-i18n="v52o.back">Back to the preview</a>
+    <span id="preview-badge" class="badge warn"></span>
+  </p>
+
+  <main id="main" tabindex="-1">
+    <section class="card" aria-labelledby="drill-title">
+      <h2 id="drill-title" data-i18n="v52o.drill_title">Five-minute offline drill</h2>
+      <ol class="drill-steps">
+        <li data-i18n="v52o.step1">Turn on offline mode.</li>
+        <li data-i18n="v52o.step2">Wait for the check.</li>
+        <li data-i18n="v52o.step3">Switch on airplane mode, then reload.</li>
+        <li data-i18n="v52o.step4">Check one listing and run the synthetic batch.</li>
+        <li data-i18n="v52o.step5">To undo, remove the offline copy.</li>
+      </ol>
+      <div class="actions">
+        <button type="button" id="offline-enable" class="primary" data-i18n="v52o.btn_enable">Turn on offline mode</button>
+        <button type="button" id="offline-check" data-i18n="v52o.btn_check">Check offline readiness</button>
+        <button type="button" id="offline-remove" data-i18n="v52o.btn_remove">Remove the offline copy</button>
+      </div>
+      <p id="offline-status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" aria-labelledby="privacy-title">
+      <h2 id="privacy-title" data-i18n="v52o.privacy_title">What stays on your device</h2>
+      <div class="table-wrap">
+        <table class="bench privacy-table" aria-labelledby="privacy-title">
+          <thead><tr><th scope="col" data-i18n="v52o.col_data">Data</th><th scope="col" data-i18n="v52o.col_where">Where it goes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row" data-i18n="v52o.row_photo">Pet photos</th><td data-i18n="v52o.where_photo">On this device.</td></tr>
+            <tr><th scope="row" data-i18n="v52o.row_listing">Listing details</th><td data-i18n="v52o.where_listing">In memory.</td></tr>
+            <tr><th scope="row" id="row-csv">Shelter spreadsheets</th><td data-i18n="v52o.where_csv">On this device.</td></tr>
+            <tr><th scope="row" data-i18n="v52o.row_lang">Language choice</th><td data-i18n="v52o.where_lang">A short code.</td></tr>
+            <tr><th scope="row" data-i18n="v52o.row_offline">Offline copy</th><td data-i18n="v52o.where_offline">App files only.</td></tr>
+            <tr><th scope="row" data-i18n="v52o.row_network">Network</th><td data-i18n="v52o.where_network">This site only.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="feas-title">
+      <h2 id="feas-title" data-i18n="v52o.feas_title">Feasibility for Malaysian shelters</h2>
+      <p id="feas-body"></p>
+      <p id="cost-body"></p>
+      <h3 data-i18n="v52o.limits_title">Limits</h3>
+      <p data-i18n="v52o.limits_body">Not yet tested with real shelter staff.</p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p class="small" data-i18n="footer.license">Code: MIT · Docs: CC BY 4.0 · Academic competition entry</p>
+    <p class="small" data-i18n="footer.no_scrape">No live data scraped from petfinder.my.</p>
+  </footer>
+</body>
+</html>

@@ -108,6 +108,27 @@ The v5 app lives in `web/v5/` next to the untouched v4.1 page (`web/index.html`)
   (module scripts and the bundle fetch need HTTP; `file://` is not supported for v5).
 - **Test**: `node ../tests/test_web_v5.mjs`.
 
+### v5.2 preview (`v52/`, local only, not deployed)
+
+A standalone preview built beside the judged v5.1 app. `/v51/`, `/v5/` and `/` are not edited, and the
+sealed v5.1 bundle (`data/model_weights_v51.json`, SHA-256 `bf84f90a4bc8`) is reused byte for byte.
+
+- **`v52/app_v52.js`** is generated from the frozen `v51/app_v51.js` by
+  `python3 -B -W error ../scripts/build_v52_preview.py` (`--check` verifies it). It applies the
+  Item 405 v5.1.1a hunks (N-2: re-announce the urgent alert after a language switch; N-3: settle
+  in-flight Worker requests if a Worker crashes) plus preview wiring. N-1 (own-property guard on the
+  English fallback) is in `v52/i18n_v52_app.js`.
+- **Judge evidence tab**: each value is quoted from the sealed v5.1 engine constants or
+  `writeup/WRITEUP_V51.md`, with a link to where it can be checked. Live checks: the bundle SHA-256
+  recomputed in the browser, the number of requests to other websites, and the offline-copy state.
+- **Accessibility**: Home/End keys on the tab list, a focus ring with at least 3:1 contrast, 44 px tabs
+  and language buttons, the selected tab underlined (not colour alone), a focusable skip-link
+  target, and reduced-motion and forced-colours support.
+- **`v52/offline.html`**: an opt-in offline copy (`sw_v52.js`, scope `/v52/` only, files listed in
+  `precache_v52.json`) with a five-minute drill, a readiness check (every file cached, and the cached bundle
+  hash equals the pin), one-tap removal, and a data-flow privacy table.
+- **Test**: `node --test ../tests/test_web_v52.mjs`; open `http://localhost:8080/v52/`.
+
 ### Rollback
 
 The frozen v4.1 weights are kept verbatim twice: `data/model_weights.json` (still used by the

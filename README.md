@@ -15,9 +15,9 @@ Clean, reproducible, compliance-first workspace for Kaggle prize competitions.
   - **v5 Demo Video (1080p, offline TTS, YouTube Unlisted)** (`YT_URL`): https://youtu.be/d-c_Busf5Fs
   - [v5 Write-up](competitions/petfinder-ai-fur-good/writeup/WRITEUP_V5.md)
   - **Public Repository**: https://github.com/luohu-arch/petfinder-ai-fur-good
-  - **Public Kaggle Notebook (v4 Micro-CNN Student, T4 x2)**: https://www.kaggle.com/code/kaee0088/petfinder-v3-t4-private-eval
+  - **Public Kaggle Notebook (legacy v4 Micro-CNN Student, T4 x2; the notebook is public, and "private-eval" in its URL is only a historical name)**: https://www.kaggle.com/code/kaee0088/petfinder-v3-t4-private-eval
   - **v4.1 Demo Video (2m30s, YouTube Unlisted)**: https://youtu.be/Y35bec1mdpA
-  - **Kaggle Writeup**: https://www.kaggle.com/competitions/petfinder-ai-fur-good/writeups/ai-fur-good-classical-ml-optimizer
+  - **Kaggle Writeup** (submitted; Kaggle may show a hackathon writeup only to its authors and the hosts until the submission deadline, so logged-out visitors can get a 404 before then. The v5.1 write-up text is in this repo, linked above): https://www.kaggle.com/competitions/petfinder-ai-fur-good/writeups/ai-fur-good-classical-ml-optimizer
   - [Verified Rules Checklist](competitions/petfinder-ai-fur-good/rules-check.md)
   - [System & Cost Architecture](competitions/petfinder-ai-fur-good/ARCHITECTURE.md)
   - [Historical Dataset Setup Guide](competitions/petfinder-ai-fur-good/scripts/DATA_SETUP.md)

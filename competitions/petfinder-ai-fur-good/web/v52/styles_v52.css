@@ -1,0 +1,46 @@
+/* AI Fur Good v5.2 preview: accessibility polish and judge-evidence styles on top of ../v5/ and ../v51/ CSS.
+   System fonts only, no CDN. Nothing here changes /v5/ or /v51/. */
+
+/* WCAG 2.2 2.4.7 / 2.4.11 / 1.4.11: a focus ring with at least 3:1 contrast on white and on the page tint
+   (#92400e on #ffffff is about 7.1:1), plus a white halo so it stays visible on coloured badges. */
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible,
+canvas:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+  outline: 3px solid var(--warn);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px #ffffff;
+}
+main:focus { outline: none; } /* focus target of the skip link only; not an interactive control */
+
+/* The skip link must be visible when focused (WCAG 2.4.1) and sit above the sticky header content. */
+.skip:focus { left: 12px; top: 12px; z-index: 100; border: 2px solid var(--warn); border-radius: 8px; }
+
+/* WCAG 2.5.8 target size: at least 24 x 24 CSS px for every control; tabs and language buttons get 44 px. */
+button, select, input[type="checkbox"], input[type="range"], .badge.link { min-height: 24px; }
+.tabs [role="tab"], .lang-btn { min-height: 44px; }
+.badge.link { display: inline-flex; align-items: center; }
+
+/* The selected tab must not rely on colour alone (WCAG 1.4.1). */
+.tabs [role="tab"][aria-selected="true"] { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 2px; }
+
+/* Judge evidence table. */
+.evidence th[scope="row"] { text-align: left; font-weight: 600; max-width: 34ch; }
+.evidence td, .evidence th { vertical-align: top; }
+.evidence .ev-value { display: block; font-size: 0.85rem; overflow-wrap: anywhere; word-break: break-word; }
+.evidence .ev-live { display: block; font-size: 0.85rem; }
+.evidence .ev-live[data-state="ev_live_match"], .evidence .ev-live[data-state="ev_offline_on"] { color: var(--ok); font-weight: 600; }
+.evidence .ev-live[data-state="ev_live_fail"] { color: var(--high); font-weight: 700; }
+.evidence .ev-live[data-state="ev_partner_none"] { color: var(--warn); }
+
+/* Offline drill and privacy page. */
+.drill-steps li { margin: 4px 0; }
+.privacy-table th[scope="row"] { text-align: left; font-weight: 600; }
+#offline-status[data-state="ready"] { color: var(--ok); font-weight: 600; }
+#offline-status[data-state="partial"], #offline-status[data-state="unsupported"] { color: var(--warn); font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+@media (forced-colors: active) {
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible,
+  canvas:focus-visible, summary:focus-visible, [tabindex]:focus-visible { outline-color: Highlight; box-shadow: none; }
+}
