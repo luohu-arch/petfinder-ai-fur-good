@@ -23,7 +23,16 @@ export const LINKS = Object.freeze({
   notebook: "https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro",
 });
 
-const fmtInt = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+/** Linear thousands separator (Item 418 N-1: replaces a lookahead regex that was quadratic on huge inputs). */
+export function fmtInt(n) {
+  const s = String(n);
+  const neg = s.startsWith("-");
+  const d = neg ? s.slice(1) : s;
+  if (!/^[0-9]+$/.test(d)) return s;
+  const parts = [];
+  for (let i = d.length; i > 0; i -= 3) parts.push(d.slice(Math.max(0, i - 3), i));
+  return (neg ? "-" : "") + parts.reverse().join(",");
+}
 const f4 = (x) => Number(x).toFixed(4);
 
 /** Same-origin check for one resource URL; data:/blob: and unparsable names never count as external. */

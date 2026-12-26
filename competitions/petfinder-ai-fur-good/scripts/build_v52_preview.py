@@ -6,7 +6,8 @@ which must match exactly once or the build aborts.
 * N-2a/N-2b, N-3a/N-3b/N-3c: the v5.1.1a lossless patches specified and dry-run in Item 405
   (v511a_patch_dryrun.py), copied verbatim. N-1 lives in web/v52/i18n_v52_app.js (trV52).
 * V52-*: preview wiring only (import paths to the unchanged ../v51/ modules, the evidence tab, Home/End
-  keys on the tab list, the preview badge). No model, metric or weights change.
+  keys on the tab list, the preview badge, v5.2 CSV download names for Item 418 N-3). No model, metric or
+  weights change.
 
 Usage:
   python3 -B -W error scripts/build_v52_preview.py          # write web/v52/app_v52.js
@@ -141,6 +142,17 @@ V52 = [
      "    $(\"evidence-live\").textContent = t(\"v52.ev_done\", { n: live.external });\n"
      "  });\n"
      "  function renderBench() {\n"),
+    # Item 418 N-3: v5.2 downloads carry v5.2 names (CSV schema unchanged; app_v51.js stays frozen).
+    ("V52-csv-ledger",
+     "    win.__furgoodLastCsv = { name: \"furgood-v51-ledger.csv\", csv };\n"
+     "    download(csv, \"furgood-v51-ledger.csv\");\n",
+     "    win.__furgoodLastCsv = { name: \"furgood-v52-ledger.csv\", csv };\n"
+     "    download(csv, \"furgood-v52-ledger.csv\");\n"),
+    ("V52-csv-triage",
+     "    win.__furgoodLastCsv = { name: \"furgood-v51-triage.csv\", csv };\n"
+     "    download(csv, \"furgood-v51-triage.csv\");\n",
+     "    win.__furgoodLastCsv = { name: \"furgood-v52-triage.csv\", csv };\n"
+     "    download(csv, \"furgood-v52-triage.csv\");\n"),
 ]
 
 

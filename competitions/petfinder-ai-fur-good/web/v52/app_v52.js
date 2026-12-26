@@ -829,8 +829,8 @@ function boot(doc, win) {
   }
   $("ledger-download").addEventListener("click", () => {
     const csv = LG.ledgerCsv(state.ledger);
-    win.__furgoodLastCsv = { name: "furgood-v51-ledger.csv", csv };
-    download(csv, "furgood-v51-ledger.csv");
+    win.__furgoodLastCsv = { name: "furgood-v52-ledger.csv", csv };
+    download(csv, "furgood-v52-ledger.csv");
   });
   const campaignIndex = RM.createDuplicateIndex();
   RM.DEMO_CAMPAIGNS.forEach((c, i) => campaignIndex.add(String(i + 1), `${c.pet.name} ${c.tier} ${c.shelter.display_name} ${c.shelter.state}`));
@@ -955,8 +955,8 @@ function boot(doc, win) {
   $("batch-download").addEventListener("click", () => {
     if (!state.batchRows) return;
     const csv = rankedCsvV51(state.batchRows);
-    win.__furgoodLastCsv = { name: "furgood-v51-triage.csv", csv };
-    download(csv, "furgood-v51-triage.csv");
+    win.__furgoodLastCsv = { name: "furgood-v52-triage.csv", csv };
+    download(csv, "furgood-v52-triage.csv");
   });
   /** In-app speed test: 1 warm-up + `runs` timed Worker calls on deterministic synthetic texts. */
   async function dupBench(texts, runs = 9) {

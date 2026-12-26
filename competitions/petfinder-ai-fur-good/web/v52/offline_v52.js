@@ -20,6 +20,10 @@ export function readinessSummary({ saved, total, bundleSha }) {
   return { state: "partial", key: "v52o.st_partial", vars: { saved, total }, statusKey: null };
 }
 
+/** Only caches created by sw_v52.js carry this prefix; removal never touches any other cache. */
+export const CACHE_PREFIX = "furgood-v52-";
+export const isV52Cache = (name) => typeof name === "string" && name.startsWith(CACHE_PREFIX);
+
 function hex(buf) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -125,8 +129,8 @@ function boot(doc, win) {
     const regs = await win.navigator.serviceWorker.getRegistrations();
     const scope = new URL("./", win.location.href).href;
     for (const r of regs) if (r.scope === scope) await r.unregister();
-    const m = await readManifest();
-    await win.caches.delete(m.cache);
+    // Item 418 N-2: never fetch the manifest here, so a second tap while offline still removes cleanly.
+    for (const k of await win.caches.keys()) if (isV52Cache(k)) await win.caches.delete(k);
     setStatus({ state: "off", key: "v52o.st_removed" });
     doc.documentElement.dataset.offlineState = "removed";
     return true;

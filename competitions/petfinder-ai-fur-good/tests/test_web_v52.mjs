@@ -211,6 +211,64 @@ test("v5.2 offline: precache covers the static import closure, cache name matche
   assert.equal(OFF.readinessSummary({ saved: 3, total: m.files.length, bundleSha: "" }).key, "v52o.st_partial");
 });
 
+test("v5.2 Item 418 N-1: fmtInt is linear and keeps the four sealed integers unchanged", () => {
+  assert.equal(EV.fmtInt(249087), "249,087");
+  assert.equal(EV.fmtInt(8714), "8,714");
+  assert.equal(EV.fmtInt(5595), "5,595");
+  assert.equal(EV.fmtInt(14993), "14,993");
+  assert.equal(EV.fmtInt(0), "0");
+  assert.equal(EV.fmtInt(999), "999");
+  assert.equal(EV.fmtInt(1000), "1,000");
+  assert.equal(EV.fmtInt(-1234567), "-1,234,567");
+  assert.equal(EV.fmtInt("12.5"), "12.5");
+  const big = "9".repeat(72000);
+  const t0 = performance.now();
+  const out = EV.fmtInt(big);
+  const ms = performance.now() - t0;
+  assert.equal(out.length, 72000 + 23999);
+  assert.ok(ms < 40, `72,000-digit fmtInt took ${ms.toFixed(3)} ms`);
+  assert.doesNotMatch(readText(path.join(V52, "evidence_v52.js")), /\(\?=\(\\d\{3\}\)\+/);
+});
+
+test("v5.2 Item 418 N-2: offline removal never reads the manifest and only touches furgood-v52-* caches", () => {
+  const src = readText(path.join(V52, "offline_v52.js"));
+  const body = /async function remove\(\) \{([\s\S]*?)\n  \}\n/.exec(src)[1];
+  assert.doesNotMatch(body, /readManifest|fetch\(/);
+  assert.match(body, /win\.caches\.keys\(\)/);
+  assert.match(body, /isV52Cache\(k\)/);
+  const m = JSON.parse(readText(path.join(V52, "precache_v52.json")));
+  assert.ok(m.cache.startsWith(OFF.CACHE_PREFIX));
+  assert.equal(OFF.isV52Cache(m.cache), true);
+  assert.equal(OFF.isV52Cache("furgood-v52-old"), true);
+  for (const other of ["furgood-v51-x", "other-furgood-v52-", "FURGOOD-V52-x", "", null, undefined, 52]) assert.equal(OFF.isV52Cache(other), false, String(other));
+  assert.match(readText(path.join(V52, "sw_v52.js")), /k\.startsWith\("furgood-v52-"\)/);
+});
+
+test("v5.2 Item 418 N-3: CSV downloads are named furgood-v52-*, app_v51.js keeps its v5.1 names", () => {
+  const app = readText(path.join(V52, "app_v52.js"));
+  for (const kind of ["ledger", "triage"]) {
+    assert.ok(app.includes(`win.__furgoodLastCsv = { name: "furgood-v52-${kind}.csv", csv };`), kind);
+    assert.ok(app.includes(`download(csv, "furgood-v52-${kind}.csv");`), kind);
+  }
+  assert.doesNotMatch(app, /furgood-v51-/);
+  const v51 = readText(path.join(V51, "app_v51.js"));
+  assert.equal((v51.match(/furgood-v51-(?:ledger|triage)\.csv/g) || []).length, 4);
+});
+
+test("WRITEUP_V52.md <= 1,500 words, only the three release placeholders, evidence numbers quoted, L13 key count measurable", () => {
+  const w = readText(rel("writeup", "WRITEUP_V52.md"));
+  const words = (w.match(/\S+/g) || []).length;
+  assert.ok(words <= 1500, `${words} words`);
+  assert.deepEqual([...new Set(w.match(/\[\[PENDING_[A-Z0-9_]+\]\]/g))].sort(), ["[[PENDING_V52_CODE_COMMIT]]", "[[PENDING_V52_KEY_COUNT]]", "[[PENDING_V52_VIDEO_URL]]"]);
+  for (const quote of ["0.7072", "0.7038", "0.6954", "0.7748** [0.7571, 0.7934]", "0.7573** [0.7443, 0.7696]", "median outer slope was 1.169", "[0.92, 1.08] gate",
+    "ECE was 0.0161 against a 0.010 gate", "within 5.0e-13", "0/5,595 rescuer IDs and 0/14,993 pet IDs", "median of 119.8 ms (p95 133.8 ms, 21 runs)",
+    "We claim no partners: all entries shown are synthetic examples.", "`bb04c28c3c21`", "Twelve rows", "even while offline"]) assert.ok(w.includes(quote), quote);
+  const T = I52.STRINGS_V52_FULL;
+  const n = Object.keys(T.en).length;
+  for (const loc of LOCS) assert.equal(Object.keys(T[loc]).length, n, loc);
+  assert.doesNotMatch(w, NEUTRAL);
+});
+
 test("v5.2 a11y CSS: focus ring colour has >= 3:1 contrast on white and on the page background", () => {
   const css = readText(path.join(V52, "styles_v52.css"));
   assert.match(css, /\[tabindex\]:focus-visible/);

@@ -13,7 +13,9 @@
  *      main-thread replay and the photo enhancer settles; the same stub on frozen /v51/ is recorded as the
  *      baseline (expected to hang, which is the bug N-3 fixes).
  *   3. Offline drill: opt in on /v52/offline.html, check 28/28 files cached and the bundle hash matching, STOP
- *      the local server, reload /v52/ and score a listing with no server at all, then remove the copy.
+ *      the local server, reload /v52/ and score a listing with no server at all, check both CSV downloads
+ *      are named furgood-v52-*.csv (Item 418 N-3), then tap Remove twice with no server (Item 418 N-2: both
+ *      taps end in "removed", regs=0, keys=0) and confirm a cache outside the furgood-v52- prefix survives.
  *
  * Usage: node scripts/verify_v52_chrome.mjs [--out report.json] [--chrome <path>]
  * Exit code 0 only if every check passes.
@@ -25,6 +27,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startServer, WEB_DIR } from "./capture_v5_demo_clips.mjs";
 import { VIEWPORTS, LOCALES, BAND_CASES } from "./verify_v51_chrome.mjs";
+import { trV52 } from "../web/v52/i18n_v52_app.js";
 
 const BASE = { Gender: "1", Color1: "1", Color2: "0", MaturitySize: "3", FurLength: "1", Vaccinated: "2", Dewormed: "2", Sterilized: "2", Health: "1", Quantity: "1", Fee: "0", State: "41326", VideoAmt: "0" };
 
@@ -187,7 +190,9 @@ const CRASH_ENHANCE = `(async () => {
 const OFFLINE = {
   open: `(async () => { const wait = async (fn, ms) => { const t0 = performance.now(); while (performance.now() - t0 < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; }; await wait(() => document.documentElement.dataset.offlineReady === "1", 10000); const pre = await window.__furgoodOffline.check(); return { secure: window.isSecureContext, pre, status: document.getElementById("offline-status").textContent }; })()`,
   enable: `(async () => { const r = await window.__furgoodOffline.enable(); return { r, state: document.documentElement.dataset.offlineState, saved: document.documentElement.dataset.offlineSaved, status: document.getElementById("offline-status").textContent, controller: !!navigator.serviceWorker.controller }; })()`,
-  scoreOffline: `(async () => { const $ = (id) => document.getElementById(id); const wait = async (fn, ms) => { const t0 = performance.now(); while (performance.now() - t0 < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; }; const ready = await wait(() => document.documentElement.dataset.modelReady === "1", 15000); $("tab-listing").click(); $("sample-listing").click(); const band = document.documentElement.dataset.listingBand; $("tab-batch").click(); $("batch-sample").click(); const batch = await wait(() => document.documentElement.dataset.batchReady === "1", 10000); $("tab-evidence").click(); const off = document.querySelector('#evidence-body tr[data-ev="offline"] .ev-live').dataset.state; const bundle = document.querySelector('#evidence-body tr[data-ev="bundle"] .ev-live').dataset.state; return { ready, band, batch, off, bundle, controller: !!navigator.serviceWorker.controller }; })()`,
+  scoreOffline: `(async () => { const $ = (id) => document.getElementById(id); const wait = async (fn, ms) => { const t0 = performance.now(); while (performance.now() - t0 < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; }; const ready = await wait(() => document.documentElement.dataset.modelReady === "1", 15000); $("tab-listing").click(); $("sample-listing").click(); const band = document.documentElement.dataset.listingBand; $("tab-batch").click(); $("batch-sample").click(); const batch = await wait(() => document.documentElement.dataset.batchReady === "1", 10000); $("tab-evidence").click(); const off = document.querySelector('#evidence-body tr[data-ev="offline"] .ev-live').dataset.state; const bundle = document.querySelector('#evidence-body tr[data-ev="bundle"] .ev-live').dataset.state; $("tab-batch").click(); window.__furgoodLastCsv = null; $("batch-download").click(); const triageCsv = (window.__furgoodLastCsv || {}).name || null; $("tab-impact").click(); window.__furgoodLastCsv = null; $("ledger-download").click(); const ledgerCsv = (window.__furgoodLastCsv || {}).name || null; return { ready, band, batch, off, bundle, triageCsv, ledgerCsv, controller: !!navigator.serviceWorker.controller }; })()`,
+  /* Item 418 N-2: a cache outside the furgood-v52- prefix must survive removal. */
+  foreign: `(async () => { const c = await caches.open("verify-foreign-cache"); await c.put("./verify-foreign", new Response("x")); return (await caches.keys()).includes("verify-foreign-cache"); })()`,
   remove: `(async () => { const wait = async (fn, ms) => { const t0 = performance.now(); while (performance.now() - t0 < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; }; await wait(() => document.documentElement.dataset.offlineReady === "1", 10000); await window.__furgoodOffline.remove(); const regs = (await navigator.serviceWorker.getRegistrations()).length; const keys = (await caches.keys()).filter((k) => k.startsWith("furgood-v52-")).length; return { state: document.documentElement.dataset.offlineState, regs, keys, status: document.getElementById("offline-status").textContent }; })()`,
 };
 
@@ -314,7 +319,12 @@ async function main(argv) {
     await nav(`${origin}/v52/index.html?lang=ms&tab=evidence`, "document.documentElement.dataset.modelReady !== undefined");
     report.offline.score_without_server = await evalJs(OFFLINE.scoreOffline);
     await nav(`${origin}/v52/offline.html?lang=en`, "document.documentElement.dataset.offlineReady === '1'");
+    report.offline.foreign_before = await evalJs(OFFLINE.foreign);
     report.offline.remove = await evalJs(OFFLINE.remove);
+    /* Item 418 N-2: a second tap on the same page, still with no server, must also end in st_removed. */
+    report.offline.remove_again = await evalJs(OFFLINE.remove);
+    report.offline.removed_text = trV52("en", "v52o.st_removed");
+    report.offline.foreign_after = await evalJs(`(async () => { const keep = (await caches.keys()).includes("verify-foreign-cache"); await caches.delete("verify-foreign-cache"); return keep; })()`);
     report.offline.console_errors = report.console_errors.length - before;
     const o = report.offline;
     const offFails = [];
@@ -322,7 +332,11 @@ async function main(argv) {
     if (o.enable.state !== "ready" || o.enable.saved !== "28/28" || !o.enable.controller) offFails.push(`enable ${JSON.stringify(o.enable)}`);
     const s = o.score_without_server;
     if (!s.ready || !s.band || !s.batch || s.off !== "ev_offline_on" || s.bundle !== "ev_live_match" || !s.controller) offFails.push(`offline scoring ${JSON.stringify(s)}`);
-    if (o.remove.state !== "removed" || o.remove.regs !== 0 || o.remove.keys !== 0) offFails.push(`remove ${JSON.stringify(o.remove)}`);
+    if (s.triageCsv !== "furgood-v52-triage.csv" || s.ledgerCsv !== "furgood-v52-ledger.csv") offFails.push(`csv names ${s.triageCsv} ${s.ledgerCsv}`);
+    for (const [k, rm] of [["remove", o.remove], ["remove_again", o.remove_again]]) {
+      if (rm.state !== "removed" || rm.regs !== 0 || rm.keys !== 0 || rm.status !== o.removed_text) offFails.push(`${k} ${JSON.stringify(rm)}`);
+    }
+    if (!o.foreign_before || !o.foreign_after) offFails.push("foreign cache touched");
     if (o.console_errors !== 0) offFails.push("offline console errors");
     o.ok = offFails.length === 0;
     o.fails = offFails;

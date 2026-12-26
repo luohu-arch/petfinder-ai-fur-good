@@ -127,7 +127,15 @@ sealed v5.1 bundle (`data/model_weights_v51.json`, SHA-256 `bf84f90a4bc8`) is re
 - **`v52/offline.html`**: an opt-in offline copy (`sw_v52.js`, scope `/v52/` only, files listed in
   `precache_v52.json`) with a five-minute drill, a readiness check (every file cached, and the cached bundle
   hash equals the pin), one-tap removal, and a data-flow privacy table.
-- **Test**: `node --test ../tests/test_web_v52.mjs`; open `http://localhost:8080/v52/`.
+- **Release-candidate fixes (Item 418 nits)**: N-1 `fmtInt` in `evidence_v52.js` is a linear formatter
+  (no lookahead regex); N-2 one-tap removal deletes every `furgood-v52-*` cache directly and never re-reads
+  the manifest, so a second tap while offline still ends in "removed" and no other cache is touched; N-3
+  two build hunks name the CSV downloads `furgood-v52-ledger.csv` and `furgood-v52-triage.csv` (schema
+  unchanged, `v51/app_v51.js` still frozen).
+- **Test**: `node --test ../tests/test_web_v52.mjs`; `node ../scripts/verify_v52_chrome.mjs` (loopback
+  only; includes the double offline Remove and the CSV names); `python3 -B -W error
+  ../scripts/check_writeup_v52.py` (add `--launched` once the three `[[PENDING_V52_*]]` placeholders are
+  filled); open `http://localhost:8080/v52/`.
 
 ### Rollback
 
