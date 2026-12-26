@@ -1,8 +1,9 @@
 # AI Fur Good v5.1: helping Malaysian shelters act on long-wait listings
 
-> Demo video: [[PENDING_V51_YT_URL]]
+> Demo video: https://youtu.be/rQQIAKekwXc
 > Live app: https://luohu-arch.github.io/petfinder-ai-fur-good/v51/ (v5 at `/v5/` and the v4.1 classic page at the site root stay live for rollback)
-> Code: `luohu-arch/petfinder-ai-fur-good`, commit [[PENDING_V51_COMMIT_SHA]] (later commits are docs only) · MIT code, CC BY 4.0 text · academic entry
+> Code: `luohu-arch/petfinder-ai-fur-good`, commit `bb04c28c3c21` (later commits are docs only) · MIT code, CC BY 4.0 text · academic entry
+> Kaggle notebook (CPU, 0 GPU): https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro
 
 ## 1. Problem and who acts
 

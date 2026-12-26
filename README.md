@@ -5,6 +5,11 @@ Clean, reproducible, compliance-first workspace for Kaggle prize competitions.
 ## Active Competition
 
 - **[PetFinder.my - AI Fur Good](competitions/petfinder-ai-fur-good/)**:
+  - **Live Demo v5.1 (GitHub Pages)**: https://luohu-arch.github.io/petfinder-ai-fur-good/v51/ (`/v5/` stays live for rollback; site root `/` stays the v4.1 classic page)
+  - **v5.1 Demo Video (1080p, YouTube Unlisted)**: https://youtu.be/rQQIAKekwXc
+  - **Public Kaggle Notebook (v5.1, CPU only, 0 GPU)**: https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro
+  - **Public Kaggle Dataset (v5.1 source)**: https://www.kaggle.com/datasets/kaee0088/petfinder-fur-good-v51-src
+  - [v5.1 Write-up](competitions/petfinder-ai-fur-good/writeup/WRITEUP_V51.md)
   - **Live Demo v5 (GitHub Pages)**: https://luohu-arch.github.io/petfinder-ai-fur-good/v5/ (site root `/` stays the v4.1 classic page for rollback)
   - **Public Kaggle Notebook (v5, CPU only, 0 GPU)** (`NB_URL`): https://www.kaggle.com/code/kaee0088/petfinder-v5-cpu-repro
   - **v5 Demo Video (1080p, offline TTS, YouTube Unlisted)** (`YT_URL`): https://youtu.be/d-c_Busf5Fs
