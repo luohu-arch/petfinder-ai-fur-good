@@ -27,9 +27,16 @@ It reads, and never writes, the v5.2.1 default-off candidate files and the froze
                    aria-label, every <text> tag ends in lang and xml:lang, the mount container label is localised, and
                    neither the poster
                    nor the Writeup draft nor the walkthrough uses the staged-release word the v5.2 preflight forbids.
-  n5_contrast      exact WCAG 2.1 relative-luminance ratios of the poster colours: track on page >= 3.0:1 (1.4.11),
-                   fill on track and every text pair >= 4.5:1; every fill in renderSvg is exactly
-                   fill="${color(e.fill | e.fillColor | COLORS.<key>)}", with no colour literal and no style attribute.
+                   The STRINGS, COLORS and renderSvg headers are located on the masked code (string, template and
+                   regex contents blanked) and must each occur exactly once; <title> is the exact untagged template
+                   `<title id="${tid}" ${lng}>${title}</title>`, no <svg>/<title>/<text> template is tagged, `lng`
+                   and `tid` are declared once at depth 1 of renderSvg, <text> attributes are unique, and the whole
+                   module holds exactly 2 <text>, 1 <title> and 0 foreign/script/set/animate/use elements.
+  n5_contrast      exact WCAG 2.1 relative-luminance ratios of the poster colours (COLORS parsed by a strict token
+                   grammar: exactly bg/ink/accent/bar/fill/muted/photo, each a lowercase #rrggbb): track on page
+                   >= 3.0:1 (1.4.11), fill on track and every text pair >= 4.5:1; every fill in the module is one of
+                   the renderSvg sites fill="${color(e.fill | e.fillColor | COLORS.<one of the 7 keys>)}", with no
+                   colour literal, style attribute, opacity/stroke/stop-color or CSS colour function anywhere.
   i5_layout        offline deterministic layout audit at 360x800, 390x844 and 1440x900 from the shipped /v52/
                    stylesheets (breakpoints, paddings, grid minimums, fixed widths, wrapped tables) and the poster's
                    PAGE_GEOMETRY; this is an offline check, not a measurement on a real phone.
@@ -40,7 +47,9 @@ It reads, and never writes, the v5.2.1 default-off candidate files and the froze
   hygiene          the new Python files contain 0 assert statements and import no process, socket or HTTP module;
                    the poster module has no URL scheme (http, https, ws, wss or any ://, apart from one SVG namespace)
                    and its comment-stripped code names no network, storage or code-loading API (fetch, eval, Function,
-                   static or dynamic import, ...).
+                   static or dynamic import, global, process, ...); `constructor` appears only as a class method
+                   header. The JS lexer runs once per check (strip_js_comments_pair) and is capped at JS_MAX_TOKENS
+                   literals/comments/braces/opening parentheses.
 
   v521_judge_leap_verify.py verify --repo-root <competitions/petfinder-ai-fur-good> [--train-csv <train.csv>]
         [--item458-kit <dir> --item429-kit <dir> --item446-kit <dir>] [--out <new.json>]
@@ -453,11 +462,19 @@ _STRINGS_LANG_KEYS = frozenset(STRING_KEYS) | {"species", "age", "ageYears"}
 # Characters after which a '/' starts a regular-expression literal rather than a division.
 _REGEX_PREV = frozenset("(,=:[!&|?{};+-*%<>~^")
 _REGEX_KEYWORDS = frozenset(("return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void",
-                             "throw", "instanceof", "yield", "await"))
+                             "throw", "instanceof", "yield", "await", "default", "debugger", "break", "continue"))
 
 
 def strip_js_comments(src, mask=False):
-    """`src` with every `//...` and `/*...*/` comment removed, in one linear left-to-right pass that never
+    """The code (mask=False) or masked (mask=True) half of strip_js_comments_pair(src); see there."""
+    code, masked = strip_js_comments_pair(src)
+    return masked if mask else code
+
+
+def strip_js_comments_pair(src):
+    """(code, masked) for `src`, both built in the same single lexing pass.
+
+    `code` is `src` with every `//...` and `/*...*/` comment removed, in one linear left-to-right pass that never
     backtracks: compiled searches jump from one special character to the next, and each string, template piece
     or regex literal is consumed by one anchored match whose alternatives start with distinct characters.
 
@@ -465,67 +482,90 @@ def strip_js_comments(src, mask=False):
     depth) and inside regular-expression literals are kept, so a URL in a string stays visible and a comment can
     never hide code. A line comment keeps its newline and a block comment keeps one space plus its newlines, so
     line structure is preserved. An unterminated comment, string, template or regex, or more than
-    JS_MAX_TOKENS literals/comments/braces (the shipped poster has about 1,500), raises ValueError.
+    JS_MAX_TOKENS literals/comments/braces/opening parentheses (the shipped poster has about 2,100), raises
+    ValueError, so a flood of balanced `()` pairs is cut off after JS_MAX_TOKENS of them.
 
     Any line terminator other than LF (CR, U+2028, U+2029) is refused outright: ECMAScript ends a `//` comment
     at each of them, so accepting them would let a comment here hide code that a browser runs. A `/` right after
-    the `)` that closes an `if (...)`, `while (...)`, `for (...)` or `with (...)` header starts a regex literal,
-    as after `;`; parentheses are tracked with one boolean per open `(` (depth at most JS_MAX_TOKENS).
+    the `)` that closes an `if (...)`, `while (...)`, `for (...)`, `for await (...)` or `with (...)` header starts
+    a regex literal, as after `;` or a keyword such as `return`, `export default`, `debugger`, `break` or
+    `continue`; parentheses are tracked with one boolean per open `(` (depth at most JS_MAX_TOKENS).
 
-    With mask=True every string, template text piece and regex literal keeps its delimiters (and the `${` / `}`
-    of template code regions) but has its contents replaced by spaces (newlines kept). The result has exactly the
-    length of the mask=False result, so offsets line up, and every character left outside spaces is code.
+    `masked` is `code` with every string, template text piece and regex literal keeping its delimiters (and the
+    `${` / `}` of template code regions) but with its contents replaced by spaces (newlines kept). It has exactly
+    the length of `code`, so offsets line up, and every character left outside spaces is code.
     """
     bad_eol = _JS_BAD_EOL.search(src)
     if bad_eol:
         raise ValueError("non-LF line terminator refused (U+%04X at %d)" % (ord(bad_eol.group()), bad_eol.start()))
     out = []
+    mout = []
     n = len(src)
     i = 0
     steps = 0
     stack = []   # one entry per open `${`: the brace depth inside that code region
-    parens = []  # one entry per open `(`: True when it opens an if/while/for/with header
+    parens = []  # one entry per open `(`: True when it opens an if/while/for/for await/with header
     prev = ""    # last significant code character (for regex-vs-division)
     word = ""    # the identifier that ends at `prev` (a keyword such as `return` may precede a regex)
     dotted = False  # that identifier is a property name (`x.if`), never a keyword
     ctrl = False    # `prev` is the `)` closing a control header: a following `/` starts a regex
+    for_await = False  # `word` is the `await` of `for await`, so the next `(` opens a control header
     while i < n:
         m = (_JS_SPECIAL_IN_EXPR if stack else _JS_SPECIAL).search(src, i)
         j = m.start() if m else n
         if j > i:
             chunk = src[i:j]
             out.append(chunk)
+            mout.append(chunk)
             sig = chunk.rstrip()
             if sig:
+                old_prev, old_word = prev, word
                 prev = sig[-1]
                 tail = sig[-24:]
                 wm = _JS_TAIL_WORD.search(tail)
-                word = wm.group() if wm else ""
-                dotted = bool(wm) and tail[:wm.start()].rstrip().endswith(".")
+                before = ""
+                if wm:
+                    pre = sig[:len(sig) - len(tail) + wm.start()].rstrip()
+                    if pre:
+                        dotted = pre.endswith(".")
+                        pm = _JS_TAIL_WORD.search(pre[-24:])
+                        # `for` must itself be a keyword, not a property name (`x.for await (...)`)
+                        if pm and not pre[:len(pre) - len(pm.group())].rstrip().endswith("."):
+                            before = pm.group()
+                    else:  # the word opens this chunk: what precedes it ended the previous code (comments skipped)
+                        dotted = old_prev == "."
+                        before = old_word
+                    word = wm.group()
+                else:
+                    word, dotted = "", False
+                for_await = word == "await" and not dotted and before == "for"
                 ctrl = False
             if not m:
                 break
             i = j
         ch = src[i]
         if ch == "(":
-            if len(parens) >= JS_MAX_TOKENS:
-                raise ValueError("parentheses nested deeper than %d" % JS_MAX_TOKENS)
-            parens.append(word in _JS_CTRL_WORDS and not dotted)
+            steps += 1
+            if steps > JS_MAX_TOKENS:
+                raise ValueError("more than %d literals, comments, braces or parentheses" % JS_MAX_TOKENS)
+            parens.append((word in _JS_CTRL_WORDS and not dotted) or for_await)
             out.append(ch)
+            mout.append(ch)
             i += 1
-            prev, word, dotted, ctrl = ch, "", False, False
+            prev, word, dotted, ctrl, for_await = ch, "", False, False, False
             continue
         if ch == ")":
             if not parens:
                 raise ValueError("unbalanced ')'")
             is_ctrl = parens.pop()
             out.append(ch)
+            mout.append(ch)
             i += 1
-            prev, word, dotted, ctrl = ch, "", False, is_ctrl
+            prev, word, dotted, ctrl, for_await = ch, "", False, is_ctrl, False
             continue
         steps += 1
         if steps > JS_MAX_TOKENS:
-            raise ValueError("more than %d literals, comments or braces" % JS_MAX_TOKENS)
+            raise ValueError("more than %d literals, comments, braces or parentheses" % JS_MAX_TOKENS)
         nx = src[i + 1] if i + 1 < n else ""
         if ch == "/" and nx == "/":
             j = src.find("\n", i)
@@ -535,7 +575,9 @@ def strip_js_comments(src, mask=False):
             j = src.find("*/", i + 2)
             if j < 0:
                 raise ValueError("unterminated block comment")
-            out.append(" " + "\n" * src.count("\n", i, j))
+            blank = " " + "\n" * src.count("\n", i, j)
+            out.append(blank)
+            mout.append(blank)
             i = j + 2
             continue
         if ch in "'\"":
@@ -543,39 +585,44 @@ def strip_js_comments(src, mask=False):
             if not m:
                 raise ValueError("unterminated string literal or newline in it")
             g = m.group()
-            out.append(g[0] + _mask(g[1:-1]) + g[-1] if mask else g)
+            out.append(g)
+            mout.append(g[0] + _mask(g[1:-1]) + g[-1])
             i = m.end()
         elif ch == "`":
-            i = _template_tail(src, i, out, stack, mask)
+            i = _template_tail(src, i, out, mout, stack)
         elif ch == "/" and (prev == "" or prev in _REGEX_PREV or ctrl or (word in _REGEX_KEYWORDS and not dotted)):
             m = _JS_RX.match(src, i)
             if not m:
                 raise ValueError("unterminated regex literal")
             g = m.group()
-            out.append("/" + _mask(g[1:-1]) + "/" if mask else g)
+            out.append(g)
+            mout.append("/" + _mask(g[1:-1]) + "/")
             i = m.end()
         elif ch == "{":
             stack[-1] += 1
             out.append(ch)
+            mout.append(ch)
             i += 1
         elif ch == "}":
             if stack[-1] == 0:
                 stack.pop()
-                i = _template_tail(src, i, out, stack, mask)
+                i = _template_tail(src, i, out, mout, stack)
                 ch = "`"  # the template continues; whatever follows it is an operand position
             else:
                 stack[-1] -= 1
                 out.append(ch)
+                mout.append(ch)
                 i += 1
         else:  # "/" as division
             out.append(ch)
+            mout.append(ch)
             i += 1
-        prev, word, dotted, ctrl = ch, "", False, False
+        prev, word, dotted, ctrl, for_await = ch, "", False, False, False
     if stack:
         raise ValueError("unterminated template expression")
     if parens:
         raise ValueError("unbalanced '('")
-    return "".join(out)
+    return "".join(out), "".join(mout)
 
 
 JS_MAX_TOKENS = 4096
@@ -597,29 +644,52 @@ _JS_RX = re.compile(r"/(?:[^/\\\n\[]|\\[^\n]|\[(?:[^\]\\\n]|\\[^\n])*\])+/")
 _JS_TPL = re.compile(r"[`}](?:[^`\\$]|\\[\s\S]|\$(?!\{))*(?:`|\$\{)")
 
 
-def _template_tail(src, i, out, stack, mask=False):
+def _template_tail(src, i, out, mout, stack):
     """Copy one template piece starting at src[i] ('`' or the '}' closing a ${...} region) through its closing
-    backtick, or through the next `${` (pushing a new code region onto `stack`); returns the index after it."""
+    backtick, or through the next `${` (pushing a new code region onto `stack`), to `out` as is and to `mout`
+    with its text masked; returns the index after it."""
     m = _JS_TPL.match(src, i)
     if not m:
         raise ValueError("unterminated template literal")
     g = m.group()
     opens = g.endswith("${")
-    if mask:
-        tail = "${" if opens else "`"
-        g = g[0] + _mask(g[1:len(g) - len(tail)]) + tail
+    tail = "${" if opens else "`"
     out.append(g)
+    mout.append(g[0] + _mask(g[1:len(g) - len(tail)]) + tail)
     if opens:
         stack.append(0)
     return m.end()
 
 
-def strings_block(src):
-    start = src.find("export const STRINGS = deepFreeze({")
-    end = src.find("\n});", start) if start >= 0 else -1
-    if start < 0 or end < 0:
+def _lex(src, pair=None):
+    """(code, masked) of `src` (raises ValueError when it does not tokenise); `pair` reuses an earlier lex."""
+    return pair if pair is not None else strip_js_comments_pair(src)
+
+
+def _unique_header(masked, head, what):
+    """Offset of `head` in the masked code, which must hold it exactly once (a header spelled inside a string,
+    template or regex literal is masked out and never counts); otherwise ValueError."""
+    k = masked.count(head)
+    if k != 1:
+        raise ValueError("%s header found %d times in code (want exactly 1)" % (what, k))
+    return masked.find(head)
+
+
+def _strings_span(code, masked):
+    """(start, end) of the STRINGS table in `code`: from its unique header to the `\\n});` that closes it, both
+    located on the masked code."""
+    start = _unique_header(masked, _STRINGS_HEAD + "{", "STRINGS")
+    end = masked.find("\n});", start)
+    if end < 0:
         raise ValueError("STRINGS table not found")
-    return src[start:end]
+    return start, end
+
+
+def strings_block(src, pair=None):
+    """Comment-stripped text of the STRINGS table (raw or stripped input: stripping is idempotent)."""
+    code, masked = _lex(src, pair)
+    start, end = _strings_span(code, masked)
+    return code[start:end]
 
 
 STRINGS_MAX_TOKENS = 1024  # the shipped table has about 120 tokens
@@ -664,7 +734,7 @@ class _Toks:
         return tok[1]
 
 
-def _strings_object(tk, keys_allowed=None, nested_ok=True):
+def _strings_object(tk, keys_allowed=None, nested_ok=True, what="STRINGS"):
     """Parse `{ key: "value", ... }` (unquoted identifier keys, no duplicates, every value a plain string
     immediately followed by ',' or '}'; only `species` may hold a nested `{ dog, cat }` object, bare or wrapped
     in Object.freeze(...))."""
@@ -673,9 +743,9 @@ def _strings_object(tk, keys_allowed=None, nested_ok=True):
     while tk.peek() != ("p", "}"):
         key = tk.take("id")
         if key in out:
-            raise ValueError("duplicate STRINGS key %s" % key)
+            raise ValueError("duplicate %s key %s" % (what, key))
         if keys_allowed is not None and key not in keys_allowed:
-            raise ValueError("unexpected STRINGS key %s" % key)
+            raise ValueError("unexpected %s key %s" % (what, key))
         tk.take("p", ":")
         kind = tk.peek()
         if kind[0] == "str":
@@ -685,11 +755,11 @@ def _strings_object(tk, keys_allowed=None, nested_ok=True):
             if sorted(out[key]) != ["cat", "dog"]:
                 raise ValueError("STRINGS species must hold exactly dog and cat")
         else:
-            raise ValueError("unparsed STRINGS value for key %s" % key)
+            raise ValueError("unparsed %s value for key %s" % (what, key))
         if tk.peek() == ("p", ","):
             tk.take("p", ",")
         elif tk.peek() != ("p", "}"):
-            raise ValueError("STRINGS value for key %s is not followed by ',' or '}'" % key)
+            raise ValueError("%s value for key %s is not followed by ',' or '}'" % (what, key))
     tk.take("p", "}")
     return out
 
@@ -707,21 +777,18 @@ def _strings_wrapped(tk, keys_allowed, nested_ok):
     return _strings_object(tk, keys_allowed, nested_ok)
 
 
-def poster_strings(src, code=None):
+def poster_strings(src, pair=None):
     """{lang: {key: value}} for the STRINGS table of poster_v521.js (source parse, no JS execution).
 
     A strict linear token grammar over the comment-stripped table: exactly the three `en` / `ms` / `zh`
     `Object.freeze({ ... })` blocks, unquoted identifier keys, no duplicate key anywhere, every value a plain
     double-quoted string immediately followed by ',' or '}' (so no '+', call or other expression), and no nested
     object except `species: { dog, cat }`. Anything else (an escape, a single-quoted or template value, a quoted
-    key, an extra language, a stray token) fails closed with ValueError.
+    key, an extra language, a stray token) fails closed with ValueError. The header is located on the masked code
+    and must occur there exactly once, so a decoy header inside a string or template cannot shadow the table.
     """
-    if code is None:
-        code = strip_js_comments(src)
-    start = code.find(_STRINGS_HEAD + "{")
-    end = code.find("\n});", start) if start >= 0 else -1
-    if start < 0 or end < 0:
-        raise ValueError("STRINGS table not found")
+    code, masked = _lex(src, pair)
+    start, end = _strings_span(code, masked)
     tk = _Toks(_strings_tokens(code[start + len(_STRINGS_HEAD):end + 4]))
     tk.take("p", "{")
     out = {}
@@ -758,19 +825,45 @@ def poster_strings(src, code=None):
     return out
 
 
-def poster_colors(src):
-    start = src.find("export const COLORS = Object.freeze({")
-    end = src.find("});", start)
-    if start < 0 or end < 0:
+COLOR_KEYS = frozenset(("bg", "ink", "accent", "bar", "fill", "muted", "photo"))
+_COLORS_HEAD = "export const COLORS = Object.freeze("
+_COLOR_VALUE_RE = re.compile(r"#[0-9a-f]{6}")
+
+
+def _colors_span(code, masked):
+    """(start, end) of `export const COLORS = Object.freeze({ ... });` in `code`, end just past its `});`."""
+    start = _unique_header(masked, _COLORS_HEAD + "{", "COLORS")
+    end = masked.find("});", start)
+    if end < 0:
         raise ValueError("COLORS table not found")
-    return dict(re.findall(r'\b(\w{1,12}): "(#[0-9a-f]{6})"', src[start:end]))
+    return start, end + 3
+
+
+def poster_colors(src, pair=None):
+    """{key: "#rrggbb"} parsed from the comment-stripped COLORS table by the same strict token grammar as STRINGS:
+    the header occurs exactly once in code, unquoted unique keys, exactly the seven audited keys, every value a
+    plain lowercase #rrggbb string, no expression, comment shadow or trailing token; anything else is ValueError."""
+    code, masked = _lex(src, pair)
+    start, end = _colors_span(code, masked)
+    tk = _Toks(_strings_tokens(code[start + len(_COLORS_HEAD):end]))
+    cols = _strings_object(tk, COLOR_KEYS, nested_ok=False, what="COLORS")
+    tk.take("p", ")")
+    tk.take("p", ";")
+    if tk.peek() != ("eof", ""):
+        raise ValueError("trailing tokens after the COLORS table")
+    if set(cols) != COLOR_KEYS:
+        raise ValueError("COLORS keys %s, expected exactly %s" % (sorted(cols), sorted(COLOR_KEYS)))
+    bad = sorted(k for k, v in cols.items() if not _COLOR_VALUE_RE.fullmatch(v))
+    if bad:
+        raise ValueError("COLORS values for %s are not lowercase #rrggbb" % bad)
+    return cols
 
 
 def check_i3(src):
     try:
-        code = strip_js_comments(src)
-        s = poster_strings(src, code)
-        table = strings_block(code)  # comment-stripped, so a commented-out decoy header cannot shadow the table
+        pair = strip_js_comments_pair(src)
+        s = poster_strings(src, pair)
+        table = strings_block(src, pair)  # comment-stripped, so a commented-out decoy header cannot shadow the table
     except ValueError as e:
         return [_check("i3_parity", False, str(e))]
     goals = {k: s.get(k, {}).get("goal", "") for k in POSTER_LANGS}
@@ -801,12 +894,58 @@ _SVG_ROOT_RE = re.compile(r'`<svg xmlns="http://www\.w3\.org/2000/svg" ([^`\n>]{
 _SVG_PREFIX_BANNED_RE = re.compile(r"(?i)\blang\s*=|xml:lang|\brole\s*=|aria-label|\baria-hidden\s*=|\$\{lng\}")
 # One <text> start tag: lowercase, opening a backtick template, at most 400 attribute characters, closed by ${lng}.
 _TEXT_TAG_RE = re.compile(r"`<text ([^`\n>]{1,400}) \$\{lng\}>")
-_SVG_FOREIGN_RE = re.compile(r"(?i)<(?:foreignObject|script)\b")
+# The attributes of one <text> tag: space-separated name="value" pairs and nothing else (names checked unique).
+_TEXT_ATTRS_RE = re.compile(r'[A-Za-z_:][\w:.-]*="[^"]*"(?: [A-Za-z_:][\w:.-]*="[^"]*")*')
+_ATTR_NAME_RE = re.compile(r'([A-Za-z_:][\w:.-]*)="[^"]*"')
+# The one <title>: the whole element in an untagged backtick template, its id the one aria-labelledby names.
+_TITLE_RE = re.compile(r'`<title id="\$\{tid\}" \$\{lng\}>\$\{title\}</title>`')
+# Foreign content, script and declarative paint / reference elements (set, animate*, use) never belong in the poster.
+_SVG_FOREIGN_RE = re.compile(r"(?i)<(?:foreignObject|script|set|animate\w*|use|iframe|embed|object)\b")
+_LNG_DECL = 'const lng = `lang="${tag}" xml:lang="${tag}"`;'
+_TID_DECL = "const tid = titleIdFor(layout, opts);"
+_TAG_RECEIVER = re.compile(r"[\w$)\]]")
 
 
 def _opens_template(masked, i):
-    """True when masked[i] is the backtick that opens a template literal (its first text character is masked)."""
-    return 0 <= i < len(masked) - 1 and masked[i] == "`" and masked[i + 1] == " "
+    """True when masked[i] is the backtick that opens an untagged template literal: its first text character is
+    masked and the code before it (whitespace and comments skipped) is not a tag expression (an identifier, `)` or
+    `]`), so no tag function can rewrite or drop the interpolations."""
+    if not (0 <= i < len(masked) - 1 and masked[i] == "`" and masked[i + 1] == " "):
+        return False
+    j = i - 1
+    while j >= 0 and masked[j] in " \t\n":
+        j -= 1
+    return j < 0 or not _TAG_RECEIVER.match(masked[j])
+
+
+def _decl_at_depth1(body, mbody, decl, name):
+    """`decl` occurs exactly once in the renderSvg body, at brace depth 1 (directly in the function body, not in a
+    nested block that could shadow it), and `name` is declared nowhere else in the body."""
+    if body.count(decl) != 1:
+        return False
+    p = body.find(decl)
+    depth = mbody.count("{", 0, p) - mbody.count("}", 0, p)
+    decls = len(re.findall(r"(?<![\w$])(?:const|let|var)\s+%s(?![\w$])" % name, mbody))
+    return depth == 1 and decls == 1
+
+
+def _svg_file_problems(code):
+    """File-wide SVG markup invariants on the comment-stripped module: exactly the two <text> tags and the one
+    <title> that renderSvg emits, and no foreign / script / declarative-paint element anywhere (so a helper outside
+    renderSvg cannot emit unaudited markup)."""
+    bad = []
+    texts = len(re.findall(r"(?i)<text\b", code))
+    titles = len(re.findall(r"(?i)<title\b", code))
+    foreign = len(_SVG_FOREIGN_RE.findall(code))
+    if texts != 2:
+        bad.append("<text> in file %d (want 2)" % texts)
+    if titles != 1:
+        bad.append("<title> in file %d (want 1)" % titles)
+    if foreign:
+        bad.append("foreign/script/set/animate/use elements in file %d" % foreign)
+    return bad
+
+
 STAGED_SCAN_FILES = ("src/web_v521/poster_v521.js", "writeup/WRITEUP_V521_DRAFT.md", "docs/v521_before_after_walkthrough.md")
 
 
@@ -817,19 +956,32 @@ def check_i4(src, others=None):
 
     The <svg>, <title> and <text> checks run on the comment-stripped renderSvg body, count every case-insensitive
     `<svg` / `<text` regardless of quote style, and require exactly one complete root (no duplicate lang, role or
-    aria-label in its prefix) and ${lng} closing every <text> tag."""
+    aria-label in its prefix) and ${lng} closing every <text> tag. Each of <svg>, <title> and <text> must open an
+    untagged backtick template; `lng` and `tid` are declared once, directly in the renderSvg body; across the whole
+    comment-stripped module there are exactly 2 <text>, 1 <title> and 0 foreign/declarative elements."""
     res = []
     missing = []
     try:
-        code = strip_js_comments(src)
+        pair = strip_js_comments_pair(src)
     except ValueError as e:
-        code = ""
+        pair = None
         missing.append("source does not tokenise: %s" % e)
-    body, mbody = _render_svg_span(code)
-    req_body = ['<title id="${tid}" ${lng}>', 'const lng = `lang="${tag}" xml:lang="${tag}"`']
+    code = pair[0] if pair else ""
+    body, mbody = _render_svg_span(src, pair) if pair else ("", "")
+    req_body = ['<title id="${tid}" ${lng}>', _LNG_DECL, _TID_DECL]
     req_src = ['box.setAttribute("aria-label", STRINGS[l].region)', 'box.setAttribute("lang", LANG_TAGS[l])',
                'zh: "zh-Hans"']
     missing += [r for r in req_body if r not in body] + [r for r in req_src if r not in code]
+    missing += _svg_file_problems(code) if pair else []
+    for decl, name in ((_LNG_DECL, "lng"), (_TID_DECL, "tid")):
+        if body and not _decl_at_depth1(body, mbody, decl, name):
+            missing.append("%s declared once at depth 1 of renderSvg" % name)
+    lng_uses = len(re.findall(r"(?<![\w$])lng(?![\w$])", mbody))
+    if lng_uses != 5:
+        missing.append("lng named %d times in renderSvg (want 5: declaration, root, title, 2 text)" % lng_uses)
+    title_els = list(_TITLE_RE.finditer(body))
+    if len(title_els) != 1 or not _opens_template(mbody, title_els[0].start()):
+        missing.append("one <title id=${tid} ${lng}>${title}</title> in an untagged template (found %d)" % len(title_els))
     svg_all = len(re.findall(r"(?i)<svg\b", code))
     svg_body = len(re.findall(r"(?i)<svg\b", body))
     roots = list(_SVG_ROOT_RE.finditer(body))
@@ -845,7 +997,7 @@ def check_i4(src, others=None):
         missing.append("<svg> root outside a template literal")
     foreign = len(_SVG_FOREIGN_RE.findall(body))
     if foreign:
-        missing.append("<foreignObject>/<script> in renderSvg %d" % foreign)
+        missing.append("<foreignObject>/<script>/<set>/<animate>/<use> in renderSvg %d" % foreign)
     text_tags = 0
     text_lng = 0
     for m in re.finditer(r"(?i)<text\b", body):
@@ -854,7 +1006,10 @@ def check_i4(src, others=None):
         p = m.start()
         tm = _TEXT_TAG_RE.match(body, p - 1) if p >= 1 else None
         if tm and _opens_template(mbody, p - 1) and not _SVG_PREFIX_BANNED_RE.search(tm.group(1)):
-            text_lng += 1
+            attrs = tm.group(1)
+            names = _ATTR_NAME_RE.findall(attrs) if _TEXT_ATTRS_RE.fullmatch(attrs) else []
+            if names and len(names) == len(set(names)):
+                text_lng += 1
     res.append(_check("i4_svg_accessible_name_and_lang", not missing and text_tags == text_lng == 2,
                       "missing %s, <text> tags in renderSvg %d with lang %d" % (missing, text_tags, text_lng)))
     staged_by = {STAGED_SCAN_FILES[0]: fold(src).count(_STAGED_WORD)}
@@ -870,7 +1025,7 @@ def check_i4(src, others=None):
             staged_by[rel] = fold(t).count(_STAGED_WORD)
     staged = sum(v for v in staged_by.values() if isinstance(v, int))
     try:
-        regions = {k: v.get("region", "") for k, v in poster_strings(src, code).items()} if code else {}
+        regions = {k: v.get("region", "") for k, v in poster_strings(src, pair).items()} if pair else {}
     except ValueError:
         regions = {}
     labels_ok = len(regions) == 3 and all(regions.values()) and len(set(regions.values())) == 3
@@ -903,24 +1058,26 @@ WCAG_PAIRS = (("ink", "bg", 4.5), ("muted", "bg", 4.5), ("accent", "bg", 4.5), (
 
 def check_n5(src):
     try:
-        cols = poster_colors(src)
+        pair = strip_js_comments_pair(src)
+        cols = poster_colors(src, pair)
         ratios = {"%s/%s" % (f, b): round(contrast(cols[f], cols[b]), 3) for f, b, _ in WCAG_PAIRS}
     except (ValueError, KeyError) as e:
         return [_check("n5_contrast", False, "colours: %s" % e)], {}
     fails = ["%s/%s" % (f, b) for f, b, m in WCAG_PAIRS if contrast(cols[f], cols[b]) < m]
     old_track = "#f3d9c4" in src
-    # Every fill in renderSvg is exactly fill="${color(<ref>)}" over a layout field or a COLORS key: no colour
-    # literal, no style attribute and no other fill= spelling may reach the SVG unaudited. Outside the COLORS table
-    # the comment-stripped module holds no hex colour at all, and renderSvg sets no opacity / stroke / stop-color,
-    # calls no CSS colour function and builds no '#' string.
-    try:
-        code = strip_js_comments(src)
-    except ValueError:
-        code = ""
-    body = _render_svg_span(code)[0]
-    cstart = code.find("export const COLORS = Object.freeze({")
-    cend = code.find("});", cstart) if cstart >= 0 else -1
-    outside_hex = len(_HEX_RE.findall(code[:cstart] + code[cend:])) if cstart >= 0 and cend >= 0 else -1
+    # Every fill in the module is one of the renderSvg sites, exactly fill="${color(<ref>)}" over a layout field or
+    # one of the seven audited COLORS keys: no colour literal, no style attribute and no other fill= spelling may
+    # reach the SVG unaudited, from renderSvg or from any helper. Outside the COLORS table the comment-stripped
+    # module holds no hex colour at all, sets no opacity / stroke / stop-color, calls no CSS colour function and
+    # holds no foreign or declarative-paint element; renderSvg builds no '#' string.
+    code, masked = pair
+    body = _render_svg_span(src, pair)[0]
+    cstart, cend = _colors_span(code, masked)
+    outside_hex = len(_HEX_RE.findall(code[:cstart] + code[cend:]))
+    file_bad = _svg_file_problems(code)
+    file_fills = len(_FILL_ANY_RE.findall(code))
+    file_styles = len(_STYLE_RE.findall(code))
+    file_paint = len(_PAINT_ATTR_RE.findall(code)) + len(_PAINT_FN_RE.findall(code))
     if body:
         good = len(_FILL_OK_RE.findall(body))
         any_fill = len(_FILL_ANY_RE.findall(body))
@@ -929,15 +1086,17 @@ def check_n5(src):
         paint = len(_PAINT_ATTR_RE.findall(body)) + len(_PAINT_FN_RE.findall(body)) + len(_HASH_STR_RE.findall(body))
     else:
         good, any_fill, hexes, styles, paint = 0, -1, -1, -1, -1
-    fills_ok = good >= 6 and any_fill == good and hexes == 0 and styles == 0 and paint == 0 and outside_hex == 0
+    fills_ok = (good >= 6 and any_fill == good == file_fills and hexes == 0 and styles == 0 == file_styles
+                and paint == 0 == file_paint and outside_hex == 0 and not file_bad)
     return [_check("n5_contrast", not fails and not old_track and fills_ok,
-                   "ratios %s, below minimum %s, old track present %s, renderSvg fills via color(ref) %d of %d, "
-                   "colour literals %d, style attributes %d, opacity/stroke/colour functions/'#' strings %d, "
-                   "hex colours outside COLORS %d" % (
-                       json.dumps(ratios), fails, old_track, good, any_fill, hexes, styles, paint, outside_hex))], ratios
+                   "ratios %s, below minimum %s, old track present %s, renderSvg fills via color(ref) %d of %d "
+                   "(fill= in file %d), colour literals %d, style attributes %d (in file %d), opacity/stroke/colour "
+                   "functions/'#' strings %d (paint in file %d), hex colours outside COLORS %d, file markup %s" % (
+                       json.dumps(ratios), fails, old_track, good, any_fill, file_fills, hexes, styles, file_styles,
+                       paint, file_paint, outside_hex, file_bad))], ratios
 
 
-_FILL_OK_RE = re.compile(r'fill="\$\{color\((?:e\.fill|e\.fillColor|COLORS\.[A-Za-z_]\w{0,23})\)\}"')
+_FILL_OK_RE = re.compile(r'fill="\$\{color\((?:e\.fill|e\.fillColor|COLORS\.(?:%s))\)\}"' % "|".join(sorted(COLOR_KEYS)))
 _FILL_ANY_RE = re.compile(r"(?i)fill\s*=")
 _HEX_RE = re.compile(r"#[0-9a-fA-F]{3,8}")
 _STYLE_RE = re.compile(r"(?i)\bstyle\s*=|<style\b")
@@ -945,24 +1104,40 @@ _PAINT_ATTR_RE = re.compile(r"(?i)\b(?:opacity|fill-opacity|stroke|stop-color)\s
 _PAINT_FN_RE = re.compile(r"(?i)\b(?:rgb|rgba|hsl|hsla|var|color-mix)\s*\(")
 _HASH_STR_RE = re.compile(r"[\"'`]#")
 _BRACE_RE = re.compile(r"[{}]")
+_PAREN_RE = re.compile(r"[()]")
+_OPEN_BODY_RE = re.compile(r"[ \t\n]*\{")
+_RENDER_SVG_HEAD = "export function renderSvg("
 
 
-def _render_svg_span(src):
+def _render_svg_span(src, pair=None):
     """(body, masked body) of `export function renderSvg(...) { ... }` in the comment-stripped `src` (raw or
     already stripped: stripping is idempotent), through the `}` that closes its opening brace, or ('', '') when it
     is missing, untokenisable or unbalanced. Braces are matched on the masked code (string, template text and regex
     contents blanked, same length), so a `{` or `}` inside a literal, or an early unindented `}` line, cannot end
-    the body early or hide statements after it."""
+    the body early or hide statements after it.
+
+    The header is located on the masked code and must occur there exactly once (a decoy header inside a string
+    or template is masked out and cannot pull the audit onto dead code), and brace matching starts at the `{`
+    that directly follows the `)` closing the parameter list (default values may hold braces)."""
     try:
-        code = strip_js_comments(src)
-        masked = strip_js_comments(src, mask=True)
+        code, masked = _lex(src, pair)
+        start = _unique_header(masked, _RENDER_SVG_HEAD, "renderSvg")
     except ValueError:
         return "", ""
-    start = code.find("export function renderSvg(")
-    if start < 0 or len(masked) != len(code):
+    if len(masked) != len(code):
+        return "", ""
+    pdepth = 0
+    open_brace = -1
+    for m in _PAREN_RE.finditer(masked, start + len(_RENDER_SVG_HEAD) - 1):
+        pdepth += 1 if m.group() == "(" else -1
+        if pdepth == 0:
+            ob = _OPEN_BODY_RE.match(masked, m.end())
+            open_brace = ob.end() - 1 if ob else -1
+            break
+    if open_brace < 0:
         return "", ""
     depth = 0
-    for m in _BRACE_RE.finditer(masked, start):
+    for m in _BRACE_RE.finditer(masked, open_brace):
         depth += 1 if m.group() == "{" else -1
         if depth == 0:
             end = m.end()
@@ -1247,13 +1422,17 @@ _JS_URL_SCHEMES = ("http://", "https://", "ws://", "wss://", "://")
 # `Function`, `eval`, a static `import` and `import(...)` with any spacing or comment in between are refused).
 _JS_NET_WORDS = ("fetch", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "importScripts", "child_process",
                  "localStorage", "sessionStorage", "indexedDB", "eval", "Function", "import", "require",
-                 "globalThis", "window", "self", "Reflect", "Proxy")
+                 "globalThis", "window", "self", "Reflect", "Proxy", "global", "process")
 _JS_NET_RE = re.compile(r"(?<![\w$])(%s)(?![\w$])" % "|".join(_JS_NET_WORDS))
 # Also refused in the lowercased file text: script-capable or opaque URL schemes and protocol-relative URLs.
-_JS_BAD_SCHEMES = ("javascript:", "blob:", "data:text/", "data:image/svg")
-_JS_PROTO_REL_RE = re.compile(r"""['"`]//[a-z0-9.-]""")
+_JS_BAD_SCHEMES = ("javascript:", "vbscript:", "blob:", "data:text/", "data:image/svg", "data:application/xhtml")
+_JS_PROTO_REL_RE = re.compile(r"""['"`]\s*//[a-z0-9.-]""")
 # Prototype-chain access to a constructor (`x.constructor`, `x["constructor"]`); a class `constructor(...)` passes.
 _JS_CTOR_RE = re.compile(r"""\.\s*constructor\b|\[\s*['"`]constructor['"`]\s*\]""")
+# In the masked code every `constructor` word must be a class method header such as `constructor(msg) {`; any other
+# use (a destructuring `{ constructor: F }`, a shorthand property, a bare reference) is refused.
+_JS_CTOR_WORD_RE = re.compile(r"(?<![\w$])constructor(?![\w$])")
+_JS_CTOR_HEADER_RE = re.compile(r"(?<![\w$.])constructor[ \t]*\([\w$ ,]*\)[ \t]*\{")
 
 
 def check_hygiene(texts):
@@ -1272,8 +1451,7 @@ def check_hygiene(texts):
     if _JS_PROTO_REL_RE.search(scrubbed):
         js_hits.append("protocol-relative URL")
     try:
-        code = strip_js_comments(poster)
-        masked = strip_js_comments(poster, mask=True)
+        code, masked = strip_js_comments_pair(poster)
     except ValueError as e:
         code = masked = ""
         js_hits.append("untokenisable: %s" % e)
@@ -1281,7 +1459,7 @@ def check_hygiene(texts):
     # Outside string / template / regex literals a backslash can only be an identifier escape (f\u0065tch).
     if "\\" in masked:
         js_hits.append("escape outside a literal")
-    if _JS_CTOR_RE.search(code):
+    if _JS_CTOR_RE.search(code) or len(_JS_CTOR_WORD_RE.findall(masked)) != len(_JS_CTOR_HEADER_RE.findall(masked)):
         js_hits.append("constructor lookup")
     detail["poster_net_api"] = js_hits
     ok = ok and not js_hits
@@ -1345,6 +1523,16 @@ def redos_report(kib=72):
         "parens": "(" * n, "ctrl_regex": "if (a) /x/;" * (n // 11), "dotted_if": "x.if(a)/2;" * (n // 10),
         "svg_braces": "export function renderSvg(a) {" + "{`${'}'}`}/[}]/;" * (n // 16) + "\n}\n",
         "escapes": "f\\u0065tch;" * (n // 11),
+        # Delta-4: balanced-paren flood (capped by JS_MAX_TOKENS) and the regex-start keyword contexts C1a-C1e
+        "balanced_parens": "()" * (n // 2), "paren_words": "f(a)" * (n // 4),
+        "export_default_rx": "export default /[/*]/;" * (n // 22), "debugger_rx": "debugger\n/[/*]/;" * (n // 16),
+        "for_await_rx": "for await (a) /[/*]/;" * (n // 21), "break_rx": "break\n/x/;continue\n/y/;" * (n // 24),
+        "for_await_comment": "for /*c*/ await " * (n // 16),
+        "ctor_words": "constructor(a, b) {" * (n // 19), "colors_head": "export const COLORS = Object.freeze({" * (n // 38),
+        "title_tags": '`<title id="${tid}" ${lng}>${title}</title>`' * (n // 45),
+        "text_attrs": "`<text " + 'a="1" ' * (n // 6 - 2) + "${lng}>`",
+        "proto_ws": '"' + " " * (n - 2) + "/",
+        "svg_text_tags": "export function renderSvg(a) {\n" + ("parts.push(`<text " + 'a="1" ' * 60 + "${lng}>`);\n") * (n // 392) + "}\n",
     }
     ids = {"0123456789abcdef0123456789abcdef", "aBcDeFgHi"}
     fns = {
@@ -1371,6 +1559,7 @@ def redos_report(kib=72):
     mx, mxw = max(worst.values()), max(worst_wall.values())
     return (0 if mx < REDOS_LIMIT_MS and mxw < REDOS_LIMIT_MS else 1), {
         "schema": SCHEMA + "#redos", "kib": kib, "limit_ms": REDOS_LIMIT_MS, "max_ms": mx, "wall_max_ms": mxw,
+        "probes": sorted(probes),
         "per_function_max_ms": worst, "per_function_wall_max_ms": worst_wall}
 
 

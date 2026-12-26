@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -741,6 +742,238 @@ class TestDelta3(unittest.TestCase):
         drift = self._poster('photo: "Photo",', 'photo: "Photo", /* medical */')
         self.assertEqual(self._i3(drift), "pass")  # a comment is not shipped text
         self.assertEqual(self._i3(self._poster('photo: "Photo",', 'photo: "Medical photo",')), "fail")
+
+
+class TestDelta4(unittest.TestCase):
+    """Delta-3 blind-review probes (D3-I-1..4, D3-N-1..4): each one slipped past 6c90e0f78778 and fails closed now,
+    while the unmodified shipped poster still passes every check (0 false positives)."""
+
+    NAME = "src/web_v521/poster_v521.js"
+    I4 = "i4_svg_accessible_name_and_lang"
+    END = 'parts.push("</svg>");'
+    HEAD = "/** Self-contained SVG string: escaped text, generic font, no external references. */"
+    BAD_MARKUP = TestDelta3.BAD_MARKUP
+    TITLE = '`<title id="${tid}" ${lng}>${title}</title>`]'
+    LNG = 'const lng = `lang="${tag}" xml:lang="${tag}"`;'
+    TEXT = 'parts.push(`<text x="${num(e.x)}" y="${num(e.y)}" font-family'
+
+    def _poster(self, old, new):
+        self.assertEqual(POSTER.count(old), 1, old)
+        return POSTER.replace(old, new, 1)
+
+    def _hyg(self, text):
+        return V.check_hygiene({self.NAME: text})[0]["status"]
+
+    def _n5(self, text):
+        return V.check_n5(text)[0][0]["status"]
+
+    def _i4(self, text):
+        return _status(V.check_i4(text), self.I4)
+
+    def _i3(self, text):
+        return _status(V.check_i3(text), "i3_parity")
+
+    def _all(self, text):
+        return {"hygiene": self._hyg(text), "n5": self._n5(text), "i4": self._i4(text), "i3": self._i3(text)}
+
+    def test_shipped_poster_zero_false_positives(self):
+        self.assertEqual(set(self._all(POSTER).values()), {"pass"})
+        code, masked = V.strip_js_comments_pair(POSTER)
+        self.assertEqual((code, masked), (V.strip_js_comments(POSTER), V.strip_js_comments(POSTER, mask=True)))
+        self.assertEqual(len(code), len(masked))
+        for head in ("export function renderSvg(", "export const STRINGS = deepFreeze({", "export const COLORS = Object.freeze({"):
+            self.assertEqual(masked.count(head), 1, head)
+        self.assertEqual(V.poster_colors(POSTER), {"bg": "#fff8ef", "ink": "#2b2118", "accent": "#c2410c", "bar": "#b48563",
+                                                   "fill": "#052e16", "muted": "#6b5b4d", "photo": "#e7ddd3"})
+        self.assertLess(POSTER.count("("), V.JS_MAX_TOKENS)
+        self.assertEqual(V._svg_file_problems(code), [])
+
+    # ---- D3-I-1: regex after default / debugger / break / continue / for await (...), balanced-paren flood
+    def test_c1_regex_start_keywords(self):
+        S = V.strip_js_comments
+        tail = '/[/*]/; fetch("x"); //*/\n'
+        for pre in ("export default ", "debugger\n", "for await (const _ of [1]) ", "if (0) for (;;) { break\n",
+                    "if (0) for (;;) { continue\n", "for /*c*/ await (const _ of [1]) ", "x = 1; default: "):
+            self.assertIn('fetch("x")', S(pre + tail), pre)
+        probes = {
+            "C1a": "\nexport default /[/*]/; fetch(\"x\"); //*/\n",
+            "C1b": "\ndebugger\n/[/*]/; fetch(\"x\"); //*/\n",
+            "C1c": "\nasync function _f() { for await (const _ of [1]) /[/*]/; fetch(\"x\"); //*/\n}\n",
+            "C1d": "\nif (0) for (;;) { break\n/[/*]/; } fetch(\"x\"); //*/\n",
+            "C1d2": "\nif (0) for (;;) { continue\n/[/*]/; } fetch(\"x\"); //*/\n",
+        }
+        for probe, extra in probes.items():
+            self.assertEqual(self._hyg(POSTER + extra), "fail", probe)
+        c1e = self._poster(self.END, "debugger\n/[/*]/; " + self.BAD_MARKUP + " //*/\n  " + self.END)
+        self.assertIn("untagged", V.render_svg_body(c1e))
+        self.assertEqual(self._n5(c1e), "fail")
+        self.assertEqual(self._i4(c1e), "fail")
+        # still division: a property named like a keyword, and `await (...)` that is not a for-await header
+        self.assertEqual(S("q = x.default / 2 // c\n"), "q = x.default / 2 \n")
+        self.assertEqual(S("q = x.break / 2 // c\n"), "q = x.break / 2 \n")
+        self.assertEqual(S("q = await (a) / 2 // c\n"), "q = await (a) / 2 \n")
+        self.assertEqual(S("q = x.for await (a) / 2 // c\n"), "q = x.for await (a) / 2 \n")
+
+    def test_c1_balanced_paren_flood_capped(self):
+        flood = "()" * (72 * 1024 // 2)
+        with self.assertRaises(ValueError):
+            V.strip_js_comments_pair(flood)
+        ok = "()" * (V.JS_MAX_TOKENS // 2)
+        self.assertEqual(V.strip_js_comments(ok), ok)
+        fns = (V.strip_js_comments_pair, V.check_i4, V.check_n5, V.check_i3,
+               lambda t: V.check_hygiene({self.NAME: t}))
+        for fn in fns:
+            best = None
+            for _ in range(3):
+                t0 = time.process_time()
+                try:
+                    fn(flood)
+                except ValueError:
+                    pass
+                dt = (time.process_time() - t0) * 1000.0
+                best = dt if best is None else min(best, dt)
+            self.assertLess(best, 40.0, fn)
+        self.assertEqual(self._hyg(POSTER + "\n" + flood + "\n"), "fail")
+
+    # ---- D3-I-2: headers located on masked code and unique; file-wide SVG invariants
+    def test_c2_headers_on_masked_code(self):
+        decoy_rs = 'const _decoy_rs = "export function renderSvg(";\nfunction _stopper() {}\n'
+        c2a = self._poster(self.HEAD, decoy_rs + self.HEAD).replace(self.END, self.BAD_MARKUP + "\n  " + self.END, 1)
+        self.assertIn("untagged", V.render_svg_body(c2a))
+        self.assertEqual(self._n5(c2a), "fail")
+        self.assertEqual(self._i4(c2a), "fail")
+        self.assertEqual(set(self._all(self._poster(self.HEAD, decoy_rs + self.HEAD)).values()), {"pass"})
+        # a second real header is ambiguous: refused
+        dup = self._poster(self.HEAD, "export function renderSvg(a) { return a; }\n" + self.HEAD)
+        self.assertEqual(V.render_svg_body(dup), "")
+        self.assertEqual(self._i4(dup), "fail")
+        self.assertEqual(self._n5(dup), "fail")
+        # default parameter values may hold braces: matching starts after the parameter list
+        dflt = self._poster("export function renderSvg(layout, opts) {", "export function renderSvg(layout, opts = {}) {")
+        self.assertTrue(V.render_svg_body(dflt).endswith('return parts.join("");\n}'))
+        # C2c: a template decoy STRINGS header before a drifted real table
+        sh = "export const STRINGS = deepFreeze({"
+        decoy = "const _d = `" + sh + ' en: Object.freeze({ goal: "Care fund goal: {goal}" }) });`;\n'
+        c2c = self._poster(sh, decoy + sh).replace('goal: "Care fund goal: {goal}",', 'goal: "Medical fund goal: {goal}",', 1)
+        self.assertEqual(self._i3(c2c), "fail")
+        self.assertEqual(self._i3(self._poster(sh, decoy + sh)), "pass")
+        with self.assertRaises(ValueError):
+            V.poster_strings(self._poster(sh, "export const STRINGS = deepFreeze({ en: {} });\n" + sh))
+
+    def test_c2b_helper_outside_render_svg(self):
+        helpers = {
+            "white_fill": "'<rect fill=\"white\"/>'", "opacity": "'<rect fill-opacity=\"0.05\"/>'",
+            "style": "'<rect style=\"x\"/>'", "untagged_text": "'<text>untagged</text>'",
+            "foreign": "'<foreignObject></foreignObject>'", "title": "'<title>x</title>'",
+            "rgb": "'<rect filter=\"rgb(1,2,3)\"/>'",
+        }
+        for probe, lit in helpers.items():
+            bad = self._poster(self.HEAD, "function _extraBadge() { return %s; }\n%s" % (lit, self.HEAD))
+            bad = bad.replace(self.END, "parts.push(_extraBadge());\n  " + self.END, 1)
+            self.assertIn("fail", (self._n5(bad), self._i4(bad)), probe)
+        for probe, lit in (("white_fill", helpers["white_fill"]), ("opacity", helpers["opacity"]),
+                           ("style", helpers["style"]), ("rgb", helpers["rgb"]), ("foreign", helpers["foreign"])):
+            bad = self._poster(self.HEAD, "function _extraBadge() { return %s; }\n%s" % (lit, self.HEAD))
+            self.assertEqual(self._n5(bad), "fail", probe)
+        for probe in ("untagged_text", "foreign", "title"):
+            bad = self._poster(self.HEAD, "function _extraBadge() { return %s; }\n%s" % (helpers[probe], self.HEAD))
+            self.assertEqual(self._i4(bad), "fail", probe)
+
+    # ---- D3-I-3: COLORS parsed from comment-stripped code, exact key set, audited COLORS.<key> fills
+    def test_c4_colors_strict(self):
+        c4a = self._poster('bar: "#b48563",', 'bar: "#f0e8e0", /* bar: "#b48563", */')
+        self.assertEqual(V.poster_colors(c4a)["bar"], "#f0e8e0")
+        self.assertEqual(self._n5(c4a), "fail")
+        bad_tables = {
+            "C4b": ('photo: "#e7ddd3" });', 'photo: "#e7ddd3", sneak: "#f0e8e0" });'),
+            "dup": ('photo: "#e7ddd3" });', 'photo: "#e7ddd3", bar: "#b48563" });'),
+            "missing": ('muted: "#6b5b4d", photo: "#e7ddd3" });', 'muted: "#6b5b4d" });'),
+            "expr": ('bar: "#b48563",', 'bar: "#b4" + "8563",'),
+            "upper": ('bar: "#b48563",', 'bar: "#B48563",'),
+            "short": ('bar: "#b48563",', 'bar: "#b48",'),
+            "quoted_key": ('bar: "#b48563",', '"bar": "#b48563",'),
+            "trailing": ('photo: "#e7ddd3" });', 'photo: "#e7ddd3" }), x;'),
+            "decoy_dup_header": ("export const COLORS = Object.freeze({",
+                                 'export const COLORS = Object.freeze({ bg: "#fff8ef" });\nexport const COLORS = Object.freeze({'),
+        }
+        for probe, (old, new) in bad_tables.items():
+            bad = self._poster(old, new)
+            with self.assertRaises(ValueError, msg=probe):
+                V.poster_colors(bad)
+            self.assertEqual(self._n5(bad), "fail", probe)
+        c4b2 = self._poster('fill="${color(COLORS.muted)}"', 'fill="${color(COLORS.sneak)}"')
+        self.assertEqual(self._n5(c4b2), "fail")
+        c4b3 = self._poster('photo: "#e7ddd3" });', 'photo: "#e7ddd3", sneak: "#f0e8e0" });')
+        c4b3 = c4b3.replace("fill: COLORS.bar,", "fill: COLORS.sneak,", 1)
+        self.assertIn("fill: COLORS.sneak,", c4b3)
+        self.assertEqual(self._n5(c4b3), "fail")
+        # a COLORS header spelled inside a string is masked out and does not count
+        decoy = self._poster(self.HEAD, 'const _c = "export const COLORS = Object.freeze({";\n' + self.HEAD)
+        self.assertEqual(self._n5(decoy), "pass")
+
+    def test_c4e_declarative_paint_elements(self):
+        for el in ('<set attributeName="fill" to="white"/>', '<animate attributeName="fill" to="white"/>',
+                   '<animateColor attributeName="fill"/>', '<use href="#a"/>', "<iframe></iframe>",
+                   "<SET attributeName=\"fill\"/>"):
+            bad = self._poster(self.END, "parts.push(`%s`);\n  %s" % (el, self.END))
+            self.assertEqual(self._n5(bad), "fail", el)
+            self.assertEqual(self._i4(bad), "fail", el)
+
+    # ---- D3-I-4: <title> exact and untagged, lng declared once at depth 1, no tagged templates
+    def test_c5_title_lng_and_tagged_templates(self):
+        probes = {
+            "C5a": (self.TITLE, "'<title id=\"${tid}\" ${lng}>${title}</title>']"),
+            "C5a2": (self.TITLE, '`<title id="${tid}" ${lng}>${title}</title>`, `<title>x</title>`]'),
+            "C5a3": (self.TITLE, '_raw`<title id="${tid}" ${lng}>${title}</title>`]'),
+            "C5a4": (self.TITLE, '"<title id=\\"${tid}\\" ${lng}>" + title + "</title>"]'),
+            "C5b": (self.LNG, 'const lng = ""; if (false) { ' + self.LNG + " }"),
+            "C5b2": (self.LNG, "{ " + self.LNG + " }"),
+            "C5b3": (self.LNG, self.LNG + " let lng2 = 1; { let lng = 0; }"),
+            "C5c": (self.TEXT, 'parts.push(_raw`<text x="${num(e.x)}" y="${num(e.y)}" font-family'),
+            "C5c2": (self.TEXT, 'parts.push(String.raw /* c */ `<text x="${num(e.x)}" y="${num(e.y)}" font-family'),
+            "C5c3": ("const parts = [`<svg", "const parts = [_raw`<svg"),
+            "C5c4": (self.TEXT, 'parts.push((t)\n`<text x="${num(e.x)}" y="${num(e.y)}" font-family'),
+            "C5d": ('font-family="sans-serif" font-size="${dim(e.size)}"',
+                    'font-family="sans-serif" font-size="1" font-size="${dim(e.size)}"'),
+            "C5d2": ('font-family="sans-serif" font-size="${dim(e.size)}"', "font-family=sans-serif font-size=\"${dim(e.size)}\""),
+            "C5g": ("const tid = titleIdFor(layout, opts);", 'const tid = "x";'),
+            "C5g2": ("const tid = titleIdFor(layout, opts);", "const tid = titleIdFor(layout, opts); { const tid = 1; }"),
+            "lng_param": (self.END, "[1].map((lng) => lng);\n  " + self.END),
+        }
+        self.assertEqual(self._i4(POSTER), "pass")
+        for probe, (old, new) in probes.items():
+            self.assertEqual(self._i4(self._poster(old, new)), "fail", probe)
+        # an untagged template after `(`, `[` or `,` is fine; whitespace and comments before the backtick are skipped
+        self.assertTrue(V._opens_template("x(` a`", 2))
+        self.assertTrue(V._opens_template("[ /**/ ` a`".replace("/**/", "    "), 7))
+        self.assertFalse(V._opens_template("f ` a`", 2))
+        self.assertFalse(V._opens_template("a] ` a`", 3))
+        self.assertFalse(V._opens_template("a)\n` a`", 3))
+
+    # ---- D3-N-1 / D3-N-2: constructor words, Node globals, spaced protocol-relative URLs, more schemes
+    def test_c3_hygiene_nits(self):
+        probes = {
+            "C3a": "\nconst { constructor: F } = () => 0;\n", "C3a2": "\nconst o = { constructor };\n",
+            "C3a3": "\nconst F = constructor;\n",
+            "C3c": '\nglobal.fetch2("x");\n', "C3d": '\nprocess.getBuiltinModule("x");\n',
+            "C3g": '\nconst u = " //evil.example/p.js";\n', "C3g2": "\nconst u = `\n//evil.example`;\n",
+            "C3g3": "\nconst u = '\t//cdn.example';\n",
+            "C3h": '\nconst u = "data:application/xhtml+xml,<b>x</b>";\n', "vbs": '\nconst u = "VBScript:msgbox(1)";\n',
+        }
+        for probe, extra in probes.items():
+            self.assertEqual(self._hyg(POSTER + extra), "fail", probe)
+        for extra in ("\nclass B { constructor(m) { this.m = m; } }\n", "\nclass C {\n  constructor() {}\n}\n",
+                      "\n// constructor global process\n",
+                      "\nconst globalish = 1; const processed = 2;\n"):
+            self.assertEqual(self._hyg(POSTER + extra), "pass", extra)
+
+    def test_redos_report_has_delta4_probes(self):
+        code, rep = V.redos_report(8)
+        self.assertEqual(code, 0, rep)
+        for probe in ("balanced_parens", "export_default_rx", "debugger_rx", "for_await_rx", "break_rx", "svg_text_tags"):
+            self.assertIn(probe, rep["probes"])
+        for f in ("strip_js_comments", "check_i4", "check_n5", "check_hygiene", "poster_strings"):
+            self.assertIn(f, rep["per_function_max_ms"])
 
 
 class LayoutAudit(unittest.TestCase):
