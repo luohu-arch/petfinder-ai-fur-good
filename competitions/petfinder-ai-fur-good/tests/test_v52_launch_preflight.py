@@ -645,10 +645,11 @@ class TestItem473(Base):
         card.write_text(text + "\nRelease candidate `98bddabe2d60` is the one to push.\n", encoding="utf-8")
         code, out, _ = self.preflight(root=root)
         self.assertEqual(code, 1)
-        self.assertEqual(self.failed(out), {"superseded_values_marked"})
+        # Item 476 I-1: the card is byte-pinned as well, so every edit also fails the pin row.
+        self.assertEqual(self.failed(out), {"superseded_values_marked", "launch_card_sha256_pinned"})
         card.write_text(text.replace("default-off", "default off"), encoding="utf-8")
         code, out, _ = self.preflight(root=root)
-        self.assertEqual(self.failed(out), {"v53_default_off"})
+        self.assertEqual(self.failed(out), {"v53_default_off", "launch_card_sha256_pinned"})
 
     # I-2 ---------------------------------------------------------------------------------------------------
     def test_i2_stage_real_checkout_is_pinned_and_clean(self):
@@ -747,7 +748,8 @@ class TestItem473(Base):
                         + "\nAlso https://www.kaggle.com/code/kaee0088/petfinder-v52-cpu-repro\n", encoding="utf-8")
         code, out, _ = self.preflight(root=root)
         self.assertEqual(code, 1)
-        self.assertEqual(self.failed(out), {"single_canonical_notebook:launch_card"})
+        self.assertEqual(self.failed(out), {"single_canonical_notebook:launch_card", "launch_card_sha256_pinned",
+                                            "launch_card_names_no_v52_kaggle_artefact"})
 
     def test_i4_writeup_naming_a_v52_kaggle_artefact_fails(self):
         root = self.copy_repo(name="n2")
@@ -766,6 +768,224 @@ class TestItem473(Base):
         code, out, _ = self.preflight(root=COMP)
         order = json.loads(out)["launch_order"]
         self.assertTrue(any(s.startswith("L-5") and self.pf.CPU_NOTEBOOK in s for s in order))
+
+
+#: Item 476 I-1: the Round-0 bypass lines (each one exited 0 LAUNCH_GO before the fix).
+KAGGLE_BYPASSES = (
+    "http://www.kaggle.com/code/kaee0088/petfinder-v52-cpu-repro",
+    "https://kaggle.com/code/kaee0088/petfinder-v52-cpu-repro",
+    "HTTPS://WWW.KAGGLE.COM/CODE/kaee0088/petfinder-v52-cpu-repro",
+    "https://www.kaggle.com/datasets/kaee0088/petfinder-fur-good-v52-src",
+    "See petfinder-v52-cpu-repro and petfinder-fur-good-v52-src",
+    "https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro?scriptVersionId=999",
+    "https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro/edit",
+    "https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro/",
+    # Variants beyond the report: http:// on the canonical slug, apex host, fragment, fullwidth, bare host.
+    "http://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro",
+    "https://kaggle.com/code/kaee0088/petfinder-v51-cpu-repro",
+    "https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro#cell-3",
+    "https://www.kaggle.com/code/kaee0088/\uff50etfinder-v51-cpu-repro2",
+    "kaggle.com/kaee0088",
+    "https://www.kaggle.com/datasets/kaee0088/petfinder-fur-good-v51-src",
+    "www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro",
+    "ftp://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro",
+    "https://other.www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro",
+    "https://www.kaggle.com/code/kaee0088/petfinder%2Dv51%2Dcpu%2Drepro%2Fedit",
+)
+SLUG_VARIANTS = ("PETFINDER-V52-CPU-REPRO", "Petfinder-v52-cpu-repro", "petfinder%2Dv52%2Dcpu%2Drepro",
+                 "\uff50etfinder-v52-cpu-repro", "petfinder\u2011v52\u2011cpu\u2011repro",
+                 "petfinder-v52\u200b-cpu-repro", "petfinder_v52_cpu_repro", "petfinder v52 cpu repro",
+                 "petfinder%252Dv52%252Dcpu%252Drepro", "PETFINDER-FUR-GOOD-V52-SRC", "petfinder%2dfur-good-v52-src")
+
+
+class TestItem476(Base):
+    """Item 476 Round-0 I-1, I-2 and N-1..N-5: fail-closed hardening of the launch-card and Writeup checks."""
+
+    H = property(lambda self: ("--owner-audio-signoff", self.pf.H0_SIGNOFF, "--youtube-url", GOOD_URL))
+
+    def failed(self, out):
+        return {r["check"] for r in json.loads(out)["rows"] if r["status"] == "fail"}
+
+    def card_root(self, extra, name):
+        """A copy whose card has ``extra`` appended and whose card pin is moved to the new bytes, so only the
+        semantic checks can refuse it (the byte pin alone would already fail closed)."""
+        root = self.copy_repo(name=name)
+        card = root / self.pf.LAUNCH_CARD_REL
+        data = card.read_bytes() + ("\n" + extra + "\n").encode("utf-8")
+        card.write_bytes(data)
+        self.pf.LAUNCH_CARD_SHA256 = _sha(data)
+        return root
+
+    # I-1 ---------------------------------------------------------------------------------------------------
+    def test_i1_real_card_pinned_and_go(self):
+        self.assertEqual(_sha((COMP / self.pf.LAUNCH_CARD_REL).read_bytes()), self.pf.LAUNCH_CARD_SHA256)
+        code, out, _ = self.preflight(*self.H, root=COMP)
+        rows = {r["check"]: r["status"] for r in json.loads(out)["rows"]}
+        self.assertEqual(code, 0, out)
+        for check in ("launch_card_sha256_pinned", "launch_card_names_no_v52_kaggle_artefact",
+                      "single_canonical_notebook:launch_card", "single_canonical_notebook:writeup"):
+            self.assertEqual(rows[check], "pass", check)
+
+    def test_i1_any_card_edit_fails_the_pin(self):
+        root = self.copy_repo(name="cp")
+        card = root / self.pf.LAUNCH_CARD_REL
+        card.write_bytes(card.read_bytes() + b"\n")
+        code, out, _ = self.preflight(*self.H, root=root)
+        self.assertEqual((code, self.failed(out)), (1, {"launch_card_sha256_pinned"}))
+
+    def test_i1_card_kaggle_bypasses_fail_closed(self):
+        want = {"single_canonical_notebook:launch_card", "launch_card_names_no_v52_kaggle_artefact"}
+        for i, line in enumerate(KAGGLE_BYPASSES):
+            root = self.card_root(line, "k%d" % i)
+            code, out, _ = self.preflight(*self.H, root=root)
+            self.assertEqual(code, 1, line)
+            got = self.failed(out)
+            self.assertTrue(got and got <= want, (line, got))
+
+    def test_i1_writeup_kaggle_bypasses_fail_closed(self):
+        want = {"single_canonical_notebook:writeup", "writeup_names_no_v52_kaggle_artefact"}
+        for i, line in enumerate(KAGGLE_BYPASSES[:6] + KAGGLE_BYPASSES[9:11]):
+            root = self.copy_repo(name="w%d" % i)
+            p = root / self.pf.WRITEUP_REL
+            data = p.read_bytes() + ("\n" + line + "\n").encode("utf-8")
+            p.write_bytes(data)
+            self.pf.WRITEUP_SHA256 = _sha(data)
+            code, out, _ = self.preflight(*self.H, root=root)
+            self.assertEqual(code, 1, line)
+            self.assertTrue(self.failed(out) & want, (line, self.failed(out)))
+
+    def test_i1_kaggle_refs_and_slug_folding(self):
+        cpu = self.pf.CPU_NOTEBOOK
+        for line in KAGGLE_BYPASSES:
+            refs = self.pf.kaggle_refs(line)
+            self.assertTrue(self.pf.v52_kaggle_slug_hits(line) or (refs and set(refs) != {cpu}), line)
+        for s in SLUG_VARIANTS:
+            self.assertTrue(self.pf.v52_kaggle_slug_hits("See " + s + " now."), s)
+        for ok in (cpu, "(" + cpu + ")", cpu + ".", "<" + cpu + ">", "`" + cpu + "`", cpu + ",", "*" + cpu + "*"):
+            self.assertEqual(self.pf.kaggle_refs(ok), [cpu], ok)
+        self.assertEqual(self.pf.v52_kaggle_slug_hits("petfinder-v51-cpu-repro petfinder-fur-good-v51-src"), [])
+
+    def test_i1_folded_checks_linear_on_72kib(self):
+        import time
+        n = 72 * 1024
+        for unit in ("a" * 62 + ".", "kaggle.com/", "x" * 99 + "kaggle.com", "%2D%25%", "\u200b\u2011",
+                     "https://www.kaggle.com/code/kaee0088/petfinder-v52-cpu-repro "):
+            text = (unit * (n // len(unit) + 1))[:n]
+            for fn in (self.pf.kaggle_refs, self.pf.v52_kaggle_slug_hits, self.pf.fold_text):
+                t = time.perf_counter()
+                fn(text)
+                self.assertLess((time.perf_counter() - t) * 1000, 40.0, (fn.__name__, unit[:12]))
+
+    # I-2 ---------------------------------------------------------------------------------------------------
+    def card_rows(self, extra):
+        text = (COMP / self.pf.LAUNCH_CARD_REL).read_text(encoding="utf-8") + "\n" + extra + "\n"
+        rows = self.pf.Rows()
+        self.pf.gate_launch_card(rows, text)
+        return {r["check"]: r for r in rows.rows if r["status"] == "fail" and r["check"] != "launch_card_sha256_pinned"}
+
+    def test_i2_real_card_marks_every_superseded_value(self):
+        rows = self.pf.Rows()
+        self.pf.gate_launch_card(rows, (COMP / self.pf.LAUNCH_CARD_REL).read_text(encoding="utf-8"))
+        self.assertEqual([r for r in rows.rows if r["status"] != "pass"], [])
+        names = {n for n, _ in self.pf.SUPERSEDED_VALUES}
+        self.assertIn("item446_zip_sha256", names)
+        self.assertIn("item446_notebook_sha256", names)
+        self.assertEqual(dict(self.pf.SUPERSEDED_VALUES)["item446_zip_sha256"], "7e57a97d8253")
+        self.assertEqual(dict(self.pf.SUPERSEDED_VALUES)["item446_notebook_sha256"], "561f769fc565")
+
+    def test_i2_unmarked_superseded_values_fail(self):
+        cases = {
+            "Release candidate 98BDDABE2D60 is active.": "rc_commit",
+            "Ship zip 7e57a97d8253 and notebook 561f769fc565.": "item446_zip_sha256",
+            "Ship notebook 561F769FC565.": "item446_notebook_sha256",
+            "Release candidate %s ships." % "".join(chr(ord(c) + 0xFEE0) for c in "98bddabe2d60"): "rc_commit",
+            "Writeup E9031E4D5E4D (not superseded) is current.": "writeup_sha256",
+            "Video kit ace0ea99109b is the one to use.": "video_kit_sha256sums",
+            "MP4 707a92c7775b ships; the superseded one is gone.": "mp4_sha256",
+        }
+        for line, name in cases.items():
+            bad = self.card_rows(line)
+            self.assertEqual(set(bad), {"superseded_values_marked"}, line)
+            self.assertIn(name, bad["superseded_values_marked"]["detail"], line)
+        self.assertEqual(self.card_rows("An old zip (superseded: `7E57A97D8253`) is not shipped."), {})
+
+    def test_i2_v53_default_on_contradiction_fails(self):
+        for line in ("v5.3 is default-on for this launch.", "The v5.3 card is on by default.",
+                     "v5.3 ships Default On.", "v5.3 is enabled by default.", "v5.3 default\u2011on"):
+            self.assertEqual(set(self.card_rows(line)), {"v53_default_off"}, line)
+        self.assertEqual(self.card_rows("v5.3 is default-only-for-tests? no: it stays default-off."), {})
+
+    def test_i2_end_to_end_bypasses_exit_1(self):
+        for i, line in enumerate(("Release candidate 98BDDABE2D60 is active.",
+                                  "Ship zip 7e57a97d8253 and notebook 561f769fc565.")):
+            code, out, _ = self.preflight(*self.H, root=self.card_root(line, "s%d" % i))
+            self.assertEqual((code, self.failed(out)), (1, {"superseded_values_marked"}), line)
+
+    # N-1 ---------------------------------------------------------------------------------------------------
+    def test_n1_trailing_separator_out_zip_refused(self):
+        for p in (str(self.tmp / "new_trailing_dir") + "/", str(self.tmp / "nd2") + "/.",
+                  str(self.tmp / "nd3") + "\\"):
+            code, out, err = self.run_main("stage", "--repo-root", str(COMP), "--out-zip", p)
+            self.assertEqual(code, 2, p)
+            self.assertIn("directory syntax", err)
+        self.assertEqual(sorted(x.name for x in self.tmp.iterdir()), ["kit458"])
+        for p in ("a/", "a/.", "/tmp/x/", "x\\"):
+            with self.assertRaises(GIO.Unsafe, msg=p):
+                GIO.canonical_output(p)
+
+    # N-2 ---------------------------------------------------------------------------------------------------
+    def test_n2_docs_only_variants_fail(self):
+        root = str(self.fixed_root())
+        for claim in ("later commits docs-only", "later commits documentation only", "later commits were docs only",
+                      "later     commits     docs     only", "later\u200bcommits docs only",
+                      "Later commits have been docs only", "later commit doc only", "later commits docs\u2011only",
+                      "later commits is documentation-only", "later%20commits%20docs%20only"):
+            rows = self.pf.Rows()
+            self.pf.gate_docs_only_claim(rows, root, claim)
+            self.assertEqual(rows.rows[0]["status"], "fail", claim)
+        for fine in ("later commits changed the app", "docs only later"):
+            rows = self.pf.Rows()
+            self.pf.gate_docs_only_claim(rows, root, fine)
+            self.assertEqual(rows.rows[0]["status"], "pass", fine)
+
+    # N-3 ---------------------------------------------------------------------------------------------------
+    def test_n3_forbidden_commit_fails_fast_without_h1(self):
+        for extra in ((), ("--owner-audio-signoff", self.pf.H0_SIGNOFF)):
+            code, out, _ = self.preflight(*extra, "--code-commit", "fb9a08d6fccb")
+            self.assertEqual((code, json.loads(out)["verdict"]), (1, "NO_GO_MACHINE_GATE"), extra)
+            self.assertEqual(self.failed(out), {"code_commit_is_launch_commit"})
+        code, out, _ = self.preflight("--code-commit", LAUNCH_COMMIT)
+        self.assertEqual(code, 5)
+        rows = {r["check"]: r["status"] for r in json.loads(out)["rows"]}
+        self.assertEqual(rows["code_commit_is_launch_commit"], "pass")
+        code, out, _ = self.preflight(*self.H)
+        self.assertEqual(code, 0)
+        checks = [r["check"] for r in json.loads(out)["rows"]]
+        self.assertEqual(checks.count("code_commit_is_launch_commit"), 1)
+
+    # N-4 ---------------------------------------------------------------------------------------------------
+    def test_n4_visible_attribute_preview_caught(self):
+        f = self.pf.visible_preview_hits
+        for html in ('<button aria-label="Preview"></button>', "<abbr title='Preview'>x</abbr>",
+                     '<input placeholder = "Pratonton">', '<img alt="\u9884\u89c8">', '<meta content="preview">',
+                     '<input value="PREVIEW">'):
+            self.assertTrue(f("v52/index.html", html), html)
+        for html in ('<span id="preview-badge" class="badge preview"></span>', '<a data-title="preview">x</a>',
+                     '<a href="#preview">x</a>'):
+            self.assertEqual(f("v52/index.html", html), [], html)
+        texts = {rel: (COMP / "web" / rel).read_text(encoding="utf-8") for rel in self.pf.WORDING_FILES}
+        self.assertEqual([h for rel, t in texts.items() for h in f(rel, t)], [])
+
+    # N-5 ---------------------------------------------------------------------------------------------------
+    def test_n5_twelve_char_prefix_collisions_refused(self):
+        for full in self.pf.NON_LAUNCH_COMMITS:
+            other = "0" if full[12] != "0" else "1"
+            for commit in (full[:12] + other, full[:12] + other * 28):
+                self.assertTrue(self.pf.non_launch_hits(commit), commit)
+                code, out, _ = self.preflight(*self.H, "--code-commit", commit)
+                self.assertEqual((code, self.failed(out)), (1, {"code_commit_is_launch_commit"}), commit)
+        self.assertEqual(self.pf.non_launch_hits(LAUNCH_COMMIT), [])
+        self.assertEqual(self.pf.non_launch_hits("fb9a08d6fcc0"), [])
 
 
 class TestGuardIO(unittest.TestCase):

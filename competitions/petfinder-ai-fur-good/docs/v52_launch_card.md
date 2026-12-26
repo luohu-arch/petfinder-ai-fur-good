@@ -24,6 +24,10 @@ commit cannot pin its own hash, so the launch commit is passed with `--code-comm
 live v5.1 commit, the superseded release candidate and the three lineage commits above as the fill for
 `[[PENDING_V52_CODE_COMMIT]]`.
 
+Any superseded value from the table above, and the earlier zip and notebook hashes named under Staging bundle,
+may appear in this card only with the word "superseded" just before it (case and width are ignored). The v5.3
+section must say default-off and nothing here may say it is on.
+
 ## Writeup line 5
 
 Line 5 now reads "(model bundle `bf84f90a4bc8` unchanged since v5.1 `bb04c28c3c21`)". The earlier text added
@@ -39,6 +43,11 @@ The model bundle is byte-identical in v5.2, so this notebook reproduces what `/v
 notebook named by the Writeup, by the video closing card and by this card. No v5.2 notebook and no v5.2 dataset
 is published or linked for this launch, so the earlier checklist steps that published them (Q-10, Q-11) do not
 apply, and rollback has nothing to unpublish on Kaggle.
+
+The preflight reads this card and the Writeup in folded form (NFKC, `%XX` escapes decoded, zero-width and bidi
+characters removed, lower case). Every Kaggle reference in either text, under any scheme or host and with any path,
+query, fragment or trailing slash, must be exactly the URL above, and the two unpublished v5.2 slugs may not appear
+in any spelling. This card is byte-pinned in the preflight: any edit is a reviewed pin bump.
 
 ## Staging bundle
 

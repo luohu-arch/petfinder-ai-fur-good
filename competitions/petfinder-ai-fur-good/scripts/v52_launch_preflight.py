@@ -46,6 +46,11 @@ the live v5.1 commit, the superseded RC or a commit of the RC lineage whose Writ
 bundle, the Writeup and the canonical v5.1 CPU notebook, then re-reads it and checks the /v51/ rollback banner in
 three languages and zero preview or stale wording. v5.3 files are never staged (v5.3 stays default-off).
 
+Free text (the Writeup and docs/v52_launch_card.md, which is byte-pinned too) is compared in folded form: NFKC,
+%XX escapes decoded, zero-width and bidi characters removed, dash look-alikes folded, lower case. Every Kaggle
+reference must be the canonical notebook URL verbatim, the unpublished v5.2 slugs are refused in any spelling, each
+superseded value on the card must follow the word "superseded", and the card may not call v5.3 default-on.
+
 Nothing here pushes, deploys, uploads or opens a connection; the rollback command prints a plan for the owner.
 """
 
@@ -125,6 +130,8 @@ WRITEUP_WORDS = 1484
 SUPERSEDED_WRITEUP_SHA256 = "e9031e4d5e4d5b74e9ada871636d55e19c59bbd99badb2127e917913b12fcb2b"
 LINE5_CLAIM = "(model bundle `bf84f90a4bc8` unchanged since v5.1 `bb04c28c3c21`)"
 LAUNCH_CARD_REL = "docs/v52_launch_card.md"
+#: Item 476 I-1: the launch card bytes (UTF-8 text as read; a BOM is stripped before hashing).
+LAUNCH_CARD_SHA256 = "56448072e12e1e5928dcb6909db4791bfd4dbe0ba8fab2aeca13d833ce580f12"
 WRITEUP_V51_REL = "writeup/WRITEUP_V51.md"
 CHECKER_REL = "scripts/check_writeup_v52.py"
 CHECKER_SHA256 = "ecfe5151bedfdaa94a855bef6a3fa5a19f00d4451eff69117b04fa3d0376fcc7"
@@ -202,6 +209,10 @@ SUCCESSOR_PINS = (
     ("writeup_sha256", SUPERSEDED_WRITEUP_SHA256, WRITEUP_SHA256),
 )
 
+#: Item 476 I-2: every superseded value the launch card may only name next to the word "superseded" (12 hex).
+SUPERSEDED_VALUES = tuple((name, old[:12]) for name, old, _new in SUCCESSOR_PINS) + (
+    ("item446_zip_sha256", ITEM446_ZIP_SHA256[:12]), ("item446_notebook_sha256", ITEM446_NOTEBOOK_SHA256[:12]))
+
 #: Item 473 I-2: the launch staging zip (stored, so the bytes are the same on every Python and zlib).
 STAGE_SCHEMA = "petfinder-v52-launch-staging/1"
 STAGE_PREFIX = "competitions/petfinder-ai-fur-good/"
@@ -212,9 +223,33 @@ STAGE_ZIP_BYTES = 389_961
 STAGE_COMMENT = b"petfinder-v52-launch-staging/1 rollback=/v51/ supersedes item446 zip 7e57a97d8253"
 
 # ---------------------------------------------------------------------------------------------- patterns
-#: Item 464 I-1: matched on NFKC-folded, lower-cased Writeup text.
-KAGGLE_CODE_RE = re.compile(r"https://www\.kaggle\.com/code/[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_-]{1,100}")
-DOCS_ONLY_RE = re.compile(r"later\s{1,4}commits\s{1,4}(?:are\s{1,4})?docs?\s{1,4}only")
+#: Item 476 I-1: every Kaggle reference (any scheme or none, apex or www host, any path such as /code/ or
+#: /datasets/, plus query, fragment and trailing slash), matched on fold_text() output. The match starts at the
+#: literal host (a linear search); kaggle_refs() then extends it left to the start of its token (scheme and
+#: subdomains), and each reference must equal CPU_NOTEBOOK exactly once edge punctuation is trimmed.
+KAGGLE_URL_RE = re.compile(r"kaggle\.com(?:[/?#:][^\s<>()\[\]{}\"'`|\\]{0,200})?")
+URL_STOP_CHARS = frozenset("<>()[]{}\"'`|\\")
+URL_PREFIX_MAX = 100
+KAGGLE_URL_TRAILING = ".,;:!?*_~"
+KAGGLE_URL_LEADING = "*_~"
+#: Item 476 N-2: matched on fold_text() output (format characters removed, dashes folded to "-").
+DOCS_ONLY_RE = re.compile(r"later[\s_-]{0,16}commits?[\s_-]{0,16}"
+                          r"(?:(?:are|were|is|was|have[\s_-]{1,16}been|has[\s_-]{1,16}been|been)[\s_-]{1,16})?"
+                          r"(?:docs?|documentation)[\s_-]{0,16}only")
+#: Item 476 I-1/I-2: Unicode format characters (zero-width space/joiners, bidi controls, soft hyphen, BOM) and
+#: the dash look-alikes NFKC leaves alone.
+FORMAT_CHARS_RE = re.compile("[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]")
+DASHES_RE = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63]")
+PERCENT_RE = re.compile(r"%[0-9a-fA-F]{2}")
+NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
+#: Item 476 I-2: a v5.3 "on" statement contradicts "default-off".
+DEFAULT_ON_RE = re.compile(r"default[\s_-]{0,4}on(?![a-z])|on[\s_-]{1,4}by[\s_-]{1,4}default"
+                           r"|enabled[\s_-]{1,4}by[\s_-]{1,4}default")
+#: Item 476 I-2: the word "superseded" must stand at most this many characters before each superseded value.
+SUPERSEDED_WINDOW = 48
+#: Item 476 N-4: user-visible HTML attribute values (screen readers and tooltips read them).
+VISIBLE_ATTR_RE = re.compile(r"(?<![a-z0-9_-])(?:aria-label|aria-description|title|placeholder|alt|value|content)"
+                             r"\s{0,4}=\s{0,4}(?:\"([^\"<>]{0,400})\"|'([^'<>]{0,400})')", re.I)
 #: All bounded and linear (no nested quantifiers over overlapping classes).
 YOUTU_BE_RE = re.compile(r"\Ahttps://youtu\.be/([A-Za-z0-9_-]{11})\Z")
 COMMIT_RE = re.compile(r"\A[0-9a-f]{12,40}\Z")
@@ -232,6 +267,8 @@ I18N_VALUE_RE = re.compile(r'^\s{0,16}"[A-Za-z0-9_.]{1,80}": "((?:[^"\\\n]|\\.){
 TAG_RE = re.compile(r"<[^<>]{0,8192}>")
 #: The Kaggle notebook and dataset slugs Item 446 assumed would go public; this launch links neither (I-4).
 NON_CANONICAL_KAGGLE_SLUGS = ("petfinder-v52-cpu-repro", "petfinder-fur-good-v52-src")
+#: Item 476 I-1: the same slugs with every separator removed ("petfinder_v52 cpu repro" is caught too).
+NON_CANONICAL_KAGGLE_LOOSE = tuple(s.replace("-", "") for s in NON_CANONICAL_KAGGLE_SLUGS)
 PIN_RC_RE = re.compile(r'RC_COMMIT = "([0-9a-f]{40})"')
 PIN_MP4_RE = re.compile(r'MP4_SHA256 = "([0-9a-f]{64})"')
 HEXRUN_B_RE = re.compile(rb"[0-9a-fA-F]{9,}")
@@ -265,6 +302,46 @@ class Rows:
 
     def warnings(self):
         return [r for r in self.rows if r["status"] == "warn"]
+
+
+def _percent_decode(m):
+    ch = chr(int(m.group(0)[1:], 16))
+    return ch if ch.isprintable() else m.group(0)
+
+
+def fold_text(text):
+    """Item 476 I-1/I-2/N-2: the comparison form of free text: NFKC, printable %XX escapes decoded (up to 3
+    nested levels, so %252D is caught), NFKC again, format characters removed, dash look-alikes folded to "-",
+    lower-cased. Linear in the input."""
+    t = unicodedata.normalize("NFKC", text)
+    for _ in range(3):
+        t = PERCENT_RE.sub(_percent_decode, t)
+    t = unicodedata.normalize("NFKC", t)
+    t = FORMAT_CHARS_RE.sub("", t)
+    t = DASHES_RE.sub("-", t)
+    return t.lower()
+
+
+def kaggle_refs(text):
+    """Item 476 I-1: every Kaggle reference in the folded text, trailing sentence punctuation trimmed."""
+    folded = fold_text(text)
+    refs = []
+    for m in KAGGLE_URL_RE.finditer(folded):
+        start, low = m.start(), max(0, m.start() - URL_PREFIX_MAX)
+        while start > low and not folded[start - 1].isspace() and folded[start - 1] not in URL_STOP_CHARS:
+            start -= 1
+        refs.append(folded[start:m.end()].lstrip(KAGGLE_URL_LEADING).rstrip(KAGGLE_URL_TRAILING))
+    return refs
+
+
+def v52_kaggle_slug_hits(text):
+    """Item 476 I-1: the unlinked v5.2 Kaggle slugs, in any case, width, %XX escape or separator spelling."""
+    folded = fold_text(text)
+    loose = NON_ALNUM_RE.sub("", folded)
+    hits = [s for s in NON_CANONICAL_KAGGLE_SLUGS if s in folded]
+    hits += [s for s, compact in zip(NON_CANONICAL_KAGGLE_SLUGS, NON_CANONICAL_KAGGLE_LOOSE)
+             if compact in loose and s not in hits]
+    return hits
 
 
 def _join(root, rel):
@@ -350,7 +427,8 @@ def visible_preview_hits(rel, text):
     if rel.endswith("i18n_v52_app.js"):
         visible = I18N_VALUE_RE.findall(text)
     elif rel.endswith(".html"):
-        visible = [TAG_RE.sub(" ", text)]
+        # Item 476 N-4: text between tags and the visible attribute values (aria-label, title, placeholder, ...).
+        visible = [TAG_RE.sub(" ", text)] + [a or b for a, b in VISIBLE_ATTR_RE.findall(text)]
     else:
         return hits
     return hits + [rel + ":" + m for v in visible for m in PREVIEW_WORD_RE.findall(v)]
@@ -440,8 +518,7 @@ def gate_docs_only_claim(rows, root, text):
     11b49a27979a..HEAD; any of them present under --repo-root proves the claim false, and the gate fails.
     """
     g = "writeup_v52"
-    folded = unicodedata.normalize("NFKC", text).lower()
-    claim = DOCS_ONLY_RE.search(folded)
+    claim = DOCS_ONLY_RE.search(fold_text(text))
     present = [rel for rel in NON_DOC_SINCE_ROLLBACK if os.path.lexists(_join(root, rel))]
     ok = claim is None or not present
     detail = ("no docs-only claim" if claim is None else
@@ -468,6 +545,20 @@ def fill_writeup(text, commit, key_count, video_url):
             .replace(PLACEHOLDER_KEYS, str(key_count)))
 
 
+def non_launch_hits(commit):
+    """Item 473 I-1 / Item 476 N-5: the non-launch commits that commit may name: it is a prefix of one, or
+    it shares one's 12-character abbreviation (a longer hash colliding on the first 12 hex digits is ambiguous)."""
+    return [c[:12] for c in NON_LAUNCH_COMMITS if c.startswith(commit) or commit.startswith(c[:12])]
+
+
+def commit_row(rows, commit):
+    """Item 473 I-1: the fill must be the reviewed zero-contradiction launch commit, not live v5.1, the
+    superseded Item 446 RC or a pre-fix lineage commit whose Writeup line 5 is still false."""
+    bad = non_launch_hits(commit)
+    return rows.add("writeup_v52", "code_commit_is_launch_commit", not bad,
+                    "%s is not a launch commit (%s)" % (commit, ",".join(bad)) if bad else commit)
+
+
 def gate_filled(rows, root, text, commit, key_count, video_url):
     g = "writeup_v52"
     checker = load_checker(root)
@@ -479,18 +570,15 @@ def gate_filled(rows, root, text, commit, key_count, video_url):
         rows.add(g, "checker_pre_release_mode", rep.get("ok") is True, "%d words" % rep.get("words", -1))
     except checker.GateError as e:
         rows.add(g, "checker_pre_release_mode", False, e)
+    # Item 476 N-3: a forbidden --code-commit fails at once (exit 1), even before H1 is given.
+    if commit is not None and not commit_row(rows, commit):
+        return None
     if video_url is None:
         rows.add(g, "checker_launched_mode", False, "needs H1 YouTube URL", warn=True)
         return None
     # Item 464 N-4: no default commit; the filled Writeup must name the pushed launch HEAD.
     if not rows.add(g, "code_commit_given", commit is not None,
                     commit if commit is not None else "pass --code-commit <pushed launch HEAD>"):
-        return None
-    # Item 473 I-1: the fill must be the reviewed zero-contradiction launch commit, not live v5.1, the superseded
-    # Item 446 RC or a pre-fix lineage commit whose Writeup line 5 is still false.
-    bad = [c[:12] for c in NON_LAUNCH_COMMITS if c.startswith(commit)]
-    if not rows.add(g, "code_commit_is_launch_commit", not bad,
-                    "%s is not a launch commit (%s)" % (commit, ",".join(bad)) if bad else commit):
         return None
     filled = fill_writeup(text, commit, key_count, video_url)
     try:
@@ -504,9 +592,8 @@ def gate_filled(rows, root, text, commit, key_count, video_url):
 
 
 def writeup_notebook_urls(text):
-    """Every Kaggle code URL in the Writeup header (first 8 lines), in order."""
-    header = "\n".join(text.split("\n")[:8])
-    return KAGGLE_CODE_RE.findall(header)
+    """Every Kaggle reference in the Writeup header (first 8 lines), in order (Item 476 I-1 matching)."""
+    return kaggle_refs("\n".join(text.split("\n")[:8]))
 
 
 def gate_kaggle(rows, root, kit446, publish_446, text, urls):
@@ -521,12 +608,18 @@ def gate_kaggle(rows, root, kit446, publish_446, text, urls):
     # Item 473 I-4: one canonical notebook across the Writeup (whole text) and the launch card; no v5.2
     # notebook or dataset is linked or announced for this launch.
     card_text = gio.read_text(_join(root, LAUNCH_CARD_REL), 262_144, "v52_launch_card.md")
+    # Item 476 I-1: every Kaggle reference (any case, width, scheme, host, path, query, fragment or trailing
+    # slash) must be the canonical URL verbatim, and no v5.2 slug may appear in either text in any spelling.
     for name, body in (("writeup", text), ("launch_card", card_text)):
-        urls_found = KAGGLE_CODE_RE.findall(body)
-        rows.add(g, "single_canonical_notebook:" + name, bool(urls_found) and set(urls_found) == {CPU_NOTEBOOK},
-                 ",".join(sorted({u.rsplit("/", 1)[1] for u in urls_found})) or "none")
-    rows.add(g, "writeup_names_no_v52_kaggle_artefact",
-             not any(s in text for s in NON_CANONICAL_KAGGLE_SLUGS), "0")
+        refs = kaggle_refs(body)
+        off = sorted({u for u in refs if u != CPU_NOTEBOOK})
+        rows.add(g, "single_canonical_notebook:" + name, bool(refs) and not off,
+                 ("non-canonical: " + " ".join(u[:120] for u in off[:3])) if off else
+                 ("%d x %s" % (len(refs), CPU_NOTEBOOK.rsplit("/", 1)[1]) if refs else "none"))
+    for check, body in (("writeup_names_no_v52_kaggle_artefact", text),
+                        ("launch_card_names_no_v52_kaggle_artefact", card_text)):
+        hits = v52_kaggle_slug_hits(body)
+        rows.add(g, check, not hits, ",".join(hits) or "0")
     gate_launch_card(rows, card_text)
     raw = gio.read_bytes(_join(root, NOTEBOOK_REL), 4 << 20, "v5.1 CPU notebook")
     rows.add(g, "local_notebook_sha256", hashlib.sha256(raw).hexdigest() == NOTEBOOK_SHA256,
@@ -579,17 +672,31 @@ def gate_launch_card(rows, card):
     """Item 473 I-1/I-4: docs/v52_launch_card.md names every current successor pin, marks every superseded value
     as superseded, and names the single canonical notebook."""
     g = "launch_card"
-    missing = [name for name, _old, new in SUCCESSOR_PINS if new[:12] not in card]
+    # Item 476 I-1: the card is byte-pinned too, so any later edit is a reviewed pin bump.
+    digest = hashlib.sha256(card.encode("utf-8")).hexdigest()
+    rows.add(g, "launch_card_sha256_pinned", digest == LAUNCH_CARD_SHA256,
+             digest[:12] if digest == LAUNCH_CARD_SHA256 else
+             "%s != pinned %s" % (digest[:12], LAUNCH_CARD_SHA256[:12]))
+    folded = fold_text(card)
+    missing = [name for name, _old, new in SUCCESSOR_PINS if new[:12] not in folded]
     rows.add(g, "names_current_successor_pins", not missing, ",".join(missing) or "%d/%d" % (
         len(SUCCESSOR_PINS), len(SUCCESSOR_PINS)))
+    # Item 476 I-2: case/width-folded, the Item 446 outputs included, and "superseded" must precede each
+    # occurrence (within SUPERSEDED_WINDOW characters, line breaks read as spaces).
+    flat = folded.replace("\n", " ")
     unmarked = []
-    for line in card.split("\n"):
-        for name, old, _new in SUCCESSOR_PINS:
-            if old[:12] in line and "superseded" not in line.lower():
+    for name, old in SUPERSEDED_VALUES:
+        start = flat.find(old)
+        while start != -1:
+            if "superseded" not in flat[max(0, start - SUPERSEDED_WINDOW):start]:
                 unmarked.append(name)
+            start = flat.find(old, start + 1)
     rows.add(g, "superseded_values_marked", not unmarked, ",".join(sorted(set(unmarked))) or "0")
-    rows.add(g, "names_rc_lineage", all(c[:12] in card for c in RC_LINEAGE), ",".join(c[:7] for c in RC_LINEAGE))
-    rows.add(g, "v53_default_off", "default-off" in card, "v5.3 default-off")
+    rows.add(g, "names_rc_lineage", all(c[:12] in folded for c in RC_LINEAGE),
+             ",".join(c[:7] for c in RC_LINEAGE))
+    on = DEFAULT_ON_RE.search(folded)
+    rows.add(g, "v53_default_off", "default-off" in folded and on is None,
+             "v5.3 default-off" if on is None else "contradicted by '%s'" % on.group(0))
 
 
 def gate_sealed(rows, kit, sums, entries, what):

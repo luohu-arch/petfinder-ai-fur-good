@@ -167,7 +167,12 @@ def canonical_output(path, what="output"):
     """Item 464 I-4: the real destination of an output path: realpath of its (checked) parent + basename.
 
     ``/tmp/x`` and ``/private/tmp/x`` give the same answer, so two outputs can be compared before any write.
+    Item 476 N-1: a path in directory syntax (ending in a separator or a "." component) is refused, because
+    ``os.path.abspath`` would silently drop the separator and create a regular file.
     """
+    check_text(path, what)
+    if path.replace("\\", "/").rsplit("/", 1)[-1] in ("", ".", ".."):
+        raise Unsafe("%s: directory syntax refused (outputs are files)" % what)
     absolute = check_path(path, what)
     parent, name = os.path.split(absolute)
     if name in ("", ".", ".."):
