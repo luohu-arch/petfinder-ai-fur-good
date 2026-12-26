@@ -26,8 +26,9 @@ switches off the module only defines functions.
    precision >= 0.975 before anything ships.
 
 Hardening (Gate 3): strict JSON (no NaN/Infinity, duplicate keys refused, integers at most 4,300 digits,
-float exponents at most 308, booleans never accepted as numbers); file reads go through a no-follow,
-non-blocking descriptor after refusing "..", control characters, symlinked files or parents, non-regular
+float exponents at most 308, nesting at most 64 levels, booleans never accepted as numbers); file reads go
+through a no-follow, non-blocking descriptor after refusing "..", control, format, surrogate, private-use,
+unassigned and separator characters, symlinked files or parents, non-regular
 files and oversize files; output files are created exclusively with O_NOFOLLOW. All regular expressions
 are bounded and linear; numeric cells are length-capped before matching.
 """
@@ -59,6 +60,9 @@ MAX_NUM_CELL = 64
 MAX_TEXT_CELL = 65_536
 MAX_INT_DIGITS = 4300
 MAX_EXP = 308
+MAX_JSON_DEPTH = 64
+#: Unicode categories never allowed in a path (Item 457 I-1).
+FORBIDDEN_PATH_CATEGORIES = frozenset(("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
 MAX_CAPACITY = 10_000
 MAX_WEEKS = 52
 MIN_STATE_ROWS = 500
@@ -70,6 +74,9 @@ DUPES_COLUMNS = ("text",)
 #: Bounded, linear: at most 30 integer digits, 30 fraction digits and a 3-digit exponent.
 NUM_RE = re.compile(r"\A[+-]?(?:[0-9]{1,30}(?:\.[0-9]{0,30})?|\.[0-9]{1,30})(?:[eE][+-]?[0-9]{1,3})?\Z")
 INT_RE = re.compile(r"\A[0-9]{1,9}\Z")
+#: JSON depth scan (linear): next structural character, and the rest of a string literal after its quote.
+_JSON_STRUCT_RE = re.compile(r'[\[\]{}"]')
+_JSON_STRING_TAIL_RE = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*"', re.S)
 
 #: Canonical macOS root aliases; any other symlinked parent directory is refused.
 ROOT_ALIASES = {"/tmp": "/private/tmp", "/var": "/private/var", "/etc": "/private/etc"}
@@ -115,8 +122,11 @@ def check_path(raw) -> str:
         raise V53Error("path must be a str")
     if raw == "":
         raise V53Error("empty path")
-    if any(ord(c) < 32 or ord(c) == 127 for c in raw):
-        raise V53Error("control character in path")
+    # Item 457 I-1: refuse every control (C0, DEL, C1), format (bidi overrides, zero-width, BOM), surrogate,
+    # private-use, unassigned and line/paragraph-separator character, not just ASCII controls. Checking the
+    # category first also means a lone surrogate never reaches os.fsencode (no UnicodeEncodeError).
+    if any(unicodedata.category(c) in FORBIDDEN_PATH_CATEGORIES for c in raw):
+        raise V53Error("control, format, surrogate, private-use, unassigned or separator character in path")
     if ".." in Path(raw).parts:
         raise V53Error("'..' path component refused")
     abs_path = os.path.abspath(raw)
@@ -228,9 +238,45 @@ def _no_dupes(pairs):
     return out
 
 
+def json_depth_ok(text: str, max_depth: int = MAX_JSON_DEPTH) -> None:
+    """Raise V53Error if arrays/objects nest deeper than ``max_depth`` (Item 457 I-2).
+
+    One linear pass: a C-level scan finds the next bracket or quote; each string literal is skipped with an
+    anchored, unambiguous pattern, and an unterminated string ends the scan (json.loads then rejects it), so
+    no position is ever rescanned. The same cap applies on every Python version, instead of relying on the
+    interpreter's recursion limit (which differs between 3.9 and 3.12+).
+    """
+    depth = 0
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _JSON_STRUCT_RE.search(text, pos)
+        if m is None:
+            return
+        ch = m.group(0)
+        if ch == '"':
+            s = _JSON_STRING_TAIL_RE.match(text, m.end())
+            if s is None:
+                return
+            pos = s.end()
+            continue
+        if ch in "[{":
+            depth += 1
+            if depth > max_depth:
+                raise V53Error(f"JSON nesting deeper than {max_depth}")
+        elif depth:
+            depth -= 1
+        pos = m.end()
+
+
 def strict_json_loads(text: str):
+    """Strict JSON parse. A single leading U+FEFF (BOM) is ignored, the same as ``read_text`` does for files
+    (Item 457 N-2), so the file and direct-string paths accept and reject exactly the same documents."""
     if not isinstance(text, str):
         raise V53Error("JSON input must be str")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    json_depth_ok(text)
     try:
         return json.loads(text, parse_int=_parse_int, parse_float=_parse_float,
                           parse_constant=_parse_constant, object_pairs_hook=_no_dupes)

@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -117,8 +118,6 @@ def run(args):
         report = ops.plan_weekly_tickets(rows, args.capacity, weeks=args.weeks,
                                          rank_only_states=tuple(args.rank_only_state), n_boot=args.bootstrap,
                                          seed=args.seed, enabled=args.enable)
-        if args.tickets_csv:
-            ops.write_new_file(args.tickets_csv, ops.tickets_csv(report))
     elif args.cmd == "dupes":
         rows = ops.load_rows(args.input, args.format, ops.DUPES_COLUMNS)
         report = ops.score_duplicates(rows, threshold=args.threshold, enabled=args.enable)
@@ -130,20 +129,49 @@ def run(args):
     return report
 
 
+def _preflight_outputs(args):
+    """Item 457 N-1: refuse colliding or pre-existing output paths before anything is computed or written."""
+    outs = [p for p in (args.out, getattr(args, "tickets_csv", None)) if p]
+    absolute = [ops.check_path(p) for p in outs]
+    if len(set(absolute)) != len(absolute):
+        raise ops.V53Error("--out and --tickets-csv must be different files")
+    for a in absolute:
+        if os.path.lexists(a):
+            raise ops.V53Error("output file already exists (outputs are never overwritten)")
+
+
+def _write_outputs(args, report, text):
+    """Write the tickets CSV (plan only), then the JSON report; if the report write fails, remove the CSV."""
+    tickets = getattr(args, "tickets_csv", None)
+    if tickets:
+        ops.write_new_file(tickets, ops.tickets_csv(report))
+    if args.out:
+        try:
+            ops.write_new_file(args.out, text)
+        except BaseException:
+            if tickets:
+                try:
+                    os.unlink(ops.check_path(tickets))
+                except OSError:
+                    pass
+            raise
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     if args.enable is not True:
         print(json.dumps({"ok": False, "error": f"v5.3 {args.cmd} is off by default; pass --enable"}), file=sys.stderr)
         return 3
     try:
+        _preflight_outputs(args)
         report = run(args)
         text = json.dumps(report, sort_keys=True, ensure_ascii=True) + "\n"
+        _write_outputs(args, report, text)
         if args.out:
-            ops.write_new_file(args.out, text)
             print(json.dumps({"ok": True, "out_bytes": len(text.encode("utf-8"))}))
         else:
             sys.stdout.write(text)
-    except (ops.V53Error, OSError) as e:
+    except (ops.V53Error, OSError, UnicodeError) as e:
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}, sort_keys=True), file=sys.stderr)
         return 1
     return 0

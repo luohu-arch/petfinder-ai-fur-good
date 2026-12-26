@@ -8,7 +8,9 @@ every CLI run goes through a wrapper that disables them before the script starts
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import random
@@ -227,7 +229,7 @@ class CapacityPlanner(_Sandbox):
             self.assertEqual(len(f.read().strip().splitlines()), 10)
         r2 = run_cli("plan", "--enable", "--input", p, "--capacity", "5", "--out", out)
         self.assertEqual(r2.returncode, 1)
-        self.assertIn("FileExistsError", r2.stderr)
+        self.assertIn("already exists", r2.stderr)
 
 
 class StrictJsonAndFiles(_Sandbox):
@@ -235,7 +237,7 @@ class StrictJsonAndFiles(_Sandbox):
         for text, msg in (('[{"risk": NaN}]', "constant"), ('[{"risk": Infinity}]', "constant"),
                           ('{"rows": [], "rows": []}', "duplicate"), ("[" + "1" * 4301 + "]", "4300"),
                           ("[1e309]", "exponent"), ("[1e-400]", "exponent"), ("[1.0e0400]", "exponent"),
-                          ("[[[[" * 300000 + "]]]]" * 300000, "invalid JSON")):
+                          ("[[[[" * 300000 + "]]]]" * 300000, "deeper than 64")):
             with self.assertRaises(ops.V53Error) as cm:
                 ops.strict_json_loads(text)
             self.assertIn(msg, str(cm.exception))
@@ -442,6 +444,137 @@ class ReDoSAndAst(_Sandbox):
             with open(p, encoding="utf-8") as f:
                 tree = ast.parse(f.read(), filename=str(p))
             self.assertEqual(sum(isinstance(n, ast.Assert) for n in ast.walk(tree)), 0, p)
+
+
+class Delta1Findings(_Sandbox):
+    """Item 457 Round-0 review: I-1 Unicode path categories, I-2 JSON depth cap, N-1 outputs, N-2 BOM."""
+
+    # one character per forbidden category (Cn U+0378 is unassigned in Unicode 13 through 15.1)
+    BAD_CHARS = {
+        "Cc-C0": "\x01", "Cc-DEL": "\x7f", "Cc-C1-NEL": "\u0085", "Cc-C1-CSI": "\u009b",
+        "Cf-ZWSP": "\u200b", "Cf-RLO": "\u202e", "Cf-BOM": "\ufeff", "Cs-high": "\ud800", "Cs-low": "\udcff",
+        "Co": "\ue000", "Cn": "\u0378", "Zl": "\u2028", "Zp": "\u2029",
+    }
+
+    def load_cli(self):
+        spec = importlib.util.spec_from_file_location("v53_cli_under_test", CLI)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_i1_every_forbidden_category_refused_by_api(self):
+        for name, ch in self.BAD_CHARS.items():
+            self.assertIn(__import__("unicodedata").category(ch), ops.FORBIDDEN_PATH_CATEGORIES, name)
+            p = os.path.join(self.tmp, "a" + ch + "b.json")
+            for fn in (ops.check_path, ops.read_text, lambda x: ops.write_new_file(x, "{}")):
+                with self.assertRaises(ops.V53Error, msg=name):
+                    fn(p)
+        self.assertEqual(sorted(os.listdir(self.tmp)), [])
+
+    def test_i1_ordinary_unicode_paths_still_work(self):
+        for name in ("kucing-猫.csv", "café.csv", "a b.csv"):
+            p = self.write(name, "risk\n0.5\n")
+            self.assertEqual(len(ops.load_rows(p, "csv", ops.CAPACITY_COLUMNS)), 1)
+
+    def test_i1_cli_exit_2_for_every_category_without_traceback(self):
+        cli = self.load_cli()
+        good = self.write("r.csv", "risk\n0.5\n")
+        for name, ch in self.BAD_CHARS.items():
+            bad = os.path.join(self.tmp, "x" + ch + ".json")
+            for argv in (["plan", "--enable", "--input", good, "--capacity", "1", "--out", bad],
+                         ["plan", "--enable", "--input", bad, "--capacity", "1"],
+                         ["plan", "--enable", "--input", good, "--capacity", "1", "--tickets-csv", bad]):
+                err = io.StringIO()
+                with self.assertRaises(SystemExit, msg=name) as cm, contextlib.redirect_stderr(err):
+                    cli.build_parser().parse_args(argv)
+                self.assertEqual(cm.exception.code, 2, name)
+                self.assertIn("character in path", err.getvalue())
+                self.assertNotIn("Traceback", err.getvalue())
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["r.csv"])
+
+    def test_i1_cli_subprocess_bidi_and_surrogate(self):
+        good = self.write("r.csv", "risk\n0.5\n")
+        for ch in ("\u202e", "\u0085", "\u2028", "\udcff"):
+            r = run_cli("plan", "--enable", "--input", good, "--capacity", "1",
+                        "--out", os.path.join(self.tmp, "o" + ch + ".json"))
+            self.assertEqual(r.returncode, 2, (repr(ch), r.stderr))
+            self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["r.csv"])
+
+    def test_i2_depth_cap_identical_on_every_python(self):
+        for depth in (65, 1000, 5000, 20000):
+            for text in ("[" * depth + "]" * depth, '{"a":' * depth + "1" + "}" * depth):
+                with self.assertRaises(ops.V53Error) as cm:
+                    ops.strict_json_loads(text)
+                self.assertEqual(str(cm.exception), "JSON nesting deeper than 64", depth)
+        expected = []
+        for _ in range(63):
+            expected = [expected]
+        self.assertEqual(ops.strict_json_loads("[" * 64 + "]" * 64), expected)
+        obj = ops.strict_json_loads('{"a":' * 63 + "1" + "}" * 63)
+        for _ in range(62):
+            obj = obj["a"]
+        self.assertEqual(obj, {"a": 1})
+
+    def test_i2_brackets_inside_strings_do_not_count(self):
+        deep_str = json.dumps("[" * 5000 + '\\"{' * 100)
+        self.assertEqual(ops.strict_json_loads("[" + deep_str + "]")[0], "[" * 5000 + '\\"{' * 100)
+        self.assertEqual(ops.strict_json_loads('["\\\\", ["]"]]'), ["\\", ["]"]])
+        with self.assertRaises(ops.V53Error):
+            ops.strict_json_loads('["unterminated ' + "[" * 100)
+        with self.assertRaises(ops.V53Error):
+            ops.strict_json_loads('["a"]' + "[" * 65)
+
+    def test_i2_depth_scan_linear_on_72k(self):
+        n = 72 * 1024
+        payloads = ["[" * n, "]" * n, '"' + "a" * n, '"' + '\\"' * (n // 2), '"\\' * (n // 2), '["' + "\\\\" * (n // 2),
+                    ('"",' * (n // 3)), "{" * 64 + '"' * n]
+        for s in payloads:
+            best = None
+            for _ in range(3):
+                t0 = time.perf_counter()
+                try:
+                    ops.json_depth_ok(s)
+                except ops.V53Error:
+                    pass
+                dt = time.perf_counter() - t0
+                best = dt if best is None else min(best, dt)
+            self.assertLess(best, 0.040, s[:6])
+
+    def test_n1_outputs_preflighted_and_never_half_written(self):
+        p = self.write("risk.csv", "risk\n0.5\n0.4\n")
+        existing = self.write("exists.json", "keep")
+        tix = os.path.join(self.tmp, "tickets.csv")
+        r = run_cli("plan", "--enable", "--input", p, "--capacity", "1", "--tickets-csv", tix, "--out", existing)
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse(os.path.lexists(tix))
+        same = os.path.join(self.tmp, "same.out")
+        r = run_cli("plan", "--enable", "--input", p, "--capacity", "1", "--tickets-csv", same, "--out", same)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("different files", r.stderr)
+        self.assertFalse(os.path.lexists(same))
+        with open(existing, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "keep")
+
+    def test_n1_report_write_failure_removes_tickets(self):
+        cli = self.load_cli()
+        p = self.write("risk.csv", "risk\n0.5\n")
+        tix = os.path.join(self.tmp, "t.csv")
+        out = os.path.join(self.tmp, "o.json")
+        args = cli.build_parser().parse_args(["plan", "--enable", "--input", p, "--capacity", "1",
+                                              "--tickets-csv", tix, "--out", out])
+        report = cli.run(args)
+        self.write("o.json", "raced")   # appears after the preflight, before the report write
+        with self.assertRaises(OSError):
+            cli._write_outputs(args, report, "{}\n")
+        self.assertFalse(os.path.lexists(tix))
+
+    def test_n2_bom_symmetric_between_string_and_file(self):
+        self.assertEqual(ops.strict_json_loads("\ufeff[1]"), [1])
+        p = self.write("b.json", b"\xef\xbb\xbf" + json.dumps([{"risk": 0.5}]).encode("utf-8"))
+        self.assertEqual(ops.load_rows(p, "json", ops.CAPACITY_COLUMNS), [{"risk": 0.5}])
+        with self.assertRaises(ops.V53Error):
+            ops.strict_json_loads("\ufeff\ufeff[1]")
 
 
 if __name__ == "__main__":
