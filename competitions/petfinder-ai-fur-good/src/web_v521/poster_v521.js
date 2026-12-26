@@ -60,9 +60,11 @@ const ELLIPSIS = "\u2026";
 const FORBIDDEN_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/u;
 // No links or contact handles on a share image.
 const LINKISH_RE = /:\/\/|www\.|@|\.com\b|\.my\b/i;
-const DIGIT_RUN_RE = /\d{7}/;
-// Spaces and hyphens are removed before the digit-run check, so "012-345-6789" and "012 345 6789" are refused too.
-const PHONE_JOINER_RE = /[\s-]+/g;
+// Seven decimal digits of any script (ASCII, fullwidth, Arabic-Indic, ...) in a row read as a phone number.
+const DIGIT_RUN_RE = /\p{Nd}{7}/u;
+// Spaces, dots, slashes, underscores, brackets and every dash (\p{Pd}: hyphen, en dash, em dash, ...) are removed
+// before the digit-run check, so "012-345-6789", "012.345.6789", "012/345/6789" and "(012) 345 6789" are refused.
+const PHONE_JOINER_RE = /[\s._\/()\p{Pd}]+/gu;
 const DATA_URL_RE = /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -457,8 +459,9 @@ export function renderSvg(layout, opts) {
         parts.push(`<text x="${num(e.x + Math.floor(e.w / 2))}" y="${num(e.y + Math.floor(e.h / 2))}" font-family="sans-serif" font-size="40" text-anchor="middle" fill="${color(COLORS.muted)}" ${lng}>${escapeXml(String(e.label))}</text>`);
       }
     } else if (e.kind === "text") {
-      parts.push(`<text x="${num(e.x)}" y="${num(e.y)}" font-family="sans-serif" font-size="${dim(e.size)}" font-weight="${num(e.weight)}" fill="${color(e.fill)}" ${lng}>${escapeXml(String(e.text))}</text>`);
+      parts.push(`<text x="${num(e.x)}" y="${num(e.y)}" font-family="sans-serif" font-size="${dim(e.size)}" font-weight="${dim(e.weight)}" fill="${color(e.fill)}" ${lng}>${escapeXml(String(e.text))}</text>`);
     } else if (e.kind === "bar") {
+      if (!isInt(e.fillW) || !isInt(e.w) || e.fillW > e.w) throw new PosterError("renderSvg: progress fill wider than its track");
       parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${dim(e.w)}" height="${dim(e.h)}" rx="18" fill="${color(e.fill)}"/>`);
       parts.push(`<rect x="${num(e.x)}" y="${num(e.y)}" width="${dim(e.fillW)}" height="${dim(e.h)}" rx="18" fill="${color(e.fillColor)}"/>`);
     } else {

@@ -412,6 +412,156 @@ class PosterSourceMutations(unittest.TestCase):
             self.assertEqual(res[0]["status"], "fail", extra)
 
 
+SVG_ROOT_LINE = ('const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${dim(layout.w)}" height="${dim(layout.h)}" '
+                 'viewBox="0 0 ${dim(layout.w)} ${dim(layout.h)}" role="img" aria-labelledby="${tid}" '
+                 'aria-label="${title}" ${lng}>`,')
+
+
+class TestDelta2(unittest.TestCase):
+    """Delta-1 blind-review probes (D1-I-1..4, D1-N-1..4): each one slipped past 18ad8315df0e and fails closed now."""
+
+    def _poster(self, old, new):
+        bad = POSTER.replace(old, new, 1)
+        self.assertNotEqual(bad, POSTER, old)
+        return bad
+
+    # ---- shared helper: string-literal-aware comment stripper
+    def test_strip_js_comments(self):
+        S = V.strip_js_comments
+        self.assertEqual(S('a = "http://x" // c\nb'), 'a = "http://x" \nb')
+        self.assertEqual(S("a = 'x /* y */' /* z\n */ + 1"), "a = 'x /* y */'  \n + 1")
+        self.assertEqual(S("t = `u ${ `v ${w /* c */}` } //x` // c"), "t = `u ${ `v ${w  }` } //x` ")
+        self.assertEqual(S("r = /\\/\\/[/*]/g; // c"), "r = /\\/\\/[/*]/g; ")
+        self.assertEqual(S("q = a / b // c\n"), "q = a / b \n")
+        self.assertEqual(S("return /'/.test(x) // c"), "return /'/.test(x) ")
+        for bad in ('"open', "'a\nb'", "/* open", "`open", "`${ open", "x = /open"):
+            with self.assertRaises(ValueError, msg=bad):
+                S(bad)
+        with self.assertRaises(ValueError):
+            S('"" ' * (V.JS_MAX_TOKENS + 1))
+        code = S(POSTER)
+        self.assertEqual(code.count("\n"), POSTER.count("\n"))
+        self.assertNotIn("Pure ES module", code)
+        self.assertIn(SVG_ROOT_LINE, code)
+
+    # ---- D1-I-1: strict STRINGS grammar
+    def test_a2_strings_grammar_fails_closed(self):
+        cases = {
+            "A2a": ('goal: "Care fund goal: {goal}",', 'goal: "Care fund goal: {goal}" + " (medi" + "cal)",'),
+            "A2b": ('goal: "Care fund goal: {goal}",', 'goal: "Care fund goal: {goal}", "goal": "Wrong fund: {goal}",'),
+            "A2b2": ('goal: "Care fund goal: {goal}",', 'goal: "Care fund goal: {goal}", goal: "Wrong fund: {goal}",'),
+            "A2d": ("  zh: Object.freeze({", '  fr: { note: "hi" },\n  zh: Object.freeze({'),
+            "A2e": ('cta: "Ask the shelter to meet me",', 'cta: "Ask " + String.fromCharCode(109, 101),'),
+            "call": ('cta: "Ask the shelter to meet me",', 'cta: "Ask the shelter to meet me".trim(),'),
+            "nested": ('photo: "Photo",', 'photo: { a: "Photo" },'),
+            "species3": ('species: { dog: "Dog", cat: "Cat" }', 'species: { dog: "Dog", cat: "Cat", fox: "Fox" }'),
+            "dupe_lang": ("  zh: Object.freeze({", '  en: Object.freeze({ a: "b" }),\n  zh: Object.freeze({'),
+            "number": ('photo: "Photo",', 'photo: "Photo", n: 1,'),
+        }
+        for probe, (old, new) in cases.items():
+            bad = self._poster(old, new)
+            with self.assertRaises(ValueError, msg=probe):
+                V.poster_strings(bad)
+            self.assertEqual(_status(V.check_i3(bad), "i3_parity"), "fail", probe)
+        # A commented-out decoy key is not part of the table, and Object.freeze-wrapped species is accepted.
+        ok = self._poster('goal: "Care fund goal: {goal}",', 'goal: "Care fund goal: {goal}", /* goal: "x", */')
+        self.assertEqual(V.poster_strings(ok)["en"]["goal"], "Care fund goal: {goal}")
+        ok = self._poster('species: { dog: "Dog", cat: "Cat" }', 'species: Object.freeze({ dog: "Dog", cat: "Cat" })')
+        self.assertEqual(V.poster_strings(ok)["en"]["cat"], "Cat")
+        self.assertEqual(sorted(V.poster_strings(POSTER)), ["en", "ms", "zh"])
+
+    # ---- D1-I-2: network/API scan
+    def test_a4_hygiene_scans_schemes_and_code_words(self):
+        probes = {
+            "A4a": '\nconst u = "wss://evil.example/ws";\n', "A4b": '\nconst u = "ws://127.0.0.1:8080";\n',
+            "A4c": '\nconst u = "HTTPS://evil.example/x";\n', "A4d": '\nconst u = "HTTP://evil.example/x";\n',
+            "A4e": '\nglobalThis.fetch ("x");\n', "A4f": '\n(0, eval)("1");\n', "A4g": '\nFunction("return 1")();\n',
+            "A4h": '\nnew  Function("return 1")();\n', "A4i": '\nimport x from "./evil.js";\n',
+            "A4j": '\nsessionStorage.setItem("a", "b");\n', "A4k": '\nimport/*c*/("./evil.js");\n',
+            "ftp": '\nconst u = "ftp://evil.example/x";\n', "xmlns2": '\nconst n = \'xmlns="http://www.w3.org/2000/svg"\';\n',
+            "require": '\nconst cp = require("child" + "_process");\n', "unterminated": '\nconst s = "open;\n',
+        }
+        name = "src/web_v521/poster_v521.js"
+        self.assertEqual(V.check_hygiene({name: POSTER})[0]["status"], "pass")
+        for probe, extra in probes.items():
+            self.assertEqual(V.check_hygiene({name: POSTER + extra})[0]["status"], "fail", probe)
+        # words inside comments and the lowercase `function` keyword are not API use
+        for extra in ("\n// we never fetch or eval anything\n", "\n/* import nothing */\n", "\nfunction f() { return 1; }\n"):
+            self.assertEqual(V.check_hygiene({name: POSTER + extra})[0]["status"], "pass", extra)
+
+    # ---- D1-I-3: renderSvg fill guard
+    def test_a6_fill_guard(self):
+        probes = {
+            "A6a": ('fill="${color(e.fill)}"/>`);', 'fill="${color("#f0e8e0")}"/>`);'),
+            "A6c": ('rx="24" fill="${color(e.fill)}"', 'rx="24" style="fill:#f0e8e0" fill="${color(e.fill)}"'),
+            "style_ref": ('rx="24" fill="${color(e.fill)}"', 'rx="24" style="${e.css}" fill="${color(e.fill)}"'),
+            "spaced": ('rx="24" fill="${color(e.fill)}"', 'rx="24" fill = "${color(e.fill)}"'),
+            "single": ('rx="24" fill="${color(e.fill)}"', "rx=\"24\" fill='${color(e.fill)}'"),
+            "upper": ('rx="24" fill="${color(e.fill)}"', 'rx="24" FILL="${color(e.fill)}"'),
+            "ref": ('fill="${color(e.fill)}"/>`);', 'fill="${color(e.fill || "#f0e8e0")}"/>`);'),
+            "other_ref": ('fill="${color(e.fill)}"/>`);', 'fill="${color(window.c)}"/>`);'),
+            "hex_elsewhere": ('rx="24" fill="${color(e.fill)}"', 'rx="24" stroke="#f0e8e0" fill="${color(e.fill)}"'),
+        }
+        self.assertEqual(V.check_n5(POSTER)[0][0]["status"], "pass")
+        for probe, (old, new) in probes.items():
+            self.assertEqual(V.check_n5(self._poster(old, new))[0][0]["status"], "fail", probe)
+        # a commented-out literal in code does not count, but the same text inside a template literal is markup
+        ok = self._poster('parts.push("</svg>");', '/* fill="#fff" style="x" */ parts.push("</svg>");')
+        self.assertEqual(V.check_n5(ok)[0][0]["status"], "pass")
+        bad = self._poster("fill=\"${color(COLORS.muted)}\" ${lng}>", "fill=\"${color(COLORS.muted)}\" ${lng}> /* fill=\"#fff\" */")
+        self.assertEqual(V.check_n5(bad)[0][0]["status"], "fail")
+
+    # ---- D1-I-4: <svg> root and <text> checks scoped to the comment-stripped renderSvg body
+    def test_a1_svg_root_and_text_tags(self):
+        name = "i4_svg_accessible_name_and_lang"
+        self.assertEqual(POSTER.count(SVG_ROOT_LINE), 1)
+        probes = {
+            "A1a": (SVG_ROOT_LINE, "// " + SVG_ROOT_LINE + '\n  const parts = ["<svg xmlns=\\"http://www.w3.org/2000/svg\\">",'),
+            "A1b": (' role="img" aria-labelledby="${tid}"', ' lang="fr" role="img" aria-labelledby="${tid}"'),
+            "A1b2": (' role="img" aria-labelledby="${tid}"', ' role="presentation" role="img" aria-labelledby="${tid}"'),
+            "A1c": ('parts.push("</svg>");', 'parts.push("<text>untagged</text>");\n  parts.push("</svg>");'),
+            "A1c2": ('parts.push("</svg>");', "parts.push('<TEXT x=\"1\" ${lng}>x</TEXT>');\n  parts.push(\"</svg>\");"),
+            "svg2": ('parts.push("</svg>");', 'parts.push("<svg>");\n  parts.push("</svg>");'),
+            "title2": ('parts.push("</svg>");', 'parts.push("<title>x</title>");\n  parts.push("</svg>");'),
+        }
+        for probe, (old, new) in probes.items():
+            self.assertEqual(_status(V.check_i4(self._poster(old, new)), name), "fail", probe)
+
+    # ---- D1-N-1: walkthrough caption 3 and malformed (c) row
+    def test_a5_walkthrough_caption_and_c_row(self):
+        name = "walkthrough_prose_matches_json"
+        a5b = WALK.replace("(spay/neuter, RM250, illustrative)", "(spay/neuter, RM999, illustrative)", 1)
+        self.assertNotEqual(a5b, WALK)
+        self.assertEqual(_status(V.check_walkthrough(a5b), name), "fail")
+        lines = WALK.split("\n")
+        idx = [i for i, ln in enumerate(lines) if ln.startswith("| (c) ")]
+        self.assertEqual(len(idx), 1)
+        lines[idx[0]] = "| (c) broken |"
+        a5c = "\n".join(lines)
+        self.assertEqual(_status(V.check_walkthrough(a5c), name), "fail")
+
+    # ---- D1-N-3: case-folded id scan and partial id sets
+    def test_a3b_uppercase_ids_and_partial_sets(self):
+        resc, pet = LeakScan.RESC, "0a1b2c3d4"
+        text = "x " + resc.upper() + " y " + pet.upper()
+        self.assertEqual(V.id_hits(text, {resc}), 1)
+        self.assertEqual(V.id_hits(text, {pet}), 1)
+        self.assertEqual(_status(V.check_leaks({"f": text}, {resc}, {pet}), "leak_ids"), "fail")
+        for r, p in (({resc}, None), (None, {pet})):
+            self.assertEqual(_status(V.check_leaks({"f": "clean"}, r, p), "leak_ids"), "fail")
+
+    # ---- D1-N-4: others mapping validated
+    def test_check_i4_others_validated(self):
+        name = "i4_no_staged_wording"
+        good = {"writeup/WRITEUP_V521_DRAFT.md": WRITEUP, "docs/v521_before_after_walkthrough.md": WALK}
+        self.assertEqual(_status(V.check_i4(POSTER, good), name), "pass")
+        self.assertEqual(_status(V.check_i4(POSTER), name), "pass")
+        self.assertIn("poster only", V.check_i4(POSTER)[1]["detail"])
+        for bad in ({}, {"writeup/WRITEUP_V521_DRAFT.md": WRITEUP}, dict(good, extra="x"),
+                    {"writeup/WRITEUP_V521_DRAFT.md": WRITEUP, "docs/v521_before_after_walkthrough.md": None}, ["x"]):
+            self.assertEqual(_status(V.check_i4(POSTER, bad), name), "fail", repr(bad)[:60])
+
+
 class LayoutAudit(unittest.TestCase):
     FILES = ("web/v52/index.html", "web/v5/styles_v5.css", "web/v51/styles_v51.css", "web/v52/styles_v52.css")
 

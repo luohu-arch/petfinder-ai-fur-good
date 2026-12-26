@@ -13,18 +13,23 @@ It reads, and never writes, the v5.2.1 default-off candidate files and the froze
                    parseable machine-checked JSON block (integer 0 pixel-edit effect, p30/p100 bounds, labels), and
                    its prose tables quote exactly those JSON values (tests/test_v521_poster.mjs re-scores the JSON on
                    the live bundle).
-  leaks            0 of the 5,595 RescuerIDs and 0 of the 14,993 PetIDs as substrings of any new file (with
-                   --train-csv, which must hold exactly 5,595 / 14,993 distinct ids or exit 2), and always 0 e-mail
+  leaks            0 of the 5,595 RescuerIDs and 0 of the 14,993 PetIDs as case-insensitive substrings of any new file
+                   (with --train-csv, which must hold exactly 5,595 / 14,993 distinct ids or exit 2), and always 0 e-mail
                    addresses, home-directory paths and commercial-identity terms.
   i3_parity        the poster's EN / BM / ZH funding line is a care fund in all three languages, with no narrow
                    medical or treatment wording in any key of any language; every required key is present and
-                   non-empty, and an escape or unparsed value fails closed; BM and ZH are marked needsNativeReview in
+                   non-empty; the comment-stripped STRINGS table is parsed by a strict token grammar (exactly en/ms/zh,
+                   unquoted unique keys, plain string values followed by , or }), so an escape, concatenation, call,
+                   quoted or duplicate key or extra language fails closed; BM and ZH are marked needsNativeReview in
                    metadata only.
-  i4_a11y          the SVG root is role="img" with a localised <title id> named by aria-labelledby, root and every
-                   <text> carry lang and xml:lang, the mount container label is localised, and neither the poster
+  i4_a11y          in the comment-stripped renderSvg body, the one <svg> (any case or quote style; one in the whole
+                   file) is role="img" with a localised <title id> named by aria-labelledby and no duplicate lang/role/
+                   aria-label, every <text> tag ends in lang and xml:lang, the mount container label is localised, and
+                   neither the poster
                    nor the Writeup draft nor the walkthrough uses the staged-release word the v5.2 preflight forbids.
   n5_contrast      exact WCAG 2.1 relative-luminance ratios of the poster colours: track on page >= 3.0:1 (1.4.11),
-                   fill on track and every text pair >= 4.5:1; renderSvg takes every fill from color(...).
+                   fill on track and every text pair >= 4.5:1; every fill in renderSvg is exactly
+                   fill="${color(e.fill | e.fillColor | COLORS.<key>)}", with no colour literal and no style attribute.
   i5_layout        offline deterministic layout audit at 360x800, 390x844 and 1440x900 from the shipped /v52/
                    stylesheets (breakpoints, paddings, grid minimums, fixed widths, wrapped tables) and the poster's
                    PAGE_GEOMETRY; this is an offline check, not a measurement on a real phone.
@@ -33,7 +38,9 @@ It reads, and never writes, the v5.2.1 default-off candidate files and the froze
   preflight        with the three sealed kits, scripts/v52_launch_preflight.py (imported, run in-process) still
                    exits 5 HOLD_H0_AND_H1 with 65 pass / 2 warn / 0 fail.
   hygiene          the new Python files contain 0 assert statements and import no process, socket or HTTP module;
-                   the poster module uses no network API, http(s) URL or dynamic import().
+                   the poster module has no URL scheme (http, https, ws, wss or any ://, apart from one SVG namespace)
+                   and its comment-stripped code names no network, storage or code-loading API (fetch, eval, Function,
+                   static or dynamic import, ...).
 
   v521_judge_leap_verify.py verify --repo-root <competitions/petfinder-ai-fur-good> [--train-csv <train.csv>]
         [--item458-kit <dir> --item429-kit <dir> --item446-kit <dir>] [--out <new.json>]
@@ -304,8 +311,11 @@ def _check_walk_prose(text, st, probs_ok):
         if cells is None or len(cells) != 5 or cells[2:4] != want or not cells[4].startswith(str(s.get("band"))):
             bad.append("row %s: want %s / %s" % (key, want, s.get("band")))
     c_row = _table_row(text, "| (c) ")
-    if c_row is None or "goal %s" % b.get("goal") not in c_row[1]:
+    if c_row is None or len(c_row) < 2 or "goal %s" % b.get("goal") not in c_row[1]:
         bad.append("row c: want goal %s" % b.get("goal"))
+    captions = [ln for ln in text.split("\n") if ln.startswith('3. "(c) ')]
+    if len(captions) != 1 or ", %s, illustrative)" % b.get("goal") not in captions[0]:
+        bad.append("caption 3: want goal %s" % b.get("goal"))
     for key, prefix in (("photos_only", "| Photos 1 -> 3 only "), ("health_only", "| Vaccination and deworming recorded, "),
                         ("health_described", "| Vaccination and deworming recorded and described "),
                         ("b", "| All of state (b) ")):
@@ -365,9 +375,12 @@ def _read_ids(train_csv):
 
 
 def id_hits(text, ids):
-    """Exact substring hits of any id: one sliding window per distinct id length, set lookups only."""
+    """Case-insensitive substring hits of any id (text and ids are case-folded, so an upper-case hex id is
+    found too): one sliding window per distinct id length, set lookups only."""
     if not ids:
         return 0
+    ids = {fold(i) for i in ids}
+    text = fold(text)
     lengths = sorted({len(i) for i in ids})
     found = set()
     n = len(text)
@@ -410,7 +423,10 @@ def identity_hits(text):
 
 def check_leaks(texts, rescuers=None, pets=None):
     res = []
-    if rescuers is not None:
+    if (rescuers is None) != (pets is None):
+        # one id set without the other cannot prove anything: fail closed, never raise
+        res.append(_check("leak_ids", False, "only one of RescuerID / PetID sets given"))
+    elif rescuers is not None:
         rh = sum(id_hits(t, rescuers) for t in texts.values())
         ph = sum(id_hits(t, pets) for t in texts.values())
         # An empty id set proves nothing, so it fails rather than passing as "0/0".
@@ -428,10 +444,122 @@ def check_leaks(texts, rescuers=None, pets=None):
 
 # ------------------------------------------------------------------------------------------- poster source
 
-_STR_RE = re.compile(r'\b([A-Za-z]\w{0,23}): "([^"\\\n]{0,400})"')
-_KEY_RE = re.compile(r"\b([A-Za-z]\w{0,23}):[ ]{0,4}(.)")
 STRING_KEYS = ("headline", "goal", "raised", "cta", "watermark", "photo", "title", "region")
 POSTER_LANGS = ("en", "ms", "zh")
+_STRINGS_HEAD = "export const STRINGS = deepFreeze("
+
+# Characters after which a '/' starts a regular-expression literal rather than a division.
+_REGEX_PREV = frozenset("(,=:[!&|?{};+-*%<>~^")
+_REGEX_KEYWORDS = frozenset(("return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void",
+                             "throw", "instanceof", "yield", "await"))
+
+
+def strip_js_comments(src):
+    """`src` with every `//...` and `/*...*/` comment removed, in one linear left-to-right pass that never
+    backtracks: compiled searches jump from one special character to the next, and each string, template piece
+    or regex literal is consumed by one anchored match whose alternatives start with distinct characters.
+
+    Comment markers inside '...', "..." and `...` literals (including `${...}` code nested in templates, to any
+    depth) and inside regular-expression literals are kept, so a URL in a string stays visible and a comment can
+    never hide code. A line comment keeps its newline and a block comment keeps one space plus its newlines, so
+    line structure is preserved. An unterminated comment, string, template or regex, or more than
+    JS_MAX_TOKENS literals/comments/braces (the shipped poster has about 1,500), raises ValueError.
+    """
+    out = []
+    n = len(src)
+    i = 0
+    steps = 0
+    stack = []  # one entry per open `${`: the brace depth inside that code region
+    prev = ""   # last significant code character (for regex-vs-division)
+    word = ""   # the identifier that ends at `prev` (a keyword such as `return` may precede a regex)
+    while i < n:
+        m = (_JS_SPECIAL_IN_EXPR if stack else _JS_SPECIAL).search(src, i)
+        j = m.start() if m else n
+        if j > i:
+            chunk = src[i:j]
+            out.append(chunk)
+            sig = chunk.rstrip()
+            if sig:
+                prev = sig[-1]
+                wm = _JS_TAIL_WORD.search(sig[-17:])
+                word = wm.group() if wm else ""
+            if not m:
+                break
+            i = j
+        steps += 1
+        if steps > JS_MAX_TOKENS:
+            raise ValueError("more than %d literals, comments or braces" % JS_MAX_TOKENS)
+        ch = src[i]
+        nx = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nx == "/":
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if ch == "/" and nx == "*":
+            j = src.find("*/", i + 2)
+            if j < 0:
+                raise ValueError("unterminated block comment")
+            out.append(" " + "\n" * src.count("\n", i, j))
+            i = j + 2
+            continue
+        if ch in "'\"":
+            m = (_JS_SQ if ch == "'" else _JS_DQ).match(src, i)
+            if not m:
+                raise ValueError("unterminated string literal or newline in it")
+            out.append(m.group())
+            i = m.end()
+        elif ch == "`":
+            i = _template_tail(src, i, out, stack)
+        elif ch == "/" and (prev == "" or prev in _REGEX_PREV or word in _REGEX_KEYWORDS):
+            m = _JS_RX.match(src, i)
+            if not m:
+                raise ValueError("unterminated regex literal")
+            out.append(m.group())
+            i = m.end()
+        elif ch == "{":
+            stack[-1] += 1
+            out.append(ch)
+            i += 1
+        elif ch == "}":
+            if stack[-1] == 0:
+                stack.pop()
+                i = _template_tail(src, i, out, stack)
+                ch = "`"  # the template continues; whatever follows it is an operand position
+            else:
+                stack[-1] -= 1
+                out.append(ch)
+                i += 1
+        else:  # "/" as division
+            out.append(ch)
+            i += 1
+        prev = ch
+        word = ""
+    if stack:
+        raise ValueError("unterminated template expression")
+    return "".join(out)
+
+
+JS_MAX_TOKENS = 4096
+_JS_SPECIAL = re.compile(r"[/'\"`]")
+_JS_SPECIAL_IN_EXPR = re.compile(r"[/'\"`{}]")
+_JS_TAIL_WORD = re.compile(r"[A-Za-z_$][\w$]*\Z")
+_JS_SQ = re.compile(r"'(?:[^'\\\n]|\\[^\n])*'")
+_JS_DQ = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"')
+_JS_RX = re.compile(r"/(?:[^/\\\n\[]|\\[^\n]|\[(?:[^\]\\\n]|\\[^\n])*\])+/")
+# A template piece: from '`' (start) or '}' (end of a ${...} region) up to the closing '`' or the next '${'.
+_JS_TPL = re.compile(r"[`}](?:[^`\\$]|\\[\s\S]|\$(?!\{))*(?:`|\$\{)")
+
+
+def _template_tail(src, i, out, stack):
+    """Copy one template piece starting at src[i] ('`' or the '}' closing a ${...} region) through its closing
+    backtick, or through the next `${` (pushing a new code region onto `stack`); returns the index after it."""
+    m = _JS_TPL.match(src, i)
+    if not m:
+        raise ValueError("unterminated template literal")
+    out.append(m.group())
+    if m.group().endswith("${"):
+        stack.append(0)
+    return m.end()
 
 
 def strings_block(src):
@@ -442,37 +570,139 @@ def strings_block(src):
     return src[start:end]
 
 
-def poster_strings(src):
+STRINGS_MAX_TOKENS = 1024  # the shipped table has about 120 tokens
+_STRINGS_TOKEN_RE = re.compile(r'\s+|([{}(),:.;])|"([^"\\\n]*)"|([A-Za-z_$][A-Za-z0-9_$]*)|([\s\S])')
+
+
+def _strings_tokens(text):
+    """Tokens of the STRINGS literal: ('id', name), ('str', value) or ('p', char). One compiled scan whose
+    alternatives start with distinct characters; anything else (an operator, a number, a quote other than '"', an
+    escape, a newline inside a string), or more than STRINGS_MAX_TOKENS tokens, raises ValueError."""
+    toks = []
+    for m in _STRINGS_TOKEN_RE.finditer(text):
+        p, st, ident, other = m.groups()
+        if other is not None:
+            raise ValueError("unexpected %r in STRINGS table (escape, operator, number or unterminated string)" % other)
+        if p is not None:
+            toks.append(("p", p))
+        elif st is not None:
+            toks.append(("str", st))
+        elif ident is not None:
+            toks.append(("id", ident))
+        else:
+            continue
+        if len(toks) > STRINGS_MAX_TOKENS:
+            raise ValueError("STRINGS table has more than %d tokens" % STRINGS_MAX_TOKENS)
+    return toks
+
+
+class _Toks:
+    def __init__(self, toks):
+        self.t = toks
+        self.i = 0
+
+    def peek(self):
+        return self.t[self.i] if self.i < len(self.t) else ("eof", "")
+
+    def take(self, kind, value=None):
+        tok = self.peek()
+        if tok[0] != kind or (value is not None and tok[1] != value):
+            raise ValueError("STRINGS table: expected %s %r, got %s %r" % (kind, value, tok[0], tok[1]))
+        self.i += 1
+        return tok[1]
+
+
+def _strings_object(tk, keys_allowed=None, nested_ok=True):
+    """Parse `{ key: "value", ... }` (unquoted identifier keys, no duplicates, every value a plain string
+    immediately followed by ',' or '}'; only `species` may hold a nested `{ dog, cat }` object, bare or wrapped
+    in Object.freeze(...))."""
+    tk.take("p", "{")
+    out = {}
+    while tk.peek() != ("p", "}"):
+        key = tk.take("id")
+        if key in out:
+            raise ValueError("duplicate STRINGS key %s" % key)
+        if keys_allowed is not None and key not in keys_allowed:
+            raise ValueError("unexpected STRINGS key %s" % key)
+        tk.take("p", ":")
+        kind = tk.peek()
+        if kind[0] == "str":
+            out[key] = tk.take("str")
+        elif nested_ok and key == "species":
+            out[key] = _strings_wrapped(tk, ("dog", "cat"), False)
+            if sorted(out[key]) != ["cat", "dog"]:
+                raise ValueError("STRINGS species must hold exactly dog and cat")
+        else:
+            raise ValueError("unparsed STRINGS value for key %s" % key)
+        if tk.peek() == ("p", ","):
+            tk.take("p", ",")
+        elif tk.peek() != ("p", "}"):
+            raise ValueError("STRINGS value for key %s is not followed by ',' or '}'" % key)
+    tk.take("p", "}")
+    return out
+
+
+def _strings_wrapped(tk, keys_allowed, nested_ok):
+    """`Object.freeze({ ... })` or a bare `{ ... }`."""
+    if tk.peek() == ("id", "Object"):
+        tk.take("id", "Object")
+        tk.take("p", ".")
+        tk.take("id", "freeze")
+        tk.take("p", "(")
+        obj = _strings_object(tk, keys_allowed, nested_ok)
+        tk.take("p", ")")
+        return obj
+    return _strings_object(tk, keys_allowed, nested_ok)
+
+
+def poster_strings(src, code=None):
     """{lang: {key: value}} for the STRINGS table of poster_v521.js (source parse, no JS execution).
 
-    Fails closed (ValueError) on anything this simple parser could misread: a backslash escape, a single-quoted
-    or template value, a key whose value is not a plain double-quoted string or a nested object, a duplicate
-    language block, or a key outside a language block.
+    A strict linear token grammar over the comment-stripped table: exactly the three `en` / `ms` / `zh`
+    `Object.freeze({ ... })` blocks, unquoted identifier keys, no duplicate key anywhere, every value a plain
+    double-quoted string immediately followed by ',' or '}' (so no '+', call or other expression), and no nested
+    object except `species: { dog, cat }`. Anything else (an escape, a single-quoted or template value, a quoted
+    key, an extra language, a stray token) fails closed with ValueError.
     """
-    block = strings_block(src)
-    if "\\" in block or "'" in block or "`" in block:
-        raise ValueError("STRINGS table holds an escape, single quote or template literal")
+    if code is None:
+        code = strip_js_comments(src)
+    start = code.find(_STRINGS_HEAD + "{")
+    end = code.find("\n});", start) if start >= 0 else -1
+    if start < 0 or end < 0:
+        raise ValueError("STRINGS table not found")
+    tk = _Toks(_strings_tokens(code[start + len(_STRINGS_HEAD):end + 4]))
+    tk.take("p", "{")
     out = {}
-    cur = None
-    for line in block.split("\n")[1:]:
-        m = re.match(r"^  (en|ms|zh): Object\.freeze\(\{", line)
-        if m:
-            if m.group(1) in out:
-                raise ValueError("duplicate STRINGS block %s" % m.group(1))
-            cur = m.group(1)
-            out[cur] = {}
-            line = line[m.end():]
-        parsed = dict(_STR_RE.findall(line))
-        for k, nxt in _KEY_RE.findall(line):
-            if nxt == "{":
-                continue
-            if nxt != '"' or k not in parsed:
-                raise ValueError("unparsed STRINGS value for key %s" % k)
-        if parsed and cur is None:
-            raise ValueError("STRINGS key outside a language block")
-        for k, v in parsed.items():
-            if cur is not None:
-                out[cur][k] = v
+    while tk.peek() != ("p", "}"):
+        lang = tk.take("id")
+        if lang not in POSTER_LANGS:
+            raise ValueError("unexpected STRINGS language %s" % lang)
+        if lang in out:
+            raise ValueError("duplicate STRINGS block %s" % lang)
+        tk.take("p", ":")
+        tk.take("id", "Object")
+        tk.take("p", ".")
+        tk.take("id", "freeze")
+        tk.take("p", "(")
+        obj = _strings_object(tk)
+        tk.take("p", ")")
+        # species names are scanned like every other value: flatten { dog, cat } into the language table
+        species = obj.pop("species", {})
+        if set(species) & set(obj):
+            raise ValueError("STRINGS block %s: species name clashes with a key" % lang)
+        obj.update(species)
+        out[lang] = obj
+        if tk.peek() == ("p", ","):
+            tk.take("p", ",")
+        elif tk.peek() != ("p", "}"):
+            raise ValueError("STRINGS block %s is not followed by ',' or '}'" % lang)
+    tk.take("p", "}")
+    tk.take("p", ")")
+    tk.take("p", ";")
+    if tk.peek() != ("eof", ""):
+        raise ValueError("trailing tokens after the STRINGS table")
+    if sorted(out) != sorted(POSTER_LANGS):
+        raise ValueError("STRINGS languages %s, expected exactly en/ms/zh" % sorted(out))
     return out
 
 
@@ -511,37 +741,72 @@ def check_i3(src):
 
 
 # The one <svg ...> root template: role, accessible name and lang/xml:lang must all sit on the root element itself.
-_SVG_ROOT_RE = re.compile(r'`<svg xmlns="http://www\.w3\.org/2000/svg" [^`\n>]{0,400}'
+_SVG_ROOT_RE = re.compile(r'`<svg xmlns="http://www\.w3\.org/2000/svg" ([^`\n>]{0,400})'
                           r' role="img" aria-labelledby="\$\{tid\}" aria-label="\$\{title\}" \$\{lng\}>`')
+# Attributes that must appear only once, in the fixed tail of the root (never smuggled into the prefix).
+_SVG_PREFIX_BANNED_RE = re.compile(r"(?i)\blang\s*=|xml:lang|\brole\s*=|aria-label|\$\{lng\}")
+_TEXT_TAG_TAIL = " ${lng}>"
 STAGED_SCAN_FILES = ("src/web_v521/poster_v521.js", "writeup/WRITEUP_V521_DRAFT.md", "docs/v521_before_after_walkthrough.md")
 
 
 def check_i4(src, others=None):
-    """`others` maps further repo-relative paths (the Writeup draft and the walkthrough) to their text; each must
-    also be free of the staged-release word."""
+    """`others` maps exactly the other two STAGED_SCAN_FILES (the Writeup draft and the walkthrough) to their text;
+    each must also be free of the staged-release word. verify() always passes both; with others=None only the
+    poster is scanned (the detail says so), and any other mapping fails closed.
+
+    The <svg>, <title> and <text> checks run on the comment-stripped renderSvg body, count every case-insensitive
+    `<svg` / `<text` regardless of quote style, and require exactly one complete root (no duplicate lang, role or
+    aria-label in its prefix) and ${lng} closing every <text> tag."""
     res = []
-    req = ['<title id="${tid}" ${lng}>',
-           'const lng = `lang="${tag}" xml:lang="${tag}"`', 'box.setAttribute("aria-label", STRINGS[l].region)',
-           'box.setAttribute("lang", LANG_TAGS[l])', 'zh: "zh-Hans"']
-    missing = [r for r in req if r not in src]
-    svg_tpl = src.count("`<svg ")
-    svg_root = len(_SVG_ROOT_RE.findall(src))
-    if not (svg_tpl == svg_root == 1):
-        missing.append("<svg> root with role/aria-labelledby/aria-label/${lng} (templates %d, complete %d)" % (svg_tpl, svg_root))
-    text_tpl = src.count("parts.push(`<text ")
-    text_lng = len(re.findall(r"parts\.push\(`<text [^`\n]{0,400}\$\{lng\}>", src))
-    res.append(_check("i4_svg_accessible_name_and_lang", not missing and text_tpl == text_lng == 2,
-                      "missing %s, <text> templates %d with lang %d" % (missing, text_tpl, text_lng)))
-    staged_by = {STAGED_SCAN_FILES[0]: fold(src).count(_STAGED_WORD)}
-    for rel, t in sorted((others or {}).items()):
-        staged_by[rel] = fold(t).count(_STAGED_WORD)
-    staged = sum(staged_by.values())
+    missing = []
     try:
-        regions = {k: v.get("region", "") for k, v in poster_strings(src).items()}
+        code = strip_js_comments(src)
+    except ValueError as e:
+        code = ""
+        missing.append("source does not tokenise: %s" % e)
+    body = render_svg_body(code)
+    req_body = ['<title id="${tid}" ${lng}>', 'const lng = `lang="${tag}" xml:lang="${tag}"`']
+    req_src = ['box.setAttribute("aria-label", STRINGS[l].region)', 'box.setAttribute("lang", LANG_TAGS[l])',
+               'zh: "zh-Hans"']
+    missing += [r for r in req_body if r not in body] + [r for r in req_src if r not in code]
+    svg_all = len(re.findall(r"(?i)<svg\b", code))
+    svg_body = len(re.findall(r"(?i)<svg\b", body))
+    roots = list(_SVG_ROOT_RE.finditer(body))
+    prefix_bad = [m.group(1) for m in roots if _SVG_PREFIX_BANNED_RE.search(m.group(1))]
+    if not (svg_all == svg_body == len(roots) == 1) or prefix_bad:
+        missing.append("one <svg> root with role/aria-labelledby/aria-label/${lng} (in file %d, in renderSvg %d, "
+                       "complete %d, duplicate attributes in prefix %d)" % (svg_all, svg_body, len(roots), len(prefix_bad)))
+    titles = len(re.findall(r"(?i)<title\b", body))
+    if titles != 1:
+        missing.append("<title> count %d" % titles)
+    text_tags = 0
+    text_lng = 0
+    for m in re.finditer(r"(?i)<text\b", body):
+        text_tags += 1
+        close = body.find(">", m.start())
+        tag = body[m.start():close + 1] if close >= 0 else ""
+        if tag.endswith(_TEXT_TAG_TAIL) and not _SVG_PREFIX_BANNED_RE.search(tag[:-len(_TEXT_TAG_TAIL)]):
+            text_lng += 1
+    res.append(_check("i4_svg_accessible_name_and_lang", not missing and text_tags == text_lng == 2,
+                      "missing %s, <text> tags in renderSvg %d with lang %d" % (missing, text_tags, text_lng)))
+    staged_by = {STAGED_SCAN_FILES[0]: fold(src).count(_STAGED_WORD)}
+    others_ok = True
+    if others is None:
+        staged_by["others"] = "not given: poster only"
+    elif (not isinstance(others, dict) or set(others) != set(STAGED_SCAN_FILES[1:])
+          or not all(isinstance(t, str) for t in others.values())):
+        others_ok = False
+        staged_by["others"] = "invalid: want exactly %s as text" % (list(STAGED_SCAN_FILES[1:]),)
+    else:
+        for rel, t in sorted(others.items()):
+            staged_by[rel] = fold(t).count(_STAGED_WORD)
+    staged = sum(v for v in staged_by.values() if isinstance(v, int))
+    try:
+        regions = {k: v.get("region", "") for k, v in poster_strings(src, code).items()} if code else {}
     except ValueError:
         regions = {}
     labels_ok = len(regions) == 3 and all(regions.values()) and len(set(regions.values())) == 3
-    res.append(_check("i4_no_staged_wording", staged == 0 and labels_ok,
+    res.append(_check("i4_no_staged_wording", staged == 0 and labels_ok and others_ok,
                       "staged word per file %s; localised region labels %s" % (
                           json.dumps(staged_by, sort_keys=True), json.dumps(regions, ensure_ascii=False))))
     return res
@@ -576,14 +841,30 @@ def check_n5(src):
         return [_check("n5_contrast", False, "colours: %s" % e)], {}
     fails = ["%s/%s" % (f, b) for f, b, m in WCAG_PAIRS if contrast(cols[f], cols[b]) < m]
     old_track = "#f3d9c4" in src
-    # Every fill in renderSvg goes through color(...) over COLORS; a literal fill="#..." would bypass the audit.
-    body = render_svg_body(src)
-    literal_fills = len(re.findall(r'fill="(?!\$\{color\()', body)) if body else -1
-    color_fills = body.count('fill="${color(') if body else 0
-    fills_ok = literal_fills == 0 and color_fills >= 6
+    # Every fill in renderSvg is exactly fill="${color(<ref>)}" over a layout field or a COLORS key: no colour
+    # literal, no style attribute and no other fill= spelling may reach the SVG unaudited.
+    try:
+        body = render_svg_body(strip_js_comments(src))
+    except ValueError:
+        body = ""
+    if body:
+        good = len(_FILL_OK_RE.findall(body))
+        any_fill = len(_FILL_ANY_RE.findall(body))
+        hexes = len(_HEX_RE.findall(body))
+        styles = len(_STYLE_RE.findall(body))
+    else:
+        good, any_fill, hexes, styles = 0, -1, -1, -1
+    fills_ok = good >= 6 and any_fill == good and hexes == 0 and styles == 0
     return [_check("n5_contrast", not fails and not old_track and fills_ok,
-                   "ratios %s, below minimum %s, old track present %s, renderSvg fills via color() %d, literal %d" % (
-                       json.dumps(ratios), fails, old_track, color_fills, literal_fills))], ratios
+                   "ratios %s, below minimum %s, old track present %s, renderSvg fills via color(ref) %d of %d, "
+                   "colour literals %d, style attributes %d" % (
+                       json.dumps(ratios), fails, old_track, good, any_fill, hexes, styles))], ratios
+
+
+_FILL_OK_RE = re.compile(r'fill="\$\{color\((?:e\.fill|e\.fillColor|COLORS\.[A-Za-z_]\w{0,23})\)\}"')
+_FILL_ANY_RE = re.compile(r"(?i)fill\s*=")
+_HEX_RE = re.compile(r"#[0-9a-fA-F]{3,8}")
+_STYLE_RE = re.compile(r"(?i)\bstyle\s*=|<style\b")
 
 
 def render_svg_body(src):
@@ -855,9 +1136,14 @@ def python_hygiene(src):
     return asserts, bad
 
 
-_JS_NET = ("fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "importScripts", "child_process",
-           "localStorage", "indexedDB", "http://", "https://", "import(", "eval(", "new Function(")
-_JS_DYNAMIC_IMPORT_RE = re.compile(r"\bimport\s{0,16}\(")
+_SVG_NS = 'xmlns="http://www.w3.org/2000/svg"'
+# Scanned in the lowercased file text (comments included), after removing at most one SVG namespace attribute.
+_JS_URL_SCHEMES = ("http://", "https://", "ws://", "wss://", "://")
+# Scanned as whole words in the comment-stripped code, case-sensitively (so the `function` keyword passes but
+# `Function`, `eval`, a static `import` and `import(...)` with any spacing or comment in between are refused).
+_JS_NET_WORDS = ("fetch", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "importScripts", "child_process",
+                 "localStorage", "sessionStorage", "indexedDB", "eval", "Function", "import", "require")
+_JS_NET_RE = re.compile(r"(?<![\w$])(%s)(?![\w$])" % "|".join(_JS_NET_WORDS))
 
 
 def check_hygiene(texts):
@@ -870,11 +1156,15 @@ def check_hygiene(texts):
             detail[rel] = {"assert": a, "banned_imports": bad}
             ok = ok and a == 0 and not bad
     poster = texts.get("src/web_v521/poster_v521.js", "")
-    # The SVG namespace URI is a name, not a request; every other http:// is refused.
-    scrubbed = poster.replace('xmlns="http://www.w3.org/2000/svg"', "")
-    js_hits = [k for k in _JS_NET if scrubbed.count(k)]
-    if _JS_DYNAMIC_IMPORT_RE.search(scrubbed) and "import(" not in js_hits:
-        js_hits.append("import(")
+    # The SVG namespace URI (one occurrence) is a name, not a request; every other URL scheme is refused.
+    scrubbed = poster.lower().replace(_SVG_NS, "", 1)
+    js_hits = [k for k in _JS_URL_SCHEMES if k in scrubbed]
+    try:
+        code = strip_js_comments(poster)
+    except ValueError as e:
+        code = ""
+        js_hits.append("untokenisable: %s" % e)
+    js_hits += sorted(set(_JS_NET_RE.findall(code)))
     detail["poster_net_api"] = js_hits
     ok = ok and not js_hits
     res.append(_check("hygiene", ok, json.dumps(detail, sort_keys=True)))
@@ -930,6 +1220,10 @@ def redos_report(kib=72):
         "table_rows": "| (a) x | 81% (0.8130) |\n" * (n // 26),
         "falls_by": "falls by 7.9 percentage points " * (n // 31),
         "json_fence": "```json\n{\"states\": {" + " " * (n - 22) + "\n```",
+        "template_expr": "`${" * (n // 3), "regex_after_eq": "=/" * (n // 2), "line_comments": "//\n" * (n // 3),
+        "strings_head": "export const STRINGS = deepFreeze({" + " en: Object.freeze({ a: \"b\"," * (n // 36),
+        "fill_attrs": "export function renderSvg(\n" + "fill = #fff style= <svg <text " * (n // 32) + "\n}\n",
+        "upper_hex": "0123456789ABCDEF" * (n // 16),
     }
     ids = {"0123456789abcdef0123456789abcdef", "aBcDeFgHi"}
     fns = {
@@ -937,6 +1231,7 @@ def redos_report(kib=72):
         "id_hits": lambda t: id_hits(t, ids), "sections": sections, "check_writeup": check_writeup,
         "check_walkthrough": check_walkthrough, "css_rules": css_rules, "check_i3": check_i3, "check_i4": check_i4,
         "check_n5": check_n5, "walk_prose": _redos_walk_prose, "check_hygiene": _redos_hygiene,
+        "strip_js_comments": _redos_strip, "poster_strings": _redos_poster_strings,
     }
     worst, worst_wall = {}, {}
     for fname, fn in fns.items():
@@ -964,6 +1259,20 @@ _REDOS_STATES = {k: {"p30": 0.8, "p100": 0.6 if k == "a" else 0.5, "label30": "8
 
 def _redos_walk_prose(text):
     return _check_walk_prose(text, _REDOS_STATES, True)
+
+
+def _redos_strip(text):
+    try:
+        return strip_js_comments(text)
+    except ValueError:
+        return ""
+
+
+def _redos_poster_strings(text):
+    try:
+        return poster_strings(text)
+    except ValueError:
+        return {}
 
 
 def _redos_hygiene(text):

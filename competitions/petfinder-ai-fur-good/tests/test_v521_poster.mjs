@@ -286,6 +286,33 @@ test("N-2: spaced or hyphenated phone numbers refused; renderSvg refuses negativ
   assert.match(body, /const overflow = topMaxY > barY - 70 - 40 \|\|/);
 });
 
+test("D1-N-2: dotted, slashed, bracketed, dashed and non-ASCII-digit phones refused; weight and fill width checked", () => {
+  for (const name of ["012.345.6789", "012/345/6789", "012_345_6789", "(012) 345 6789", "012\u2013345\u20136789",
+    "012\u2014345\u20146789", "\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666"]) {
+    assert.throws(() => P.posterLayout({ ...BASE, name }, "en", "square", ON), P.PosterError, name);
+  }
+  assert.throws(() => P.posterLayout({ ...BASE, story: "Ring 03.2222.3333 today" }, "en", "story", ON), P.PosterError);
+  for (const name of ["Biscuit 2", "Mochi (2)", "Lucky 12.34", "Ah Boy 123456"]) {
+    assert.equal(P.posterLayout({ ...BASE, name }, "en", "square", ON).overflow, false, name);
+  }
+  const L = P.posterLayout(BASE, "en", "square", ON);
+  const tamper = (fn) => {
+    const copy = JSON.parse(JSON.stringify(L));
+    fn(copy);
+    return copy;
+  };
+  const bar = L.elements.findIndex((e) => e.kind === "bar");
+  const text = L.elements.findIndex((e) => e.kind === "text");
+  for (const fn of [
+    (c) => { c.elements[text].weight = -700; },
+    (c) => { c.elements[bar].fillW = c.elements[bar].w + 1; },
+    (c) => { c.elements[bar].fillW = 1.5; },
+    (c) => { c.elements[bar].w = "936"; },
+  ]) assert.throws(() => P.renderSvg(tamper(fn), ON), P.PosterError);
+  // a full bar (fillW === w) is still allowed
+  assert.ok(P.renderSvg(tamper((c) => { c.elements[bar].fillW = c.elements[bar].w; }), ON).startsWith("<svg "));
+});
+
 test("isolation: nothing under web/ imports the v5.2.1 poster; the poster has no network or storage API", () => {
   const hits = [];
   const walk = (d) => {
