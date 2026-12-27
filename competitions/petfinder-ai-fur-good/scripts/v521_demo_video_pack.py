@@ -321,11 +321,37 @@ def email_hits(text):
     return hits
 
 
+def _home_view(low):
+    """Casefolded text with JSON-style escapes undone for path matching: runs of backslashes collapse to one and an
+    escaped slash becomes a plain slash, so a raw JSON file shows the same home marker as its decoded string."""
+    while "\\\\" in low:
+        low = low.replace("\\\\", "\\")
+    return low.replace("\\/", "/")
+
+
 def identity_hits(text):
     low = text.casefold()
     found = [t for t in _COMMERCIAL if t in low]
-    found += [m for m in _HOME_MARKERS if m in text]
+    view = _home_view(low)
+    found += [m for m in _HOME_MARKERS if m.casefold() in view]
     return found
+
+
+def string_leaves(obj):
+    """Every decoded string key and value inside nested dicts and lists, in a stable order."""
+    out = []
+    stack = [obj]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, str):
+            out.append(o)
+        elif isinstance(o, dict):
+            for k in sorted(o, key=str, reverse=True):
+                stack.append(o[k])
+                stack.append(k)
+        elif isinstance(o, list):
+            stack.extend(reversed(o))
+    return out
 
 
 def id_hits(text, ids_by_len):
@@ -868,9 +894,12 @@ def check_hygiene(texts):
                    "imports; %d files ASCII only" % (len([r for r in ADDED_PY if r in texts]), len(texts)))]
 
 
-def check_leaks(texts, ids_by_len):
+def check_leaks(texts, ids_by_len, decoded=None):
+    """Leak scan over the files in texts plus, when given, decoded JSON string values (name -> text). The decoded
+    texts are scanned with the same rules but are not counted as files in the detail."""
     bad = []
-    for rel, t in sorted(texts.items()):
+    scanned = sorted(texts.items()) + sorted((decoded or {}).items())
+    for rel, t in scanned:
         e = email_hits(t)
         h = identity_hits(t)
         if e:
@@ -883,7 +912,7 @@ def check_leaks(texts, ids_by_len):
         res.append(_check("leaks_ids", False, "not run: pass --train-csv", status="not_run"))
     else:
         hits = []
-        for rel, t in sorted(texts.items()):
+        for rel, t in scanned:
             if id_hits(t, ids_by_len):
                 hits.append(rel)
         res.append(_check("leaks_ids", not hits, "hits in %s" % hits if hits else "0/%d RescuerID, 0/%d PetID in %d "
@@ -949,7 +978,7 @@ SRT_MAX_MS = 100 * 3600000
 
 
 def fmt_ms(ms):
-    if not isinstance(ms, int) or not 0 <= ms < SRT_MAX_MS:
+    if isinstance(ms, bool) or not isinstance(ms, int) or not 0 <= ms < SRT_MAX_MS:
         raise ScriptError("srt time %r out of range" % (ms,))
     h, rem = divmod(ms, 3600000)
     m, rem = divmod(rem, 60000)
@@ -976,7 +1005,7 @@ def parse_srt(text):
         g = [int(x) for x in m.groups()]
         if g[1] >= 60 or g[2] >= 60 or g[5] >= 60 or g[6] >= 60:
             raise ScriptError("srt cue %d minutes or seconds out of range" % n)
-        a =((g[0] * 60 + g[1]) * 60 + g[2]) * 1000 + g[3]
+        a = ((g[0] * 60 + g[1]) * 60 + g[2]) * 1000 + g[3]
         b = ((g[4] * 60 + g[5]) * 60 + g[6]) * 1000 + g[7]
         cues.append((a, b, lines[2:]))
     return cues
@@ -1116,7 +1145,12 @@ def run(comp, ids_by_len=None):
     added = {rel: texts[rel] for rel in ADDED_FILES}
     added.update(rendered)
     checks += check_hygiene(added)
-    checks += check_leaks(added, ids_by_len)
+    decoded = {}
+    if script is not None:
+        decoded["decoded:script"] = "\n".join(string_leaves(script))
+    if manifest is not None:
+        decoded["decoded:manifest"] = "\n".join(string_leaves(manifest))
+    checks += check_leaks(added, ids_by_len, decoded)
     checks += cap_checks
     counts = {k: sum(1 for c in checks if c["status"] == k) for k in ("pass", "fail", "not_run")}
     code = 1 if counts["fail"] else (3 if counts["not_run"] else 0)

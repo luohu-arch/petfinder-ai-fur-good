@@ -805,10 +805,110 @@ class DeltaI5Captions(unittest.TestCase):
                 P.parse_srt("1\n%s\nhello\n" % line)
         self.assertEqual(P.parse_srt("1\n00:59:59,000 --> 01:00:00,500\nhello\n"),
                          [(3599000, 3600500, ["hello"])])
-        for ms in (-1, 360000000, 1.5):
+        for ms in (-1, 360000000, 1.5, True, False):
             with self.assertRaises(P.ScriptError):
                 P.fmt_ms(ms)
         self.assertEqual(P.fmt_ms(359999999), "99:59:59,999")
+        self.assertEqual(P.fmt_ms(0), "00:00:00,000")
+
+
+# ------------------------------------------------------------------------------------------- Delta-2 regressions
+
+BS2 = "\\" * 2
+
+
+class Delta2DecodedHomePaths(unittest.TestCase):
+    TITLE = '"title": "AI Fur Good v5.2.1 demo"'
+
+    def _md(self, drive):
+        # JSON text with escaped backslashes: the decoded title holds a Windows home path.
+        raw = "AI Fur Good " + drive + BS2 + "Users" + BS2 + "victim"
+        return _json_sub(MD, self.TITLE, '"title": "%s"' % raw)
+
+    def _cli(self, md, argv):
+        texts = dict(TEXTS)
+        texts[P.SCRIPT_REL] = md
+        digests = dict(DIGESTS)
+        digests[P.SCRIPT_REL] = P.sha256_hex(md.encode("utf-8"))
+        with mock.patch.object(P, "load_repo", lambda comp: (texts, digests)):
+            return _main(argv)
+
+    def test_d1_i1_poc_check_and_manifest_fail_closed(self):
+        for drive in ("C:", "c:"):
+            md = self._md(drive)
+            self.assertNotIn(P._HOME_MARKERS[2], md)
+            code, rep, _, manifest = _run_md(md, {9: {"abcdefghi"}})
+            self.assertEqual((code, rep["verdict"]), (1, "V521_DEMO_PACK_HOLD"), drive)
+            self.assertEqual(_status(rep["checks"], "leaks_text"), "fail")
+            detail = _detail(rep["checks"], "leaks_text")
+            self.assertIn("decoded:script", detail)
+            self.assertIn("decoded:manifest", detail)
+            self.assertIn(P.RENDERED_MANIFEST, detail)
+            self.assertIn(P.SCRIPT_REL, detail)
+            self.assertIn(drive + "\\Users\\victim", manifest["title"])
+            code, out, _ = self._cli(md, ["check", "--repo-root", str(COMP)])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out)["verdict"], "V521_DEMO_PACK_HOLD")
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "m.json")
+                code, out, err = self._cli(md, ["manifest", "--repo-root", str(COMP), "--out", path])
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("leaks_text", err)
+                self.assertFalse(os.path.exists(path))
+
+    def test_d1_i1_poc_scan_fails_on_raw_and_decoded_files(self):
+        for drive in ("C:", "c:"):
+            md = self._md(drive)
+            manifest_text = P.canonical_json({"title": "AI Fur Good " + drive + "\\Users\\victim"})
+            self.assertIn(BS2, manifest_text)
+            with tempfile.TemporaryDirectory() as d:
+                paths = []
+                for name, text in (("script.md", md), ("m.json", manifest_text),
+                                   ("decoded.txt", "x " + drive + "\\Users\\victim\n")):
+                    p = os.path.join(d, name)
+                    with open(p, "w", encoding="utf-8", newline="") as f:
+                        f.write(text)
+                    paths.append(p)
+                code, rep = P.scan_files(paths, {})
+                self.assertEqual(code, 1, drive)
+                self.assertGreater(rep["hits"], 0)
+                self.assertEqual([r["identity"] for r in rep["files"]], [1, 1, 1])
+                train = os.environ.get("V521_TRAIN_CSV")
+                if train:
+                    code, out, _ = _main(["scan", "--train-csv", train] + paths)
+                    self.assertEqual(code, 1)
+                    self.assertGreater(json.loads(out)["hits"], 0)
+
+    def test_d1_n3_home_markers_case_and_escapes(self):
+        for t in ("/" + "USERS/x", "/" + "Home/x", "c:" + "\\users\\x", "C:" + BS2 + "USERS" + BS2 + "x",
+                  "C:" + BS2 * 2 + "Users" + BS2 * 2, "\\/" + "Users\\/x", "\\/" + "home\\/x"):
+            self.assertEqual(len(P.identity_hits(t)), 1, t)
+            self.assertEqual(_status(P.check_leaks({"x.md": t}, None), "leaks_text"), "fail", t)
+        for t in ("C: Users x", "users home", "c:\\data\\x", "v5.2.1 demo"):
+            self.assertEqual(P.identity_hits(t), [], t)
+
+    def test_decoded_texts_scanned_not_counted(self):
+        checks = P.check_leaks({"x.md": "clean"}, {9: {"abcdefghi"}}, {"decoded:manifest": "id ABCDEFGHI"})
+        self.assertEqual(_status(checks, "leaks_ids"), "fail")
+        self.assertIn("decoded:manifest", _detail(checks, "leaks_ids"))
+        checks = P.check_leaks({"x.md": "clean"}, None, {"decoded:script": "/" + "home/x"})
+        self.assertIn("decoded:script", _detail(checks, "leaks_text"))
+        checks = P.check_leaks({"x.md": "clean"}, None, {"decoded:script": "clean too"})
+        self.assertIn("in 1 files", _detail(checks, "leaks_text"))
+
+    def test_string_leaves(self):
+        obj = {"b": ["x", {"k": "y", "n": 3}], "a": "z", "t": True, "f": 1.5}
+        self.assertEqual(P.string_leaves(obj), ["a", "z", "b", "x", "k", "y", "n", "f", "t"])
+        self.assertEqual(P.string_leaves("s"), ["s"])
+        self.assertEqual(P.string_leaves([1, None]), [])
+
+    def test_real_manifest_decoded_clean(self):
+        code, rep, _, manifest = P.run(str(COMP))
+        self.assertEqual(code, 3)
+        leaves = P.string_leaves(manifest)
+        self.assertIn(manifest["title"], leaves)
+        self.assertEqual(P.identity_hits("\n".join(leaves)), [])
+        self.assertEqual(_status(rep["checks"], "leaks_text"), "pass")
 
 
 class DeltaNits(unittest.TestCase):
