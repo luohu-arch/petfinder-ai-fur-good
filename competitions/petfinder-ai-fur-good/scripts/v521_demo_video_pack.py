@@ -102,7 +102,7 @@ MAX_CSV_BYTES = 64 * 1024 * 1024
 REDOS_LIMIT_MS = 40.0
 MAX_WORDS = 1500
 
-WRITEUP_WORDS = 1481
+WRITEUP_WORDS = 1489
 
 REQUIRED_CHAPTERS = ("title", "hook", "live_scoring", "poster", "edge_photo", "held_back", "cost_ledger",
                      "judge_leap", "pilot", "close")
@@ -163,10 +163,10 @@ FROZEN_V52 = {
 }
 FROZEN_V521 = {
     "src/web_v521/poster_v521.js": "4eafb787a6892044e13f3af6780ef3c11916070d05ff7a06849dd318406656f5",
-    "writeup/WRITEUP_V521_DRAFT.md": "7d6aab0c28d56d3845619f6da4dad6e18b898352491cc1c9a733b1e7899d30fb",
-    "scripts/v521_judge_leap_verify.py": "090bfc376701ce7d15fc4205c5e39b5e8fd088bf85c43ad0cb65cb3913509874",
+    "writeup/WRITEUP_V521_DRAFT.md": "3a222087eca260460265e558617b5c02b56d381738a50ae20d07e85d04be5ad0",
+    "scripts/v521_judge_leap_verify.py": "4301a02d781dfc4acf0f24c2e20fa71554162231701c824d62065f47b0fe13e1",
     "docs/v521_before_after_walkthrough.md": "42c8b3c929974bb4c1c5a6cb7d7551ce8883c6a5870e468290c5e2edf8e717b5",
-    "tests/test_v521_judge_leap.py": "961227f4767a48ce9df848461ea79bd68797200d37a8ade281dca04da0d22326",
+    "tests/test_v521_judge_leap.py": "4eeb50911cd3d7cff519e39097c29cf43d15a49c1e9da02401cb8dac6d970c2a",
     "tests/test_v521_poster.mjs": "776706dd35bd17a9f3369c1733b60f00987a00450fa464960a148799c99add45",
 }
 BUNDLE_REL = "web/data/model_weights_v51.json"

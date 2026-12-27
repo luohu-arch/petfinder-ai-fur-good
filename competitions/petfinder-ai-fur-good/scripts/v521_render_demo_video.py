@@ -9,9 +9,14 @@ check and refuses to render unless the SRT and manifest hashes, the 11 contiguou
 cues (<= 2 lines of <= 42 characters) match the sealed release pack.
 
   preflight  --repo-root <comp> [--train-csv <csv>]        pack check plus render pins; prints one JSON report
-  render     --repo-root <comp> --out-dir <dir> [--train-csv <csv>] [--voice <name>]
-             per-shot offline narration (macOS say, AUDIO_BACKEND=macos_say_fallback), rate fitted per shot so the
-             speech ends at least 0.10 s before its slot ends (fail closed otherwise), 48 kHz stereo PCM, three-pass
+  render     --repo-root <comp> --out-dir <dir> [--train-csv <csv>] [--voice <name>] [--voice-backend kokoro|say]
+             [--kokoro-model-dir <dir>] [--asr-python <python> --asr-model-dir <dir>]
+             per-shot offline narration: Kokoro-82M (Apache-2.0, default, voice am_michael, pinned SHA-256 weights,
+             raw onnxruntime CPU, misaki G2P on a digit-free spoken form, no GPL front end, 0 num2words calls) or
+             macOS say (local dry runs only: its licence forbids public sharing, so the upload gate holds); the
+             slowest Kokoro speed of 1.20..1.40 (or the say rate) that fits is used per shot, so the
+             speech ends at least 0.10 s before its slot ends (fail closed otherwise); an optional offline CPU ASR
+             round trip (WER <= 3%, else ASR_PENDING_OWNER_LISTEN when no ASR runs); 48 kHz stereo PCM, three-pass
              loudness (loudnorm measure, loudnorm linear, exact gain trim) to -16.0 +/- 0.5 LUFS and <= -1.5 dBTP;
              1920x1080 30 fps cards with burned captions drawn by Pillow (never ffmpeg text filters), H.264 High
              yuv420p crf 20 (1 encoder thread), AAC-LC 48 kHz stereo, +faststart, stripped metadata, -t 172.5; sidecar
@@ -47,12 +52,12 @@ sys.dont_write_bytecode = True
 
 SCHEMA = "petfinder-v521-demo-render-qa/1"
 PACK_FILE = "v521_demo_video_pack.py"
-EXPECT_SRT12 = "1b13d02b16ee"
-EXPECT_MANIFEST12 = "7f437249da4e"
+EXPECT_SRT12 = "ecaa5cdbbd94"
+EXPECT_MANIFEST12 = "f6d686fe0667"
 EXPECT_SHOTS = 11
 EXPECT_TOTAL_MS = 172500
 EXPECT_NARRATED_MS = 169500
-EXPECT_CUES = 41
+EXPECT_CUES = 40
 MAX_LINE = 42
 MAX_LINES = 2
 CUE_ALIGN_MS = 100
@@ -93,7 +98,38 @@ TITLE_MARGIN = 96
 SHEET_COLS, SHEET_ROWS, SHEET_W = 6, 5, 480
 
 AUDIO_BACKEND = "macos_say_fallback"
+AUDIO_BACKEND_SAY = AUDIO_BACKEND
+AUDIO_BACKEND_KOKORO = "kokoro"
+VOICE_BACKENDS = {"kokoro": AUDIO_BACKEND_KOKORO, "say": AUDIO_BACKEND_SAY}
+DEFAULT_BACKEND = "kokoro"
 DEFAULT_VOICE = "Samantha"
+KOKORO_VOICE = "am_michael"
+# Kokoro-82M v1.0 (Apache-2.0) weights, voicepacks and config, pinned by full SHA-256 (prefixes 6e742170d309,
+# bca610b8308e, 5abb01e2403b as in Item 528 and the sealed Item 429 kit). Fetched once into a private temp dir.
+KOKORO_FILES = (
+    ("kokoro-v1.0.int8.onnx", "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb"),
+    ("voices-v1.0.bin", "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"),
+    ("config.json", "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f"),
+)
+KOKORO_ENGINE = "misaki G2P (fallback=None) -> onnxruntime CPUExecutionProvider (1 thread) -> Kokoro-82M v1.0 int8"
+KOKORO_LICENSE = "Apache-2.0"
+KOKORO_SR = 24000
+KOKORO_PAUSE_MS = 110
+KOKORO_SPEEDS = (1.20, 1.25, 1.30, 1.35, 1.40)
+KOKORO_MAX_PHONEMES = 510
+KOKORO_FORBIDDEN_MODULES = ("phonemizer", "espeakng_loader", "kokoro_onnx", "sherpa_onnx", "piper",
+                            "piper_phonemize", "piper_tts")
+KOKORO_FORBIDDEN_BINARIES = ("espeak", "espeak-ng")
+UNKNOWN_MARK = "\u2753"
+ASR_WER_MAX = 0.03
+ASR_HELPER = "v521_asr_roundtrip.py"
+ASR_PASS = "ASR_PASS"
+ASR_FAIL = "ASR_FAIL_WER"
+ASR_PENDING = "ASR_PENDING_OWNER_LISTEN"
+GATE_HOLD = "HOLD_OWNER_REVIEW"
+GATE_READY = "UPLOAD_READY_AFTER_BLIND_REVIEW"
+GATE_LISTEN = "UPLOAD_READY_PENDING_OWNER_LISTEN"
+DISCLOSURE_KOKORO = "Kokoro-82M, Apache-2.0"
 OUT_MP4 = "v521_demo.mp4"
 OUT_SRT = "v521_demo.en.srt"
 OUT_SHEET = "v521_contact_sheet.png"
@@ -396,6 +432,142 @@ def validate_cues(cues, slots):
         if abs(mine[-1][1] - s["end_ms"]) > CUE_ALIGN_MS:
             bad.append("%s last cue ends %d ms from the shot end" % (s["id"], mine[-1][1] - s["end_ms"]))
     return bad
+
+
+# ------------------------------------------------------------------------------------------- spoken form (pure)
+
+_ONES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+         "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_SCALES = ((10 ** 9, "billion"), (10 ** 6, "million"), (1000, "thousand"))
+# Identifier-like tokens read letter by letter or with a spoken prefix. Order matters (longest first).
+_SPOKEN_TOKENS = (
+    (re.compile(r"(?<![A-Za-z0-9])v([0-9]{1,2}(?:\.[0-9]{1,2}){0,3})(?![A-Za-z0-9])"), "version"),
+)
+_LETTER_DIGIT_RE = re.compile(r"(?<![A-Za-z0-9])(R)([0-9])(?![A-Za-z0-9])")
+_RM_RE = re.compile(r"(?<![A-Za-z0-9])RM([0-9]{1,7})(?![0-9])")
+_DOLLAR_RE = re.compile(r"\$([0-9]{1,7}(?:,[0-9]{3})*(?:\.[0-9]{1,6})?)(?![0-9])")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9.])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})(\.[0-9]{1,6})?(?![0-9])(%?)")
+# Respellings for the G2P only (misaki has no entry for these); the ASR reference keeps the written words.
+_SPELL_WORDS = {"WCAG": "W C A G", "PetFinder": "Pet Finder", "Writeup": "write-up", "walkthrough": "walk-through",
+                "Bahasa": "Bah-hah-sah", "Melayu": "Mah-lie-you"}
+# Token-level canonical forms applied to both the ASR reference and the transcript before the WER.
+_ASR_CANON = {"petfinder": ("pet", "finder"), "writeup": ("write", "up"), "walkthrough": ("walk", "through"),
+              "wcag": ("w", "c", "a", "g"), "colour": ("color",), "centre": ("center",), "localised": ("localized",)}
+_SPELL_RE = re.compile(r"(?<![A-Za-z])(%s)(?![A-Za-z])" % "|".join(sorted(_SPELL_WORDS, key=len, reverse=True)))
+_PLUS_RE = re.compile(r"(?<=[0-9])\+")
+
+
+def number_words(n):
+    """English words for 0 <= n < 10**12 (no 'and', no hyphens), e.g. 4197 -> 'four thousand one hundred ninety
+    seven'."""
+    if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n < 10 ** 12:
+        raise RenderFail("number %r out of range for speech" % (n,))
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + ("" if n % 10 == 0 else " " + _ONES[n % 10])
+    if n < 1000:
+        return _ONES[n // 100] + " hundred" + ("" if n % 100 == 0 else " " + number_words(n % 100))
+    for value, name in _SCALES:
+        if n >= value:
+            rest = n % value
+            return number_words(n // value) + " " + name + ("" if rest == 0 else " " + number_words(rest))
+    raise RenderFail("unreachable")
+
+
+def _decimal_words(whole, frac):
+    words = number_words(int(whole.replace(",", "")))
+    if frac:
+        words += " point " + " ".join(_ONES[int(d)] for d in frac[1:])
+    return words
+
+
+def spoken_text(text, respell=True):
+    """The digit-free spoken form of a narration line, so the G2P front end never needs a number expander (misaki
+    would call num2words, LGPL). Deterministic, ASCII in and out; raises RenderFail if a digit survives. respell
+    applies the G2P-only respellings (_SPELL_WORDS)."""
+    s = _SPELL_RE.sub(lambda m: _SPELL_WORDS[m.group(1)], text) if respell else text
+    for rx, word in _SPOKEN_TOKENS:
+        s = rx.sub(lambda m: word + " " + " point ".join(number_words(int(p)) for p in m.group(1).split(".")), s)
+    s = _LETTER_DIGIT_RE.sub(lambda m: m.group(1) + " " + _ONES[int(m.group(2))], s)
+    s = _RM_RE.sub(lambda m: number_words(int(m.group(1))) + " ringgit", s)
+
+    def dollars(m):
+        whole, _, frac = m.group(1).partition(".")
+        if whole == "0" and frac:
+            # $0.0847 is read as "eight point four seven cents" (exact, and shorter to say).
+            frac = (frac + "0")[:max(2, len(frac))]
+            cents, rest = frac[:2], frac[2:]
+            return _decimal_words(str(int(cents)), "." + rest if rest else "") + " cents"
+        return _decimal_words(whole, "." + frac if frac else "") + " dollars"
+    s = _DOLLAR_RE.sub(dollars, s)
+    s = _PLUS_RE.sub(" plus", s)
+    s = _NUMBER_RE.sub(lambda m: _decimal_words(m.group(1), m.group(2)) + (" percent" if m.group(3) else ""), s)
+    if re.search(r"[0-9]", s):
+        raise RenderFail("a digit survived the spoken form (fail closed): %r" % s[:80])
+    if not s.isascii():
+        raise RenderFail("spoken form is not ASCII")
+    return s
+
+
+def asr_words(text):
+    """Words for the WER: spoken form (on a best-effort basis for free ASR text), lower case, hyphens and slashes
+    split, every other mark a word break except the apostrophe, which is dropped (app's -> apps), then the shared
+    canonical forms (_ASR_CANON)."""
+    try:
+        s = spoken_text(text, respell=False)
+    except RenderFail:
+        # Free ASR text can hold digit shapes the narration never has (such as "1,4"): read the leftovers digit
+        # by digit instead of giving up on the whole transcript.
+        s = _NUMBER_RE.sub(lambda m: " " + _decimal_words(m.group(1), m.group(2)) +
+                           (" percent" if m.group(3) else "") + " ", text)
+        s = re.sub(r"[0-9]", lambda m: " " + _ONES[int(m.group(0))] + " ", s)
+    s = re.sub(r"[^a-z0-9'\s]", " ", s.casefold()).replace("'", "")
+    out = []
+    for w in s.split():
+        if w:
+            out.extend(_ASR_CANON.get(w, (w,)))
+    return out
+
+
+def word_error_rate(ref, hyp):
+    """(edits, len(ref)) by word-level Levenshtein distance; O(len(ref) * len(hyp)) with two rows."""
+    if not ref:
+        raise RenderFail("empty ASR reference")
+    prev = list(range(len(hyp) + 1))
+    for i, r in enumerate(ref, 1):
+        cur = [i] + [0] * len(hyp)
+        for j, h in enumerate(hyp, 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (0 if r == h else 1))
+        prev = cur
+    return prev[-1], len(ref)
+
+
+def upload_gate(backend, close_onscreen, qa_ok, asr):
+    """The honest upload gate. Only Kokoro audio (Apache-2.0) whose end card discloses it, with every QA check passing
+    and an ASR round trip at or under 3% WER, is ready (after the cross-model blind review); with no ASR it waits for
+    the owner's listening pass. The macOS system voice is never publishable (its licence forbids public sharing)."""
+    reasons = []
+    if backend != AUDIO_BACKEND_KOKORO:
+        return {"status": GATE_HOLD, "reasons": [
+            "narration uses the offline macOS say voice, whose licence forbids publishing it in a public or "
+            "non-profit context; re-render with --voice-backend kokoro before any upload",
+            "the end card names the Kokoro-82M voice, which this audio is not"]}
+    if DISCLOSURE_KOKORO not in (close_onscreen or ""):
+        return {"status": GATE_HOLD, "reasons": ["the end card does not disclose the Kokoro-82M voice"]}
+    if not qa_ok:
+        return {"status": GATE_HOLD, "reasons": ["the QA verdict is not V521_RENDER_QA_GO (a check failed, or the "
+                                                 "id scan did not run without --train-csv)"]}
+    status = (asr or {}).get("status")
+    if status == ASR_FAIL:
+        return {"status": GATE_HOLD, "reasons": ["ASR round trip WER above %.0f%%" % (ASR_WER_MAX * 100)]}
+    reasons.append("cross-model blind review of this delta and the MP4 must pass before the upload")
+    reasons.append("Pages /v52/ must be green before the Writeup is pasted (docs/v521_launch_card.md)")
+    if status == ASR_PASS:
+        return {"status": GATE_READY, "reasons": reasons}
+    reasons.insert(0, "no offline ASR round trip ran (%s): the owner listens to the whole MP4 once" % ASR_PENDING)
+    return {"status": GATE_LISTEN, "reasons": reasons}
 
 
 # ------------------------------------------------------------------------------------------- preflight
@@ -863,10 +1035,216 @@ class Tools:
 
 # ------------------------------------------------------------------------------------------- audio
 
-def synth_audio(tools, slots, work, voice):
-    """Per-shot narration: fit a say rate per shot, then 48 kHz stereo PCM padded to the exact slot length."""
+class SayEngine:
+    """Offline macOS say (local dry runs only: the system voice licence forbids public sharing). The speaking-rate
+    parameter (say -r) is searched per shot; the measured speaking rate is reported separately as effective_wpm."""
+
+    backend = AUDIO_BACKEND_SAY
+
+    def __init__(self, tools, voice):
+        self.tools = tools
+        self.voice = voice
+
+    def info(self):
+        return {"backend": AUDIO_BACKEND_SAY, "engine": "macOS say", "name": self.voice,
+                "license": "macOS system voice: personal, non-commercial use only"}
+
+    def fit(self, sid, text, budget, work):
+        txt = os.path.join(work, "%s.txt" % sid)
+        with open(txt, "w", encoding="ascii", newline="\n") as f:
+            f.write(text + "\n")
+        aiff = os.path.join(work, "%s.aiff" % sid)
+
+        def synth(rate):
+            self.tools.run([self.tools.say, "-v", self.voice, "-r", str(rate), "-f", txt, "-o", aiff])
+            return self.tools.duration_ms(aiff)
+
+        rate, _ = fit_shot(synth, budget)
+        speech = synth(rate)
+        return aiff, speech, {"say_rate_param": rate}
+
+
+def _sha256_file(path, chunk=1 << 20):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def kokoro_gpl_guard(find_spec=None, which=None):
+    """Names of GPL TTS front ends that are importable or on PATH (must be empty)."""
+    find_spec = find_spec or importlib.util.find_spec
+    which = which or shutil.which
+    found = [m for m in KOKORO_FORBIDDEN_MODULES if find_spec(m) is not None]
+    found += [b for b in KOKORO_FORBIDDEN_BINARIES if which(b)]
+    return found
+
+
+def check_kokoro_files(model_dir):
+    """Full SHA-256 of the three pinned Kokoro files (regular files, no symlinks). Raises RenderFail on a mismatch."""
+    if not isinstance(model_dir, str) or not os.path.isabs(model_dir):
+        raise Unsafe("--kokoro-model-dir must be absolute")
+    got = {}
+    for name, want in KOKORO_FILES:
+        p = os.path.join(model_dir, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            raise RenderFail("Kokoro file %s missing" % name) from None
+        if not stat.S_ISREG(st.st_mode):
+            raise RenderFail("Kokoro file %s is not a regular file" % name)
+        h = _sha256_file(p)
+        if h != want:
+            raise RenderFail("Kokoro file %s sha256 %s != pinned %s" % (name, h[:12], want[:12]))
+        got[name] = h
+    return got
+
+
+def split_spoken_sentences(text):
+    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
+
+
+def pcm16_wav(path, samples, rate):
+    """Write mono 16-bit PCM WAV from a numpy float array in [-1, 1] (stdlib wave)."""
+    import wave
+    import numpy as np
+    pcm = np.clip(np.round(samples * 32767.0), -32768, 32767).astype("<i2").tobytes()
+    w = wave.open(path, "wb")
+    try:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    finally:
+        w.close()
+
+
+class KokoroEngine:
+    """Apache-2.0 Kokoro-82M through raw onnxruntime with the misaki G2P (fallback=None) and no GPL front end. Text is
+    turned into a digit-free spoken form first, so misaki never needs num2words (a call counter fails the run if it
+    is ever called). Per shot, the slowest speed of KOKORO_SPEEDS whose speech fits the slot is used (fail closed)."""
+
+    backend = AUDIO_BACKEND_KOKORO
+
+    def __init__(self, model_dir, voice=KOKORO_VOICE):
+        bad = kokoro_gpl_guard()
+        if bad:
+            raise RenderFail("GPL TTS front end present (fail closed): %s" % ", ".join(bad))
+        self.hashes = check_kokoro_files(model_dir)
+        try:
+            import numpy as np
+            import onnxruntime as ort
+            import num2words as n2w
+            from misaki import en as misaki_en
+        except ImportError as e:
+            raise Unsafe("Kokoro backend needs numpy, onnxruntime and misaki[en] (throwaway venv): %s" % e.name) \
+                from None
+        self.np = np
+        self.calls = {"num2words": 0}
+        orig = n2w.num2words
+
+        def counting(*a, **kw):
+            self.calls["num2words"] += 1
+            return orig(*a, **kw)
+        n2w.num2words = counting
+        if hasattr(misaki_en, "num2words"):
+            misaki_en.num2words = counting
+        self.g2p = misaki_en.G2P(trf=False, british=False, fallback=None)
+        with open(os.path.join(model_dir, "config.json"), "rb") as f:
+            self.vocab = json.loads(f.read().decode("utf-8"))["vocab"]
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 1
+        so.inter_op_num_threads = 1
+        self.sess = ort.InferenceSession(os.path.join(model_dir, "kokoro-v1.0.int8.onnx"), sess_options=so,
+                                         providers=["CPUExecutionProvider"])
+        names = {i.name for i in self.sess.get_inputs()}
+        self.tok = "input_ids" if "input_ids" in names else "tokens"
+        with np.load(os.path.join(model_dir, "voices-v1.0.bin")) as voices:
+            if voice not in voices.files:
+                raise RenderFail("unknown Kokoro voice %s" % voice)
+            self.vp = np.array(voices[voice])
+        self.voice = voice
+        self.ort_version = ort.__version__
+        self.unknown = 0
+        self.speeds = {}
+        self._cache = {}
+
+    def info(self):
+        return {"backend": AUDIO_BACKEND_KOKORO, "engine": KOKORO_ENGINE, "name": self.voice,
+                "license": KOKORO_LICENSE, "model_sha256": dict(self.hashes),
+                "onnxruntime_version": self.ort_version, "speeds_tried": list(KOKORO_SPEEDS),
+                "pause_ms": KOKORO_PAUSE_MS, "sample_rate": KOKORO_SR,
+                "num2words_calls": self.calls["num2words"], "unknown_word_markers": self.unknown,
+                "forbidden_modules_loaded": sorted(m for m in KOKORO_FORBIDDEN_MODULES if m in sys.modules),
+                "torch_loaded": "torch" in sys.modules}
+
+    def _sentence(self, sentence, speed):
+        np = self.np
+        ph, _ = self.g2p(sentence)
+        if UNKNOWN_MARK in ph:
+            self.unknown += ph.count(UNKNOWN_MARK)
+            raise RenderFail("misaki could not phonemise a word in %r (fail closed)" % sentence[:60])
+        ids = [self.vocab[c] for c in ph if c in self.vocab]
+        if not ids or len(ids) > KOKORO_MAX_PHONEMES:
+            raise RenderFail("sentence has %d phoneme ids (1..%d)" % (len(ids), KOKORO_MAX_PHONEMES))
+        out = self.sess.run(None, {self.tok: np.array([[0] + ids + [0]], np.int64),
+                                   "style": self.vp[len(ids)].astype(np.float32),
+                                   "speed": np.array([speed], np.float32)})[0]
+        audio = np.asarray(out, np.float32).reshape(-1)
+        if audio.size == 0 or not bool(np.all(np.isfinite(audio))):
+            raise RenderFail("Kokoro produced empty or non-finite audio")
+        return audio
+
+    def synth(self, text, speed):
+        """(float32 samples at KOKORO_SR, speech ms) for one shot at one speed (cached)."""
+        key = (text, speed)
+        if key not in self._cache:
+            np = self.np
+            parts = []
+            pause = np.zeros(KOKORO_SR * KOKORO_PAUSE_MS // 1000, np.float32)
+            for sent in split_spoken_sentences(text):
+                parts += [self._sentence(spoken_text(sent), speed), pause]
+            if not parts:
+                raise RenderFail("no sentences to speak")
+            audio = np.concatenate(parts[:-1])
+            peak = float(np.max(np.abs(audio)))
+            if peak > 0.98:
+                audio = audio * (0.98 / peak)
+            self._cache[key] = (audio, len(audio) * 1000 // KOKORO_SR)
+        return self._cache[key]
+
+    def fit(self, sid, text, budget, work):
+        if budget <= 0:
+            raise RenderFail("no time budget")
+        for speed in KOKORO_SPEEDS:
+            audio, ms = self.synth(text, speed)
+            if ms <= budget:
+                wav = os.path.join(work, "%s_speech.wav" % sid)
+                pcm16_wav(wav, audio, KOKORO_SR)
+                self.speeds[sid] = speed
+                return wav, ms, {"speed": speed}
+        raise RenderFail("%s speech does not fit %d ms even at speed %.2f (fail closed)" % (
+            sid, budget, KOKORO_SPEEDS[-1]))
+
+    def post_check(self):
+        loaded = sorted(m for m in KOKORO_FORBIDDEN_MODULES if m in sys.modules)
+        if self.calls["num2words"] or loaded or "torch" in sys.modules:
+            raise RenderFail("post-run guard: num2words calls %d, GPL modules %s, torch %s" % (
+                self.calls["num2words"], loaded, "torch" in sys.modules))
+
+
+def synth_audio(tools, slots, work, engine):
+    """Per-shot narration: fit each shot (say rate or Kokoro speed), then 48 kHz stereo PCM padded to the slot.
+
+    Returns (narration_wav, timings, speech_wavs) where speech_wavs maps shot id -> the unpadded speech file (for the
+    ASR round trip)."""
     parts = []
     timings = []
+    speech_wavs = {}
     for s in slots:
         slot_ms = s["end_ms"] - s["start_ms"]
         fit = os.path.join(work, "%s_fit.wav" % s["id"])
@@ -875,28 +1253,22 @@ def synth_audio(tools, slots, work, voice):
                      "-c:a", "pcm_s24le", fit)
             parts.append(fit)
             continue
-        txt = os.path.join(work, "%s.txt" % s["id"])
-        with open(txt, "w", encoding="ascii", newline="\n") as f:
-            f.write(s["narration"] + "\n")
-        aiff = os.path.join(work, "%s.aiff" % s["id"])
-
-        def synth(rate, _txt=txt, _aiff=aiff):
-            tools.run([tools.say, "-v", voice, "-r", str(rate), "-f", _txt, "-o", _aiff])
-            return tools.duration_ms(_aiff)
-
         budget = fit_budget_ms(s)
-        rate, _ = fit_shot(synth, budget)
-        speech = synth(rate)
+        src, speech, param = engine.fit(s["id"], s["narration"], budget, work)
         if speech > budget:
             raise RenderFail("%s speech %d ms over budget %d ms (fail closed)" % (s["id"], speech, budget))
-        tools.ff("-i", aiff, "-af", "aresample=%d,adelay=%d:all=1,apad" % (SAMPLE_RATE, LEAD_MS),
+        tools.ff("-i", src, "-af", "aresample=%d,adelay=%d:all=1,apad" % (SAMPLE_RATE, LEAD_MS),
                  "-ac", "2", "-ar", str(SAMPLE_RATE), "-t", "%.3f" % (slot_ms / 1000.0), "-c:a", "pcm_s24le", fit)
         got = tools.duration_ms(fit)
         if abs(got - slot_ms) > 1:
             raise RenderFail("%s fitted audio %d ms != slot %d ms" % (s["id"], got, slot_ms))
-        timings.append({"id": s["id"], "slot_ms": slot_ms, "speech_ms": speech, "rate_wpm": rate,
-                        "lead_ms": LEAD_MS, "end_gap_ms": slot_ms - LEAD_MS - speech, "words": len(
-                            s["narration"].split())})
+        words = len(s["narration"].split())
+        row = {"id": s["id"], "slot_ms": slot_ms, "speech_ms": speech, "lead_ms": LEAD_MS,
+               "end_gap_ms": slot_ms - LEAD_MS - speech, "words": words,
+               "effective_wpm": round(words * 60000.0 / speech, 1)}
+        row.update(param)
+        timings.append(row)
+        speech_wavs[s["id"]] = src
         parts.append(fit)
     bad = check_fit(timings)
     if bad:
@@ -910,9 +1282,64 @@ def synth_audio(tools, slots, work, voice):
     got = tools.duration_ms(narr)
     if abs(got - EXPECT_TOTAL_MS) > 2:
         raise RenderFail("narration track %d ms != %d ms" % (got, EXPECT_TOTAL_MS))
-    return narr, timings
+    return narr, timings, speech_wavs
 
 
+def run_asr(slots, speech_wavs, asr_python, asr_model_dir, tools=None, timeout=1800):
+    """Offline CPU ASR round trip through scripts/v521_asr_roundtrip.py in a separate interpreter (a throwaway venv
+    with faster-whisper). Returns the ASR record; any failure to run yields ASR_PENDING_OWNER_LISTEN (never a pass)."""
+    rec = {"status": ASR_PENDING, "wer_max": ASR_WER_MAX}
+    if not asr_python or not asr_model_dir:
+        rec["detail"] = "no ASR interpreter or model given"
+        return rec
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), ASR_HELPER)
+    ids = [s["id"] for s in slots if s["narration"]]
+    argv = [asr_python, "-I", "-B", helper, "--model-dir", asr_model_dir]
+    try:
+        for sid in ids:
+            src = speech_wavs[sid]
+            asr_wav = src[:-4] + "_asr16k.wav" if src.endswith(".wav") else src + "_asr16k.wav"
+            if tools is not None:
+                # 16 kHz mono 16-bit PCM, the rate the ASR model expects, resampled by ffmpeg.
+                tools.ff("-i", src, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", asr_wav)
+            else:
+                asr_wav = src
+            argv += ["--wav", "%s=%s" % (sid, asr_wav)]
+    except RenderFail:
+        rec["detail"] = "could not prepare 16 kHz ASR audio"
+        return rec
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+           "PYTHONDONTWRITEBYTECODE": "1", "OMP_NUM_THREADS": "4"}
+    try:
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                           timeout=timeout, env=env)
+        if p.returncode != 0:
+            rec["detail"] = "ASR helper exited %d" % p.returncode
+            return rec
+        out = json.loads(p.stdout.decode("utf-8"))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        rec["detail"] = "ASR helper could not run (%s)" % type(e).__name__
+        return rec
+    if not isinstance(out, dict) or not isinstance(out.get("text"), dict) or sorted(out["text"]) != sorted(ids):
+        rec["detail"] = "ASR helper output malformed"
+        return rec
+    ref, hyp, per = [], [], {}
+    for s in slots:
+        if not s["narration"]:
+            continue
+        r, h = asr_words(s["narration"]), asr_words(str(out["text"][s["id"]]))
+        e, n = word_error_rate(r, h)
+        per[s["id"]] = {"ref_words": n, "edits": e}
+        ref += r
+        hyp += h
+    edits, n = word_error_rate(ref, hyp)
+    wer = edits / float(n)
+    rec.update({"status": ASR_PASS if wer <= ASR_WER_MAX else ASR_FAIL, "wer": round(wer, 4), "edits": edits,
+                "ref_words": n, "hyp_words": len(hyp), "per_shot": per,
+                "engine": str(out.get("engine", ""))[:120], "detail": "offline CPU ASR on the unpadded speech"})
+    rec["transcript"] = {k: str(v)[:600].encode("ascii", "replace").decode("ascii")
+                         for k, v in sorted(out["text"].items())}
+    return rec
 def normalise_audio(tools, narr, work):
     """Three passes: loudnorm measure, loudnorm linear apply, exact gain trim checked by ebur128."""
     ln = "loudnorm=I=%.1f:TP=%.1f:LRA=%.1f" % (LUFS_TARGET, TP_AIM, LRA_MAX)
@@ -1200,6 +1627,13 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
     def add(name, ok, detail):
         checks.append({"check": name, "status": "pass" if ok else "fail", "detail": detail})
 
+    if render_info is None:
+        backend = "not_recorded_standalone_qa"
+        asr = {"status": ASR_PENDING, "detail": "standalone qa does not re-run the voice or the ASR; the render QA "
+               "JSON is the upload record"}
+    else:
+        backend = (render_info.get("voice") or {}).get("backend", "not_recorded")
+        asr = render_info.get("asr") or {"status": ASR_PENDING, "detail": "no ASR record"}
     probe = tools.probe_json(mp4)
     pc, psum = check_probe(probe)
     checks += pc
@@ -1261,16 +1695,9 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
     qa = {
         "schema": SCHEMA,
         "artifacts": {},
-        "audio_backend": AUDIO_BACKEND,
-        "upload_gate": {
-            "status": "HOLD_OWNER_REVIEW",
-            "reasons": [
-                "narration uses the offline macOS say fallback voice; the end card text names the Kokoro-82M voice "
-                "from the sealed script, so re-voice with Kokoro or amend the disclosure before any upload",
-                "human end-to-end listening pass pending (ASR_SKIPPED_NOT_CACHED)",
-                "system voice terms for public video not verified",
-            ],
-        },
+        "audio_backend": backend,
+        "upload_gate": {"status": GATE_HOLD, "reasons": ["pending: computed after the checks"]},
+        "asr": asr,
         "ffprobe": psum,
         "ebur128": eb,
         "volumedetect_max_db": mv,
@@ -1305,6 +1732,15 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
     qa["counts"] = counts
     qa["verdict"] = "V521_RENDER_QA_GO" if ok and not counts["not_run"] else (
         "V521_RENDER_QA_INCOMPLETE" if ok else "V521_RENDER_QA_HOLD")
+    if render_info is None:
+        qa["upload_gate"] = {"status": GATE_HOLD, "reasons": [
+            "standalone qa cannot attest the voice backend or the ASR round trip; the render QA JSON is the upload "
+            "record"]}
+    else:
+        close = [x["onscreen"] for x in plan["slots"] if x["chapter"] == "close"]
+        qa["upload_gate"] = upload_gate(backend, close[0] if close else "", qa["verdict"] == "V521_RENDER_QA_GO",
+                                        asr)
+    ok = ok and not (asr or {}).get("status") == ASR_FAIL
     text = json.dumps(qa, sort_keys=True, indent=1, ensure_ascii=True) + "\n"
     final_hits = leak_hits(text, ids_by_len, commercial)
     decoded_hits = leak_hits("\n".join(pack.string_leaves(qa)), ids_by_len, commercial)
@@ -1316,23 +1752,29 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
     return ok and not counts["not_run"], qa
 
 
-def render(comp, out_dir, pack, ids_by_len, voice):
+def render(comp, out_dir, pack, ids_by_len, voice, backend=DEFAULT_BACKEND, model_dir=None, asr_python=None,
+           asr_model_dir=None):
     ok, rep, plan = preflight(comp, pack, ids_by_len)
     if not ok:
         raise RenderFail("preflight: " + "; ".join(c["detail"] for c in rep["checks"] if c["status"] == "fail"))
-    tools = Tools(need_say=True)
+    tools = Tools(need_say=backend == "say")
     _pil()
+    engine = SayEngine(tools, voice) if backend == "say" else KokoroEngine(model_dir, voice)
     if not os.path.isdir(out_dir):
         os.mkdir(out_dir, 0o755)
     work = tempfile.mkdtemp(prefix="v521r-")
     try:
-        narr, timings = synth_audio(tools, plan["slots"], work, voice)
+        narr, timings, speech_wavs = synth_audio(tools, plan["slots"], work, engine)
+        if isinstance(engine, KokoroEngine):
+            engine.post_check()
+        asr = run_asr(plan["slots"], speech_wavs, asr_python, asr_model_dir, tools)
         audio, loud = normalise_audio(tools, narr, work)
         vinfo = encode_video(tools, plan, audio, os.path.join(out_dir, OUT_MP4), work)
         _write_new(os.path.join(out_dir, OUT_SRT), plan["srt"].encode("utf-8"))
         speech = sum(t["speech_ms"] for t in timings)
         info = {
-            "voice": {"backend": AUDIO_BACKEND, "engine": "macOS say", "name": voice},
+            "voice": engine.info(),
+            "asr": asr,
             "audio_timing": {"lead_ms": LEAD_MS, "margin_ms": SLOT_MARGIN_MS, "shots": timings,
                              "total_speech_ms": speech, "narrated_window_ms": EXPECT_NARRATED_MS,
                              "all_within_slot_minus_margin": not check_fit(timings)},
@@ -1364,7 +1806,11 @@ def build_parser():
         if name != "preflight":
             s.add_argument("--out-dir", required=True)
         if name == "render":
-            s.add_argument("--voice", default=DEFAULT_VOICE)
+            s.add_argument("--voice", default=None)
+            s.add_argument("--voice-backend", default=DEFAULT_BACKEND)
+            s.add_argument("--kokoro-model-dir", default=None)
+            s.add_argument("--asr-python", default=None)
+            s.add_argument("--asr-model-dir", default=None)
     return p
 
 
@@ -1388,8 +1834,19 @@ def main(argv=None):
         out_dir = None
         if a.cmd == "render":
             out_dir = check_out_dir(a.out_dir, comp, pack)
-            if not re.fullmatch(r"[A-Za-z][A-Za-z ]{0,31}", a.voice or ""):
+            if a.voice_backend not in VOICE_BACKENDS:
+                raise Unsafe("--voice-backend must be kokoro or say")
+            if a.voice is None:
+                a.voice = KOKORO_VOICE if a.voice_backend == "kokoro" else DEFAULT_VOICE
+            if not re.fullmatch(r"[A-Za-z][A-Za-z_ ]{0,31}", a.voice):
                 raise Unsafe("--voice must be a plain voice name")
+            if a.voice_backend == "kokoro" and not a.kokoro_model_dir:
+                raise Unsafe("--kokoro-model-dir is required for --voice-backend kokoro")
+            model_dir = _abs_input(a.kokoro_model_dir, "--kokoro-model-dir") if a.kokoro_model_dir else None
+            asr_python = _abs_input(a.asr_python, "--asr-python") if a.asr_python else None
+            asr_model = _abs_input(a.asr_model_dir, "--asr-model-dir") if a.asr_model_dir else None
+            if bool(asr_python) != bool(asr_model):
+                raise Unsafe("--asr-python and --asr-model-dir go together")
         elif a.cmd == "qa":
             out_dir = check_qa_dir(a.out_dir, comp, pack)
         ids = pack.load_train_ids(_abs_input(a.train_csv, "--train-csv")) if a.train_csv else None
@@ -1399,7 +1856,8 @@ def main(argv=None):
             return 0 if ok else 1
         try:
             if a.cmd == "render":
-                ok, qa = render(comp, out_dir, pack, ids, a.voice)
+                ok, qa = render(comp, out_dir, pack, ids, a.voice, a.voice_backend, model_dir, asr_python,
+                                asr_model)
             else:
                 pok, rep, plan = preflight(comp, pack, ids)
                 if not pok:
@@ -1409,7 +1867,8 @@ def main(argv=None):
             sys.stderr.write("fail closed: %s\n" % (str(e)[:400],))
             return 1
         sys.stdout.write(json.dumps({"verdict": qa["verdict"], "counts": qa["counts"],
-                                     "artifacts": qa["artifacts"]}, sort_keys=True) + "\n")
+                                     "artifacts": qa["artifacts"], "upload_gate": qa["upload_gate"]["status"],
+                                     "asr": qa["asr"]["status"]}, sort_keys=True) + "\n")
         return 0 if ok else 1
     except Exception as e:  # only bad-input classes map to exit 2; anything else is re-raised
         if not isinstance(e, bad_input):

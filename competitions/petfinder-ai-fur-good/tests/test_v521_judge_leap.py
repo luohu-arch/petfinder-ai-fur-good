@@ -112,6 +112,21 @@ class WriteupMutations(unittest.TestCase):
     def test_word_limit(self):
         self._fails(WRITEUP + "\n" + "word " * 30, "writeup_words")
 
+    def test_word_count_pinned_exactly(self):
+        self.assertEqual(V.WRITEUP_WORDS, 1489)
+        self.assertEqual(V.word_count(WRITEUP), 1489)
+        self._fails(WRITEUP + "\nword", "writeup_words")
+        self._fails(WRITEUP.replace("Long waits are common: ", "Long waits: ", 1), "writeup_words")
+
+    def test_header_repo_wording_and_placeholders(self):
+        self.assertEqual(_status(V.check_writeup(WRITEUP), "writeup_header"), "pass")
+        self._fails(WRITEUP.replace("The v5.2 Writeup in the repository (`97dedcfb770a`) is unchanged.",
+                                    "The launched v5.2 Writeup (`97dedcfb770a`) is unchanged."), "writeup_header")
+        self._fails(WRITEUP.replace("> Demo video: [[PENDING_V521_VIDEO_URL]]\n", ""), "writeup_header")
+        self._fails(WRITEUP.replace("commit `[[PENDING_V521_CODE_COMMIT]]` ", ""), "writeup_header")
+        self._fails(WRITEUP + "\nSee [[PENDING_V521_VIDEO_URL]].", "writeup_header")
+        self._fails(WRITEUP + "\nThe launched v5.2 Writeup.", "writeup_header")
+
     def test_opening(self):
         self._fails(WRITEUP.replace("Flag the top 20%, catch 42.3%", "Flag the top 30%, catch 50%"), "writeup_opening")
 

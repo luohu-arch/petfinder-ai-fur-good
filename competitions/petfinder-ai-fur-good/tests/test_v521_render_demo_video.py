@@ -89,7 +89,7 @@ class TestPreflight(unittest.TestCase):
         self.assertEqual(p["plan"]["srt12"], R.EXPECT_SRT12)
         self.assertEqual(p["plan"]["manifest12"], R.EXPECT_MANIFEST12)
         self.assertEqual(len(p["plan"]["slots"]), 11)
-        self.assertEqual(len(p["plan"]["cues"]), 41)
+        self.assertEqual(len(p["plan"]["cues"]), R.EXPECT_CUES)
         self.assertEqual(p["plan"]["slots"][-1]["end_ms"], 172500)
 
     def test_pins_fail_closed_on_drift(self):
@@ -215,7 +215,7 @@ class TestTimeline(unittest.TestCase):
             if ci is not None:
                 self.assertTrue(p["cues"][ci][0] <= t < p["cues"][ci][1])
         shown = {ci for _, _, _, ci in runs if ci is not None}
-        self.assertEqual(shown, set(range(41)))
+        self.assertEqual(shown, set(range(R.EXPECT_CUES)))
         self.assertEqual({si for _, _, si, _ in runs}, set(range(11)))
 
     def test_title_has_no_caption(self):
@@ -673,15 +673,15 @@ class TestI1CaptionLayout(unittest.TestCase):
     def test_caption_frames_one_per_cue(self):
         p = plan()["plan"]
         frames = R.caption_frames(p["cues"])
-        self.assertEqual(len(frames), 41)
+        self.assertEqual(len(frames), R.EXPECT_CUES)
         for f, (a, b, _) in zip(frames, p["cues"]):
             self.assertTrue(a <= R.frame_ms(f) < b)
 
     def test_standalone_qa_measures_and_passes_clean_video(self):
         tools, checks, qa = self.qa(lambda n: _band(n))
         self.assertEqual(checks["caption_layout"]["status"], "pass")
-        self.assertIn("measured on 41 decoded frames", checks["caption_layout"]["detail"])
-        self.assertEqual(len(tools.band_frames), 41)
+        self.assertIn("measured on %d decoded frames" % R.EXPECT_CUES, checks["caption_layout"]["detail"])
+        self.assertEqual(len(tools.band_frames), R.EXPECT_CUES)
         self.assertIsNone(qa["render"])
         self.assertEqual(qa["caption_layout_measured"]["box_bottom_max_y"], 988)
         self.assertEqual(qa["upload_gate"]["status"], "HOLD_OWNER_REVIEW")
@@ -735,7 +735,7 @@ class TestI2Cards(unittest.TestCase):
 
     def test_s04_language_run_is_one_bullet(self):
         items = R.card_items(self.slots()[4], plan()["plan"]["links"])
-        self.assertEqual(items[0], "EN | BM | ZH poster")
+        self.assertEqual(items[0], "EN, BM and ZH poster")
         self.assertEqual(len(items), 4)
         self.assertNotIn("EN", items[1:])
         self.assertNotIn("BM", items)
@@ -1068,6 +1068,291 @@ class TestDelta2(unittest.TestCase):
         for chunk in ((b"zTXt", b"Comment\x00\x00" + cut), (b"iTXt", b"Comment\x00\x01\x00en\x00\x00" + cut)):
             with self.assertRaises(R.RenderFail, msg=chunk[0]):
                 R.png_info(_png(1, 1, [chunk]))
+
+
+class TestB1SpokenForm(unittest.TestCase):
+    """Item 536 B-1: the Kokoro text is digit-free, so misaki never needs num2words (LGPL)."""
+
+    def test_number_words(self):
+        self.assertEqual(R.number_words(0), "zero")
+        self.assertEqual(R.number_words(42), "forty two")
+        self.assertEqual(R.number_words(100), "one hundred")
+        self.assertEqual(R.number_words(4197), "four thousand one hundred ninety seven")
+        self.assertEqual(R.number_words(15000), "fifteen thousand")
+        self.assertEqual(R.number_words(20261227), "twenty million two hundred sixty one thousand two hundred "
+                                                   "twenty seven")
+        for bad in (-1, 10 ** 12, True, 1.5, "7"):
+            with self.assertRaises(R.RenderFail):
+                R.number_words(bad)
+
+    def test_spoken_forms(self):
+        cases = {
+            "28% of listings": "twenty eight percent of listings",
+            "holds 42.3% of all 100+ day waits": "holds forty two point three percent of all one hundred plus day "
+                                                 "waits",
+            "band R3, band R2": "band R three, band R two",
+            "campaign, RM250, illustrative": "campaign, two hundred fifty ringgit, illustrative",
+            "$0 hosting": "zero dollars hosting",
+            "$0.0847 per 1,000 monthly users": "eight point four seven cents per one thousand monthly users",
+            "In v5.3, the v5.3.1 teacher": "In version five point three, the version five point three point one "
+                                           "teacher",
+            "slope 1.169.": "slope one point one six nine.",
+            "in 119.8 milliseconds": "in one hundred nineteen point eight milliseconds",
+            "WCAG contrast": "W C A G contrast",
+            "Bahasa Melayu": "Bah-hah-sah Mah-lie-you",
+        }
+        for text, want in cases.items():
+            self.assertEqual(R.spoken_text(text), want, text)
+        self.assertEqual(R.spoken_text("Bahasa Melayu, WCAG", respell=False), "Bahasa Melayu, WCAG")
+
+    def test_whole_script_is_digit_free_and_ascii(self):
+        for s in plan()["plan"]["slots"]:
+            for sent in R.split_spoken_sentences(s["narration"]):
+                out = R.spoken_text(sent)
+                self.assertFalse(any(c.isdigit() for c in out), out)
+                self.assertTrue(out.isascii())
+
+    def test_surviving_digit_fails_closed(self):
+        with self.assertRaises(R.RenderFail):
+            R.spoken_text("version 1.2.3.4.5")
+        with self.assertRaises(R.RenderFail):
+            R.spoken_text("x1")
+
+
+class TestI6AsrWer(unittest.TestCase):
+    def test_asr_words_normalise_both_sides(self):
+        self.assertEqual(R.asr_words("The app's card: 61%, band R3."),
+                         ["the", "apps", "card", "sixty", "one", "percent", "band", "r", "three"])
+        self.assertEqual(R.asr_words("the Writeup, the walkthrough"), ["the", "write", "up", "the", "walk", "through"])
+        self.assertEqual(R.asr_words("the write-up, the walk through"), ["the", "write", "up", "the", "walk",
+                                                                          "through"])
+        self.assertEqual(R.asr_words("boosts 1,4 of 5"), ["boosts", "one", "four", "of", "five"])
+        self.assertEqual(R.asr_words("$0.0847"), R.asr_words("8.47 cents"))
+
+    def test_wer(self):
+        self.assertEqual(R.word_error_rate(["a", "b", "c"], ["a", "b", "c"]), (0, 3))
+        self.assertEqual(R.word_error_rate(["a", "b", "c"], ["a", "x", "c", "d"]), (2, 3))
+        self.assertEqual(R.word_error_rate(["a", "b"], []), (2, 2))
+        with self.assertRaises(R.RenderFail):
+            R.word_error_rate([], ["a"])
+
+    def _slots(self):
+        return [{"id": "S00", "narration": ""}, {"id": "S01", "narration": "Band R3 has 61% risk."},
+                {"id": "S02", "narration": "Nothing is published automatically."}]
+
+    def test_run_asr_pending_without_interpreter(self):
+        rec = R.run_asr(self._slots(), {}, None, None)
+        self.assertEqual(rec["status"], R.ASR_PENDING)
+
+    def _fake_run(self, stdout, rc=0):
+        def run(argv, **kw):
+            self.argv, self.env = argv, kw.get("env")
+            return subprocess.CompletedProcess(argv, rc, stdout.encode("utf-8"), b"")
+        return run
+
+    def test_run_asr_pass_fail_and_malformed(self):
+        wavs = {"S01": "/x/S01.wav", "S02": "/x/S02.wav"}
+        good = json.dumps({"engine": "fake", "text": {"S01": "Band R3 has 61% risk.",
+                                                      "S02": "Nothing is published automatically."}})
+        with mock.patch.object(R.subprocess, "run", self._fake_run(good)):
+            rec = R.run_asr(self._slots(), wavs, "/py", "/model")
+        self.assertEqual((rec["status"], rec["edits"], rec["wer"]), (R.ASR_PASS, 0, 0.0))
+        self.assertEqual(self.env["HF_HUB_OFFLINE"], "1")
+        self.assertIn("--model-dir", self.argv)
+        bad = json.dumps({"engine": "fake", "text": {"S01": "Banned are three has sixty risk.",
+                                                     "S02": "Nothing is published."}})
+        with mock.patch.object(R.subprocess, "run", self._fake_run(bad)):
+            rec = R.run_asr(self._slots(), wavs, "/py", "/model")
+        self.assertEqual(rec["status"], R.ASR_FAIL)
+        self.assertGreater(rec["wer"], R.ASR_WER_MAX)
+        for out, rc in (("not json", 0), (good, 1), (json.dumps({"text": {"S01": "x"}}), 0),
+                        (json.dumps({"text": "x"}), 0)):
+            with mock.patch.object(R.subprocess, "run", self._fake_run(out, rc)):
+                rec = R.run_asr(self._slots(), wavs, "/py", "/model")
+            self.assertEqual(rec["status"], R.ASR_PENDING, out)
+        with mock.patch.object(R.subprocess, "run", side_effect=OSError("nope")):
+            self.assertEqual(R.run_asr(self._slots(), wavs, "/py", "/model")["status"], R.ASR_PENDING)
+
+    def test_transcript_is_ascii(self):
+        out = json.dumps({"text": {"S01": "Band R3 has 61% risk\u2019s.", "S02": "Nothing is published automatically."}})
+        with mock.patch.object(R.subprocess, "run", self._fake_run(out)):
+            rec = R.run_asr(self._slots(), {"S01": "/a.wav", "S02": "/b.wav"}, "/py", "/model")
+        self.assertTrue(all(v.isascii() for v in rec["transcript"].values()))
+
+
+class TestB1UploadGate(unittest.TestCase):
+    CLOSE = "MIT code | Narration: offline synthetic voice (Kokoro-82M, Apache-2.0)"
+
+    def test_matrix(self):
+        ok = {"status": R.ASR_PASS}
+        self.assertEqual(R.upload_gate("kokoro", self.CLOSE, True, ok)["status"], R.GATE_READY)
+        self.assertEqual(R.upload_gate("kokoro", self.CLOSE, True, {"status": R.ASR_PENDING})["status"],
+                         R.GATE_LISTEN)
+        self.assertEqual(R.upload_gate("kokoro", self.CLOSE, True, None)["status"], R.GATE_LISTEN)
+        for args in (("macos_say_fallback", self.CLOSE, True, ok), ("kokoro", "Narration: voice", True, ok),
+                     ("kokoro", self.CLOSE, False, ok), ("kokoro", self.CLOSE, True, {"status": R.ASR_FAIL}),
+                     ("not_recorded", self.CLOSE, True, ok)):
+            self.assertEqual(R.upload_gate(*args)["status"], R.GATE_HOLD, args)
+
+    def test_ready_still_names_blind_review_and_pages(self):
+        reasons = " ".join(R.upload_gate("kokoro", self.CLOSE, True, {"status": R.ASR_PASS})["reasons"])
+        self.assertIn("blind review", reasons)
+        self.assertIn("Pages /v52/", reasons)
+
+    def test_say_backend_names_the_licence(self):
+        reasons = " ".join(R.upload_gate("macos_say_fallback", self.CLOSE, True, {"status": R.ASR_PASS})["reasons"])
+        self.assertIn("licence", reasons)
+
+    def test_real_end_card_discloses_kokoro(self):
+        close = [s for s in plan()["plan"]["slots"] if s["chapter"] == "close"][0]
+        self.assertIn(R.DISCLOSURE_KOKORO, close["onscreen"])
+
+
+class TestB1KokoroGuards(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="v521k-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_pins_are_full_sha256_with_item528_prefixes(self):
+        pins = dict(R.KOKORO_FILES)
+        self.assertEqual(sorted(pins), ["config.json", "kokoro-v1.0.int8.onnx", "voices-v1.0.bin"])
+        self.assertEqual([pins[k][:12] for k in ("kokoro-v1.0.int8.onnx", "voices-v1.0.bin", "config.json")],
+                         ["6e742170d309", "bca610b8308e", "5abb01e2403b"])
+        self.assertTrue(all(len(v) == 64 for v in pins.values()))
+
+    def test_file_check_fails_closed(self):
+        with self.assertRaises(R.Unsafe):
+            R.check_kokoro_files("relative/dir")
+        with self.assertRaises(R.RenderFail):
+            R.check_kokoro_files(self.tmp)
+        for name, _ in R.KOKORO_FILES:
+            with open(os.path.join(self.tmp, name), "wb") as h:
+                h.write(b"not the weights")
+        with self.assertRaises(R.RenderFail) as cm:
+            R.check_kokoro_files(self.tmp)
+        self.assertIn("sha256", str(cm.exception))
+        name = R.KOKORO_FILES[0][0]
+        os.remove(os.path.join(self.tmp, name))
+        os.symlink(os.path.join(self.tmp, "config.json"), os.path.join(self.tmp, name))
+        with self.assertRaises(R.RenderFail):
+            R.check_kokoro_files(self.tmp)
+
+    def test_gpl_guard(self):
+        self.assertEqual(R.kokoro_gpl_guard(lambda m: None, lambda b: None), [])
+        found = R.kokoro_gpl_guard(lambda m: object() if m == "phonemizer" else None,
+                                   lambda b: "/bin/espeak-ng" if b == "espeak-ng" else None)
+        self.assertEqual(found, ["phonemizer", "espeak-ng"])
+
+    def test_engine_refuses_gpl_front_end_before_loading(self):
+        with mock.patch.object(R, "kokoro_gpl_guard", lambda: ["phonemizer"]):
+            with self.assertRaises(R.RenderFail):
+                R.KokoroEngine(self.tmp)
+
+    def _engine(self, durations):
+        eng = R.KokoroEngine.__new__(R.KokoroEngine)
+        eng.speeds = {}
+        eng.synth = lambda text, speed: (None, durations[speed])
+        return eng
+
+    def test_fit_picks_slowest_fitting_speed_and_fails_closed(self):
+        eng = self._engine({1.20: 9000, 1.25: 8600, 1.30: 8000, 1.35: 7600, 1.40: 7000})
+        with mock.patch.object(R, "pcm16_wav", lambda path, a, r: None):
+            wav, ms, param = eng.fit("S01", "x", 8100, self.tmp)
+        self.assertEqual((ms, param), (8000, {"speed": 1.30}))
+        self.assertTrue(wav.endswith("S01_speech.wav"))
+        with self.assertRaises(R.RenderFail):
+            eng.fit("S01", "x", 6000, self.tmp)
+        with self.assertRaises(R.RenderFail):
+            eng.fit("S01", "x", 0, self.tmp)
+        self.assertEqual(R.KOKORO_SPEEDS[0], 1.20)
+
+    def test_post_check(self):
+        eng = R.KokoroEngine.__new__(R.KokoroEngine)
+        eng.calls = {"num2words": 0}
+        eng.post_check()
+        eng.calls = {"num2words": 1}
+        with self.assertRaises(R.RenderFail):
+            eng.post_check()
+
+
+class TestN2Timings(unittest.TestCase):
+    def test_synth_audio_reports_effective_wpm_not_rate(self):
+        class Eng:
+            backend = "kokoro"
+
+            def fit(self, sid, text, budget, work):
+                return "/w/%s.wav" % sid, budget - 500, {"speed": 1.3}
+
+        class Tools:
+            def ff(self, *a, **k):
+                return "", ""
+
+            def duration_ms(self, path):
+                if path.endswith("narration.wav"):
+                    return R.EXPECT_TOTAL_MS
+                sid = os.path.basename(path).split("_")[0]
+                s = [x for x in plan()["plan"]["slots"] if x["id"] == sid][0]
+                return s["end_ms"] - s["start_ms"]
+
+        d = tempfile.mkdtemp(prefix="v521t-")
+        try:
+            narr, timings, wavs = R.synth_audio(Tools(), plan()["plan"]["slots"], d, Eng())
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        self.assertEqual(len(timings), 10)
+        self.assertEqual(sorted(wavs), ["S%02d" % i for i in range(1, 11)])
+        for t in timings:
+            self.assertNotIn("rate_wpm", t)
+            self.assertEqual(t["speed"], 1.3)
+            self.assertAlmostEqual(t["effective_wpm"], round(t["words"] * 60000.0 / t["speech_ms"], 1))
+
+    def test_say_engine_reports_say_rate_param(self):
+        class Tools:
+            say = "say"
+
+            def run(self, argv):
+                self.rate = int(argv[argv.index("-r") + 1])
+                return "", ""
+
+            def duration_ms(self, path):
+                return int(1000 * 600 / self.rate)
+
+        d = tempfile.mkdtemp(prefix="v521t-")
+        try:
+            _, ms, param = R.SayEngine(Tools(), "Samantha").fit("S01", "hello there", 4000, d)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        self.assertEqual(list(param), ["say_rate_param"])
+        self.assertLessEqual(ms, 4000)
+        self.assertEqual(R.SayEngine(Tools(), "Samantha").info()["backend"], R.AUDIO_BACKEND_SAY)
+
+
+class TestB1Cli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="v521c-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_rc2_cases(self):
+        out_dir = os.path.join(self.tmp, "o")
+        base = ["render", "--repo-root", str(COMP), "--out-dir", out_dir]
+        cases = [
+            base + ["--voice-backend", "espeak"],
+            base,
+            base + ["--voice-backend", "kokoro", "--kokoro-model-dir", self.tmp, "--asr-python", "/usr/bin/python3"],
+            base + ["--voice-backend", "kokoro", "--kokoro-model-dir", self.tmp, "--asr-model-dir", self.tmp],
+            base + ["--voice-backend", "kokoro", "--kokoro-model-dir", "a\nb"],
+            base + ["--voice", "am;michael", "--kokoro-model-dir", self.tmp],
+        ]
+        for argv in cases:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc = R.main(argv)
+            self.assertEqual((rc, out.getvalue()), (2, ""), argv)
+            self.assertFalse(os.path.exists(out_dir), argv)
 
 
 if __name__ == "__main__":

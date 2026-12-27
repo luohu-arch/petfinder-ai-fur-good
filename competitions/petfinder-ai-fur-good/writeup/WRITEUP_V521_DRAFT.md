@@ -1,13 +1,14 @@
 # AI Fur Good v5.2.1 (draft): helping Malaysian shelters act on long-wait listings
 
-> Draft for a reviewed v5.2.1 docs release. The launched v5.2 Writeup (`97dedcfb770a`) is unchanged.
+> Draft for a reviewed v5.2.1 docs release. The v5.2 Writeup in the repository (`97dedcfb770a`) is unchanged.
+> Demo video: [[PENDING_V521_VIDEO_URL]]
 > Live app: https://luohu-arch.github.io/petfinder-ai-fur-good/v52/ (`/v51/` stays live for rollback)
-> Code: `luohu-arch/petfinder-ai-fur-good` (model bundle `bf84f90a4bc8` unchanged since v5.1 `bb04c28c3c21`) · MIT code, CC BY 4.0 text · academic entry
+> Code: `luohu-arch/petfinder-ai-fur-good`, commit `[[PENDING_V521_CODE_COMMIT]]` (model bundle `bf84f90a4bc8` unchanged since v5.1 `bb04c28c3c21`) · MIT code, CC BY 4.0 text · academic entry
 > Kaggle notebook (CPU, 0 GPU, rebuilds the bundle): https://www.kaggle.com/code/kaee0088/petfinder-v51-cpu-repro
 
 ## 1. Flag the top 20%, catch 42.3% of 100+ day waits
 
-Long waits are common: 4,197 of the 14,993 training listings (28%) were not adopted within 100 days. If a volunteer ranks listings by our on-device estimate and works on the top 20% first, that group holds 42.3% of all 100+ day waits (2.117 x 2,999 / 14,993), about twice what a random 20% would hold. For each flagged listing the app offers three next steps: fix the listing's biggest gaps, make an urgent poster, or draft a campaign for the shelter to review. Everything runs on the volunteer's own device.
+Long waits are common: 4,197 of the 14,993 training listings (28%) were not adopted within 100 days. If a volunteer ranks listings by our batch estimate and works on the top 20% first, that group holds 42.3% of all 100+ day waits (2.117 x 2,999 / 14,993), about twice what a random 20% would hold. For each flagged listing the app offers three next steps: fix the listing's biggest gaps, make an urgent poster, or draft a campaign for the shelter to review. Everything runs on the volunteer's own device.
 
 ## 2. One listing, before and after
 

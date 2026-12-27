@@ -4,7 +4,10 @@
 It reads, and never writes, the v5.2.1 default-off candidate files and the frozen v5.2 launch surfaces, and checks:
 
   new_files        the six staged files exist (Writeup draft, walkthrough, poster_v521.js, this script, two tests).
-  writeup          WRITEUP_V521_DRAFT.md has at most 1,500 words (\\S+ runs, as check_writeup_v52.py counts), opens
+  writeup          WRITEUP_V521_DRAFT.md has exactly WRITEUP_WORDS (1,489) and at most 1,500 words (\\S+ runs, as
+                   check_writeup_v52.py counts); its header says the v5.2 Writeup in the repository (97dedcfb770a) is
+                   unchanged (never "launched"), and carries the demo-video line and the code-commit placeholder
+                   exactly once each (Item 536 I-2/I-3); it opens
                    with "flag the top 20%, catch 42.3% of 100+ day waits", keeps teacher/student AUC out of the
                    opening, has the 3-row "Tried and held back" table (Track A, HOLD_CV_GATE, HOLD_V531_GATE, 0 export
                    bytes), a 50-70 word pilot protocol (stepped, days to adoption, no personal data, shelter-reported),
@@ -78,6 +81,7 @@ sys.dont_write_bytecode = True
 
 SCHEMA = "petfinder-v521-judge-leap-verify/1"
 MAX_WORDS = 1500
+WRITEUP_WORDS = 1489
 MAX_FILE_BYTES = 4 * 1024 * 1024
 REDOS_LIMIT_MS = 40.0
 
@@ -186,12 +190,29 @@ def fold(s):
 
 OPENING = "flag the top 20%, catch 42.3% of 100+ day waits"
 WALK_CLAIM = "illustrative composite, not a real pet or shelter outcome"
+HEADER_REPO_LINE = "The v5.2 Writeup in the repository (`97dedcfb770a`) is unchanged."
+HEADER_VIDEO_LINE = "> Demo video: [[PENDING_V521_VIDEO_URL]]"
+HEADER_COMMIT = "commit `[[PENDING_V521_CODE_COMMIT]]`"
 
 
 def check_writeup(text):
     res = []
     words = word_count(text)
-    res.append(_check("writeup_words", words <= MAX_WORDS, "%d words (max %d)" % (words, MAX_WORDS)))
+    res.append(_check("writeup_words", words == WRITEUP_WORDS and words <= MAX_WORDS,
+                      "%d words (pinned %d, max %d)" % (words, WRITEUP_WORDS, MAX_WORDS)))
+    lines = text.split("\n")
+    head = []
+    for line in lines[1:]:
+        if line.startswith("## "):
+            break
+        if line.startswith(">"):
+            head.append(line)
+    head_text = "\n".join(head)
+    hdr = [head_text.count(HEADER_REPO_LINE) == 1, head.count(HEADER_VIDEO_LINE) == 1,
+           head_text.count(HEADER_COMMIT) == 1, text.count("[[PENDING_V521_VIDEO_URL]]") == 1,
+           text.count("[[PENDING_V521_CODE_COMMIT]]") == 1, "launched v5.2 writeup" not in fold(text)]
+    res.append(_check("writeup_header", all(hdr), "repo-unchanged/video-line/commit/video-once/commit-once/"
+                      "no-launched-claim = %s" % hdr))
     secs = sections(text)
     named = [s for s in secs if s[0]]
     first = named[0] if named else ("", "")

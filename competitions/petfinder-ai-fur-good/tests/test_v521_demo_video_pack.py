@@ -86,9 +86,9 @@ class HappyPath(unittest.TestCase):
             self.assertEqual((code, rep["verdict"]), (3, "V521_DEMO_PACK_INCOMPLETE"))
             self.assertEqual(_status(rep["checks"], "leaks_ids"), "not_run")
         self.assertEqual(rep["video"]["total_s"], "172.5")
-        self.assertEqual(rep["video"]["words"], 409)
-        self.assertEqual(rep["video"]["wpm"], "144.8")
-        self.assertEqual(rep["writeup"], {"words": 1481, "diff_words": 1039})
+        self.assertEqual(rep["video"]["words"], 394)
+        self.assertEqual(rep["video"]["wpm"], "139.5")
+        self.assertEqual(rep["writeup"], {"words": 1489, "diff_words": 1039})
         self.assertIsNotNone(srt)
         self.assertEqual(manifest["captions"]["sha256"], P.sha256_hex(srt.encode("utf-8")))
 
@@ -111,7 +111,7 @@ class HappyPath(unittest.TestCase):
         script = P.parse_script(MD)
         srt = P.build_srt(script["shots"])
         cues = P.parse_srt(srt)
-        self.assertEqual(len(cues), 41)
+        self.assertEqual(len(cues), 40)
         self.assertEqual(cues[0][0], 3000)
         self.assertEqual(cues[-1][1], 172500)
         prev = 0
@@ -123,7 +123,7 @@ class HappyPath(unittest.TestCase):
             for ln in lines:
                 self.assertLessEqual(len(ln), P.MAX_LINE)
         words = sum(len(" ".join(c[2]).split()) for c in cues)
-        self.assertEqual(words, 409)
+        self.assertEqual(words, 394)
         self.assertTrue(srt.startswith("1\n00:00:03,000 --> "))
         self.assertEqual(P.check_captions(script["shots"], srt)[0]["status"], "pass")
 
@@ -133,7 +133,7 @@ class HappyPath(unittest.TestCase):
         self.assertEqual(rp["frozen_v52"], P.FROZEN_V52)
         self.assertEqual(rp["frozen_v521"], P.FROZEN_V521)
         self.assertEqual(rp["web_tree"], {"files": 46, "sha256": P.WEB_TREE_DIGEST})
-        self.assertEqual(rp["writeup_v521"]["words"], 1481)
+        self.assertEqual(rp["writeup_v521"]["words"], 1489)
         self.assertFalse(rp["video_binary_committed"])
         self.assertFalse(manifest["judge_leap"]["shown_in_video"])
         self.assertEqual([s["id"] for s in manifest["shots"]], ["S%02d" % i for i in range(11)])
@@ -142,7 +142,7 @@ class HappyPath(unittest.TestCase):
 
 class DurationAndTiming(unittest.TestCase):
     def test_over_180_seconds(self):
-        md = _json_sub(MD, '"start": "161.5", "end": "172.5"', '"start": "161.5", "end": "181.0"')
+        md = _json_sub(MD, '"start": "161.0", "end": "172.5"', '"start": "161.0", "end": "181.0"')
         checks = _doc(md)
         self.assertEqual(_status(checks, "duration"), "fail")
 
@@ -154,13 +154,13 @@ class DurationAndTiming(unittest.TestCase):
         self.assertEqual(P.check_timing(shots)[1]["status"], "fail")
 
     def test_overlapping_shot(self):
-        md = _json_sub(MD, '"start": "69.5"', '"start": "68.0"')
+        md = _json_sub(MD, '"start": "69.2"', '"start": "68.0"')
         checks = _doc(md)
         self.assertEqual(_status(checks, "shot_timing"), "fail")
         self.assertIn("overlaps", _detail(checks, "shot_timing"))
 
     def test_non_monotonic_shot(self):
-        md = _json_sub(MD, '"start": "69.5"', '"start": "10.0"')
+        md = _json_sub(MD, '"start": "69.2"', '"start": "10.0"')
         checks = _doc(md)
         self.assertEqual(_status(checks, "shot_timing"), "fail")
         self.assertIn("non-monotonic", _detail(checks, "shot_timing"))
@@ -181,15 +181,15 @@ class DurationAndTiming(unittest.TestCase):
 
 class Wpm(unittest.TestCase):
     def test_too_fast(self):
-        md = _json_sub(MD, '"end": "36.5"', '"end": "30.0"')
-        md = _json_sub(md, '"start": "36.5"', '"start": "30.0"')
+        md = _json_sub(MD, '"end": "35.0"', '"end": "30.0"')
+        md = _json_sub(md, '"start": "35.0"', '"start": "30.0"')
         checks = _doc(md)
         self.assertEqual(_status(checks, "wpm"), "fail")
         self.assertIn("S02", _detail(checks, "wpm"))
 
     def test_too_slow(self):
-        md = _json_sub(MD, '"end": "36.5"', '"end": "46.5"')
-        md = _json_sub(md, '"start": "36.5"', '"start": "46.5"')
+        md = _json_sub(MD, '"end": "35.0"', '"end": "46.5"')
+        md = _json_sub(md, '"start": "35.0"', '"start": "46.5"')
         self.assertEqual(_status(_doc(md), "wpm"), "fail")
 
     def test_long_silence(self):
@@ -219,11 +219,11 @@ class Chapters(unittest.TestCase):
         self.assertEqual(_status(_doc(md), "chapters"), "fail")
 
     def test_prose_mirror_drift(self):
-        row = "| S06 | 89.5 | 112.5 | held_back | "
+        row = "| S06 | 86.7 | 110.5 | held_back | "
         md = MD.replace(row + "Evidence tab:", row + "Impact tab:")
         self.assertNotEqual(md, MD)
         self.assertEqual(_status(_doc(md), "doc_mirror"), "fail")
-        md = MD.replace("Narration: Every entry shown is synthetic.", "Narration: Every entry is synthetic.")
+        md = MD.replace("Narration: Every entry is synthetic.", "Narration: Every entry shown is synthetic.")
         self.assertNotEqual(md, MD)
         self.assertEqual(_status(_doc(md), "doc_mirror"), "fail")
 
@@ -236,7 +236,7 @@ class Chapters(unittest.TestCase):
 
 class Metrics(unittest.TestCase):
     def test_metric_drift(self):
-        md = _json_sub(MD, "holds 42.3% of all", "holds 43.2% of all")
+        md = _json_sub(MD, "catches 42.3% of all", "catches 43.2% of all")
         checks = _doc(md)
         self.assertEqual(_status(checks, "numbers_sourced"), "fail")
         self.assertIn("43.2", _detail(checks, "numbers_sourced"))
@@ -261,7 +261,7 @@ class Metrics(unittest.TestCase):
         self.assertEqual(toks, ["250", "28", "0.0847", "1,000", "2.117", "4.7", "4", "5", "82", "20261227"])
 
     def test_rubric_score_never_shown(self):
-        md = _json_sub(MD, "What changed in v5.2.1, with zero retraining:", "From 79 to 89, with zero retraining:")
+        md = _json_sub(MD, "What changed in this release, with zero retraining:", "From 79 to 89, with zero retraining:")
         checks = _doc(md)
         self.assertEqual(_status(checks, "phrases"), "fail")
         md = _json_sub(MD, '"onscreen": "v5.2.1: 0 retraining', '"onscreen": "v5.2.1: 0 retraining, 86/100')
@@ -283,7 +283,7 @@ class Metrics(unittest.TestCase):
         self.assertIn("stepped rollout", _detail(checks, "phrases"))
 
     def test_voice_disclosure_required(self):
-        md = _json_sub(MD, "The narration is an offline synthetic voice.", "The narration is a voice.")
+        md = _json_sub(MD, "The voice is offline and synthetic.", "The voice is synthetic.")
         md = _json_sub(md, "Narration: offline synthetic voice (Kokoro", "Narration: voice (Kokoro")
         self.assertEqual(_status(_doc(md), "phrases"), "fail")
 
@@ -340,7 +340,7 @@ class ScriptParse(unittest.TestCase):
         self.assertEqual(_status(_doc(md), "script_parse"), "fail")
 
     def test_field_caps(self):
-        md = _json_sub(MD, '"narration": "Every entry shown is synthetic.', '"narration": "' + "x " * 600 + 'Every')
+        md = _json_sub(MD, '"narration": "Every entry is synthetic.', '"narration": "' + "x " * 600 + 'Every')
         self.assertEqual(_status(_doc(md), "script_parse"), "fail")
         md = _json_sub(MD, '"onscreen": "AI Fur Good v5.2.1 |', '"onscreen": "' + "y" * 400 + ' |')
         self.assertEqual(_status(_doc(md), "script_parse"), "fail")
@@ -356,7 +356,7 @@ class WriteupAndFrozen(unittest.TestCase):
         texts[P.WRITEUP_REL] = texts[P.WRITEUP_REL] + " word" * 100
         checks, info = P.check_writeup(texts, DIGESTS)
         self.assertEqual(checks[0]["status"], "fail")
-        self.assertEqual(info["words"], 1581)
+        self.assertEqual(info["words"], 1589)
 
     def test_writeup_word_count_exact(self):
         texts = dict(TEXTS)
@@ -913,7 +913,7 @@ class Delta2DecodedHomePaths(unittest.TestCase):
 
 class DeltaNits(unittest.TestCase):
     def test_n1_extra_storyboard_row(self):
-        row = "| S10 | 161.5 | 172.5 | close |"
+        row = "| S10 | 161.0 | 172.5 | close |"
         i = MD.index(row)
         j = MD.index("\n", i)
         md = MD[:j] + "\n| Extra | 0.0 | 999.0 | fake | 99.9% AUC |" + MD[j:]
