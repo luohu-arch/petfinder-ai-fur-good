@@ -1173,6 +1173,92 @@ class TestDelta1V522(unittest.TestCase):
         self.assertEqual(L.cost_facts(COST)[0], [])
 
 
+class TestDelta2V522(unittest.TestCase):
+    """Item 562 D1 addendum (NO-GO): D1-I-1 collapse cost, D1-I-2 token boundaries, D1-N-1 ZWSP-only cells."""
+
+    def p0(self, text):
+        return L.check_p0_text(text, COST)
+
+    def assert_p0_fail(self, text, needle):
+        probs = self.p0(text)
+        self.assertTrue(any(needle in p for p in probs), probs)
+
+    def mutate(self, old, new):
+        self.assertEqual(DRAFT.count(old), 1, old)
+        return DRAFT.replace(old, new, 1)
+
+    def test_d1_commit_refused(self):
+        self.assertIn("2079cb28cdc0", L.REFUSED_COMMITS)
+        rc, out, _ = _run(["pins"])
+        self.assertEqual(rc, 0)
+        self.assertIn("2079cb28cdc0", json.loads(out)["refused_commits"])
+        for commit in ("2079cb28cdc0", "2079cb28cdc0d330250179f91b82be5b880e2174", "2079cb2000000"):
+            args = L.build_parser().parse_args(["preflight", "--repo-root", "/x", "--render-dir", "/y"]
+                                               + GATES[:-1] + [commit])
+            self.assertTrue(any("code commit" in g for g in L.gate_problems(args, L.GATE_READY)), commit)
+
+    # --- D1-I-1 single-pass collapse
+
+    def test_sec8_row_fdfa19k_sp15k_timing(self):
+        import time
+        text = _H8 + "| a | b | c |\n|---|---|---|\n| " + "\ufdfa" * 19500 + " " * 15000 + " | x | y |\n"
+        L.fold("\ufdfa e\u0301")  # build the composition table outside the timed calls
+        self.assertTrue(L.check_p0_text(text, COST))
+        best = None
+        for _ in range(5):
+            t0 = time.process_time()
+            L.check_p0_text(text, COST)
+            dt = (time.process_time() - t0) * 1000.0
+            best = dt if best is None else min(best, dt)
+        self.assertLess(best, 25.0, best)
+
+    def test_collapse_still_matches_space_regex(self):
+        for s in ("", " ", "  ", "   ", "a" + " " * 15000 + "b", " \t \n\r  x", "\ufdfa" * 50 + " " * 4097):
+            self.assertEqual(L._collapse(s), L._SPACE_RE.sub(" ", s), repr(s[:8]))
+
+    # --- D1-I-2 and D1-N-1 boundaries
+
+    def test_cost_header_scope_whole_token(self):
+        head = "| Hosting line (1,000 MAU, one month) | USD |"
+        for scope in ("11,000 MAU", "21,000 MAU", ".1,000 MAU", "-1,000 MAU"):
+            bad = self.mutate(head, head.replace("1,000 MAU", scope))
+            self.assert_p0_fail(bad, "cost table header")
+
+    def test_bare_leading_dot(self):
+        self.assert_p0_fail(self.mutate("adds 15% on top", "adds .15% on top"), "cost-model figure")
+        self.assert_p0_fail(self.mutate("25 donors x", ".25 donors x"), "cost-model figure")
+        self.assertFalse(L._has_token("x .15% y", "15%"))
+        self.assertFalse(L._has_token("x .25 donors y", "25 donors"))
+
+    def test_trailing_letter_after_digit(self):
+        self.assert_p0_fail(self.mutate("$300 gross", "$300k gross"), "cost-model figure")
+        self.assert_p0_fail(self.mutate("$282.30 net", "$282.30m net"), "cost-model figure")
+        self.assertFalse(L._has_token("x $12k y", "$12"))
+        self.assertFalse(L._has_token("x $300k gross", "$300"))
+        self.assertFalse(L._has_token("x $282.30m net", "$282.30"))
+        self.assertTrue(L._has_token("x $12 = y", "$12"))
+        self.assertTrue(L._has_token("(94.1% margin)", "94.1%"))
+
+    def test_dollar_left_boundary(self):
+        for prefix in ("RM", "S", "- ", "1"):
+            for tok in ("$282.30", "$16.20"):
+                self.assertFalse(L._has_token("x %s%s y" % (prefix, tok), tok), prefix + tok)
+        self.assert_p0_fail(self.mutate("$282.30 net", "RM$282.30 net"), "cost-model figure")
+        self.assert_p0_fail(self.mutate("$282.30 net", "S$282.30 net"), "cost-model figure")
+        self.assert_p0_fail(self.mutate("$282.30 net", "- $282.30 net"), "cost-model figure")
+        self.assert_p0_fail(self.mutate("$16.20 fees", "1$16.20 fees"), "cost-model figure")
+        self.assertTrue(L._has_token("x: $282.30 net", "$282.30"))
+        self.assertTrue(L._has_token("(-) $282.30", "$282.30"))
+
+    def test_zwsp_only_cells(self):
+        self.assert_p0_fail(self.mutate("| Shipped |\n| Duplicate", "| \u200b |\n| Duplicate"), "non-empty")
+        self.assert_p0_fail(self.mutate("| Full product with honest metrics |", "| \u200b |"), "award map")
+        self.assert_p0_fail(self.mutate("| GitHub Pages (live today) | 0 |", "| \u200b | 0 |"), "3 rows")
+
+    def test_real_surfaces_still_clean(self):
+        self.assertEqual(self.p0(DRAFT), [])
+
+
 @unittest.skipUnless(os.environ.get("V521_RENDER_DIR"), "real render folder not given (V521_RENDER_DIR)")
 class TestRealRender(unittest.TestCase):
     def test_real_render_hold_then_go(self):

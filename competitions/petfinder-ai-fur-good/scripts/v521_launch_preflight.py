@@ -120,6 +120,8 @@ REFUSED_COMMITS = (
     "50f6e47e07eb",
     # v5.2.2 P0 commit with an R0 NO-GO (Item 562: draft:p0 verifier hardening required)
     "a9eecb6349b0",
+    # v5.2.2 P0 Delta-1 commit with a D1 NO-GO (Item 562: D1-I-1, D1-I-2, D1-N-1)
+    "2079cb28cdc0",
 )
 # A candidate sharing this many leading hex digits with a refused commit is refused too (git short-hash length).
 REFUSED_PREFIX = 7
@@ -195,15 +197,14 @@ class Unsafe(Exception):
 _ASCII_INVISIBLE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
 _DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
 _SPACE_RE = re.compile(r"[ \t\n\r]{2,}|[\t\n\r]")
+_SP2_RE = re.compile(r"  +")
 
 
 def _collapse(t):
-    """_SPACE_RE.sub(" ", t) (every run of space, tab, CR or LF becomes one space) with str.replace only: no regex
-    attempt at each single space of a long (NFKC-expanded) text; a run of k spaces needs log2(k) halving passes."""
+    """_SPACE_RE.sub(" ", t) (every run of space, tab, CR or LF becomes one space): str.replace for tab, CR and LF,
+    then one linear pass of _SP2_RE (D1-I-1: no repeated whole-text halving passes), skipped when no double space."""
     t = t.replace("\t", " ").replace("\r", " ").replace("\n", " ")
-    while "  " in t:
-        t = t.replace("  ", " ")
-    return t
+    return _SP2_RE.sub(" ", t) if "  " in t else t
 
 
 _SECONDS = []
@@ -555,15 +556,19 @@ def _has_token(ftext, token):
     i = ftext.find(t)
     while i >= 0:
         j = i + len(t)
-        right_ok = j >= len(ftext) or not (ftext[j].isdigit() or (t[-1].isdigit() and ftext[j] in ".,"
-                                                                   and j + 1 < len(ftext) and ftext[j + 1].isdigit()))
+        right_ok = True
+        if j < len(ftext):
+            n = ftext[j]
+            # D1-I-2: a figure ending in a digit takes no letter either ($300k, $282.30m)
+            right_ok = not (n.isalnum() if t[-1].isdigit() else n.isdigit()) and not (
+                t[-1].isdigit() and n in ".," and j + 1 < len(ftext) and ftext[j + 1].isdigit())
         left_ok = True
         if i > 0:
             p = ftext[i - 1]
-            if t[0].isdigit():
-                left_ok = not (p.isdigit() or p == "-" or (p in ".," and i > 1 and ftext[i - 2].isdigit()))
-            elif t[0] == "$":
-                left_ok = p != "-"
+            if t[0].isdigit():  # D1-I-2: a bare leading "." (.15%, .25 donors) is refused too
+                left_ok = not (p.isdigit() or p in "-." or (p == "," and i > 1 and ftext[i - 2].isdigit()))
+            elif t[0] == "$":  # D1-I-2: RM$, S$, 1$ and "- $" are refused too
+                left_ok = not (p.isalnum() or p == "-" or (p == " " and i > 1 and ftext[i - 2] == "-"))
         if right_ok and left_ok:
             return True
         i = ftext.find(t, i + 1)
@@ -600,7 +605,7 @@ def check_p0_text(text, cost):
         fm = folded(money)
         tables = _tables(lines, flines, money, MONEY_ROWS + 2)
         rows, _head = _one_table(tables, "money flow section", problems)
-        if len(rows) != MONEY_ROWS or any(len(r) != 3 or not all(r) for r, _f in rows):
+        if len(rows) != MONEY_ROWS or any(len(r) != 3 or not all(r) or not all(f) for r, f in rows):
             problems.append("money flow table must have %d rows of 3 non-empty cells" % MONEY_ROWS)
             rows = []
         for term in MONEY_TERMS:
@@ -625,7 +630,7 @@ def check_p0_text(text, cost):
         problems.append("section '9. Award map' missing")
     else:
         rows, _head = _one_table(_tables(lines, flines, awards, len(AWARDS) + 2), "award map section", problems)
-        if len(rows) != len(AWARDS) or not all(len(r) == 3 and all(r) for r, _f in rows) \
+        if len(rows) != len(AWARDS) or not all(len(r) == 3 and all(r) and all(f) for r, f in rows) \
                 or tuple(r[0] for r, _f in rows) != AWARDS:
             problems.append("award map must list exactly: %s (3 non-empty cells each)" % ", ".join(AWARDS))
             rows = [x for x in rows if len(x[0]) == 3]
@@ -638,12 +643,12 @@ def check_p0_text(text, cost):
     else:
         fc = folded(costs)
         rows, head = _one_table(_tables(lines, flines, costs, len(COST_ROWS) + 2), "cost section", problems)
-        got = tuple((f[0], r[1]) for r, f in rows if len(r) == 2 and all(r))
+        got = tuple((f[0], r[1]) for r, f in rows if len(r) == 2 and all(r) and all(f))
         if len(rows) != len(COST_ROWS) or len(got) != len(COST_ROWS) \
                 or any(k not in g[0] or v != g[1] for (k, v), g in zip(COST_ROWS, got)):
             problems.append("cost table must have exactly 3 rows: GitHub Pages 0, paid CDN 0.0847, "
                             "cost_summary.json 1.50")
-        if head is None or len(head[1]) != 2 or COST_HEADER_SCOPE not in head[1][0] \
+        if head is None or len(head[1]) != 2 or not _has_token(head[1][0], COST_HEADER_SCOPE) \
                 or head[1][1] != COST_HEADER_UNIT:
             problems.append("cost table header must be (... 1,000 MAU ..., USD)")
         if COST_DRIVER not in fc:
