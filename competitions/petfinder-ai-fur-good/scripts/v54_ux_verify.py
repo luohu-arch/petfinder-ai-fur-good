@@ -2,30 +2,45 @@
 
 The bundle in web/v54/ (index.html, app.css, app.js, MANIFEST.json) is generated, byte for byte, by the
 sealed petfinder-v54-judge-killer-ux-kit v1.1.0 from the frozen web/data/cost_summary.json. This script
-never writes anything; it checks the committed bundle in place:
+never writes anything into the repository; it checks the committed bundle in place:
 
 - exact file set, ASCII only, LF only, single trailing LF, pinned size and SHA-256 per file;
 - MANIFEST.json hashes and the cost summary pin it declares;
-- zero external URLs, protocol-relative hosts, CDN, font, analytics or tracker tokens;
-- the exact Content-Security-Policy meta tag and no inline script, style or event handlers;
-- the simulated economics shown in the ROI panel reconcile to the frozen cost summary;
-- zero emails, home paths, other identities, and (with --train-csv) zero training PetID/RescuerID values;
+- zero external URLs, protocol-relative hosts, IPv4 hosts, CDN, font, analytics, tracker or network-API
+  tokens, checked on the raw text and on a decoded view (HTML entities, JS/JSON and CSS escapes);
+- index.html is parsed by a single-pass, linear-time tokenizer: allow-listed tags only, exactly one CSP
+  meta tag in <head> with the exact policy, no other http-equiv, exactly one empty
+  <script src="app.js" defer>, no inline event handler, style attribute or <style>, no comments, no
+  javascript:/data:/vbscript: values and no URL-bearing attribute other than the two local assets;
+- the ROI panel shows the simulated figures, and the ECON literal in app.js reconciles field by field to
+  static_cached_classical in the frozen cost summary;
+- zero emails, home paths and other identities (raw and decoded, case-insensitive) and, with --train-csv,
+  zero training PetID/RescuerID values (case-insensitive, raw and decoded);
 - frozen pre-v5.4 surfaces (live /v52/, v5.1 weights, cost summary, v5.2.1 draft and launch files) unchanged;
-- (with --kit DIR) byte-identical regeneration of the bundle by the sealed kit into a private temp dir.
+- (with --kit DIR) the sealed kit directory is verified (exact file set, no symlinks, pinned SHA256SUMS),
+  copied into a private temp dir and run there; its output must equal the committed bundle byte for byte.
+
+Every path is opened without following symlinks: each component of the absolute path is checked with
+lstat, leaves are opened with O_NOFOLLOW|O_NONBLOCK and must be regular files (no FIFO, device or link).
+All regular expressions are linear time; adversarial 72 KiB inputs finish well under 25 ms.
 
 Usage (stdlib only, Python 3.9+):
 
     python3 -I -B scripts/v54_ux_verify.py check [--train-csv P] [--kit DIR]
 
-Prints one sorted ASCII JSON document. Exit 0 = V54_UX_BUNDLE_GO, 1 = V54_UX_BUNDLE_NO_GO, 2 = refused.
+Prints one sorted ASCII JSON document. Exit 0 = V54_UX_BUNDLE_GO, 1 = V54_UX_BUNDLE_NO_GO, 2 = refused
+(including an empty flag value, an empty or header-only training CSV, or any symlinked path).
 """
 
 import csv
 import hashlib
+import html as _html
+import io
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,6 +55,7 @@ KIT_NAME = "petfinder-v54-judge-killer-ux-kit"
 KIT_VERSION = "1.1.0"
 KIT_SCRIPT = "petfinder_v54_ux_kit.py"
 KIT_SHA256SUMS = "d97f7f9009092865ab00af5e15c165b56fe77f2df0da80f69c47318252417b69"
+MAX_READ = 64 * 1024 * 1024
 
 BUNDLE_FILES = {
     "MANIFEST.json": (600, "aabee314896ac9d8f76917e215032aa5222dd268ae7496a549b59f493890831a"),
@@ -75,20 +91,65 @@ ECON_TOKENS = ("$300.00", "$16.20", "$1.50", "$0.0847", "$0.00", "$282.30", "94.
                "$325.69", "94.4%")
 AWARDS = ("Main 1st", "Main 2nd", "Main 3rd", "Budget Deployment", "Community Engagement", "Premium Feature")
 CONTROLS = ("C1", "C2", "C3", "C4", "C5", "C6", "C7")
+ECON_BEGIN = "/*ECON-BEGIN*/"
+ECON_END = "/*ECON-END*/"
+ECON_ARCH = "static_cached_classical"
 
-URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:(?://|\\/\\/)")
-WWW_RE = re.compile(r"(?i)\bwww\.[a-z0-9-]")
-HOST_RE = re.compile(r"(?i)\b[a-z0-9-]{1,63}\.(?:com|net|org|io|dev|app|my|cn|co|ai|gl|ly|be|gg|xyz)\b")
-# Hosted-asset, font and tracker tokens. The plain word "CDN" is allowed: the ROI panel names a paid-CDN
-# hosting cost row; actual CDN hosts are caught by the URL and host-name checks above.
+# All patterns below are linear time. URL and host matches are anchored on a single ':' or '.' character
+# (one bounded attempt per occurrence), so long letter runs cost nothing.
+URL_RE = re.compile(r"(?<=[A-Za-z0-9+.\-]):(?://|\\/\\/)")
+WWW_TOKEN = "www."  # counted case-insensitively as a plain substring (broader than a host match)
+# TLD candidates after a '.' that follows a host-label character; the TLD is then checked against a set,
+# so overlapping labels (x.evil.ru) are all seen.
+HOST_RE = re.compile(r"(?<=[A-Za-z0-9\-])\.([A-Za-z]{2,10})(?![A-Za-z0-9\-])")
+HOST_TLDS = frozenset((
+    "com net org io dev app my cn co ai gl ly be gg xyz ru uk de sg edu gov mil int info biz me tv us eu jp fr "
+    "nl in au ca ch se no es it pl br kr tw hk id th vn ph nz ie at dk fi cz pt gr tr il za ar mx cl cc ws to "
+    "fm sh site online club link page cloud tech store shop pw tk ml ga cf gq su onion local localhost lan "
+    "internal arpa").split())
+MAX_ESCAPES = 8192  # decoded views: more escapes than this in one file is refused (fail closed)
+MAX_TAGS = 1024  # index.html tokenizer: more tags than this is refused (the kit emits 262 tokens)
+MAX_ATTRS = 1024  # index.html tokenizer: more attributes than this is refused (the kit emits 234)
+IPV4_RE = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])")
+# Hosted-asset, font, tracker and network-API tokens (lowercase substrings, raw and decoded views). The
+# plain word "CDN" is allowed: the ROI panel names a paid-CDN hosting cost row; actual CDN hosts are caught
+# by the URL and host-name checks above.
 BANNED = ("cdnjs", "googleapis", "gstatic", "jsdelivr", "unpkg", "cloudflare", "analytics", "gtag", "tracker",
           "tracking", "facebook.", "doubleclick", "sentry", "hotjar", "@import", "@font-face", "sendbeacon",
-          "xmlhttprequest", "websocket", "eventsource", "fetch(", "importscripts")
-EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+\.[A-Za-z]{2,}")
+          "beacon", "xmlhttprequest", "websocket", "eventsource", "fetch", "importscripts", "import(",
+          "javascript:", "vbscript:", "data:", "postmessage", "window.open", "document.cookie",
+          "serviceworker", "indexeddb")
+BANNED_CSS = ("url(", "expression(")
+# Anchored on "@": the lookbehind requires a local-part character, the domain is bounded, so each "@"
+# costs O(1) and the scan is linear.
+EMAIL_RE = re.compile(r"(?<=[A-Za-z0-9._%+\-])@[A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63}){0,8}\.[A-Za-z]{2,24}")
 HOME_RE = re.compile(r"(?i)(?:/u[s]ers/|/h[o]me/|c:\\u[s]ers\\|~/)")  # [s]/[o] keep this line scan-clean
 DENY_IDENTITY = ("xu" + "luohu",)  # the commercial identity must never appear in academic deliverables
-INLINE_HANDLER_RE = re.compile(r"(?i)<[^>]*\son[a-z]+\s*=")
-SCRIPT_TAG_RE = re.compile(r"(?i)<script\b([^>]*)>(.*?)</script>", re.S)
+
+# Escape decoding for the decoded views. Oversized numeric references are refused (fail closed) so that
+# int() never sees an unbounded digit run.
+_BIG_NUMREF_RE = re.compile(r"&#[xX]?0*[0-9A-Fa-f]{8}")
+_BIG_JS_ESC_RE = re.compile(r"\\u\{0*[0-9A-Fa-f]{7}")
+_JS_ESC_RE = re.compile(r"\\(u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|.)", re.S)
+_CSS_ESC_RE = re.compile(r"\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|(.))", re.S)
+_WS_CTRL_RE = re.compile(r"[\x00-\x20\x7f]+")
+
+# index.html tokenizer pieces (each matched at a fixed position, no backtracking across tokens).
+_TAG_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9\-]*")
+_SKIP_RE = re.compile(r"[ \t\n\r\f/]*")
+_WS_RE = re.compile(r"[ \t\n\r\f]*")
+_ATTR_NAME_RE = re.compile(r"[^ \t\n\r\f/>=]+")
+_UNQUOTED_RE = re.compile(r"[^ \t\n\r\f>]*")
+ALLOWED_TAGS = frozenset((
+    "html", "head", "meta", "title", "link", "script", "body", "header", "h1", "h2", "p", "div", "button",
+    "main", "section", "label", "input", "select", "option", "canvas", "output", "ol", "ul", "li", "span",
+    "strong", "table", "tbody", "tr", "th", "td", "textarea"))
+_RAWTEXT = ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "noscript",
+            "plaintext")
+URL_ATTRS = frozenset(("href", "src", "action", "formaction", "srcset", "imagesrcset", "poster", "data",
+                       "background", "ping", "manifest", "codebase", "cite", "longdesc", "xlink:href", "lowsrc",
+                       "dynsrc", "icon", "usemap", "archive", "classid", "profile", "itemtype"))
+LOCAL_ASSETS = {("link", "href"): "app.css", ("script", "src"): "app.js"}
 
 
 class Refuse(Exception):
@@ -99,19 +160,88 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# ---------------------------------------------------------------- symlink-safe filesystem access
+
+def _walk_no_symlink(path, want):
+    """lstat every component of the absolute path; refuse any symlink; the leaf must be `want`."""
+    ap = os.path.abspath(str(path))
+    cur = os.sep
+    st = None
+    for part in ap.split(os.sep):
+        if not part:
+            continue
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            raise Refuse("path missing: %s" % part)
+        if stat.S_ISLNK(st.st_mode):
+            raise Refuse("symlink in path: %s" % part)
+    if st is None:
+        raise Refuse("path is the filesystem root")
+    if want == "dir" and not stat.S_ISDIR(st.st_mode):
+        raise Refuse("not a directory: %s" % os.path.basename(ap))
+    if want == "file" and not stat.S_ISREG(st.st_mode):
+        raise Refuse("not a regular file: %s" % os.path.basename(ap))
+    return ap
+
+
+def _read_regular(path, limit=MAX_READ):
+    """Read a regular file whose path contains no symlink, without following a leaf link or blocking."""
+    ap = _walk_no_symlink(path, "file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(ap, flags)
+    except OSError:
+        raise Refuse("cannot open: %s" % os.path.basename(ap))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refuse("not a regular file: %s" % os.path.basename(ap))
+        if st.st_size > limit:
+            raise Refuse("file too large: %s" % os.path.basename(ap))
+        chunks = []
+        total = 0
+        while True:
+            b = os.read(fd, 1048576)
+            if not b:
+                break
+            total += len(b)
+            if total > limit:
+                raise Refuse("file too large: %s" % os.path.basename(ap))
+            chunks.append(b)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _list_dir(path):
+    ap = _walk_no_symlink(path, "dir")
+    return ap, sorted(os.listdir(ap))
+
+
 def read_bundle(bundle_dir):
-    """Return {name: bytes} for regular files in bundle_dir (no symlinks, no subdirectories)."""
-    bundle_dir = Path(bundle_dir)
-    if not bundle_dir.is_dir() or bundle_dir.is_symlink():
-        raise Refuse("bundle dir missing or a symlink")
+    """Return {name: bytes} for regular files in bundle_dir; links, dirs and specials map to None."""
+    ap, names = _list_dir(bundle_dir)
     files = {}
-    for p in sorted(bundle_dir.iterdir()):
-        if p.is_symlink() or not p.is_file():
-            files[p.name] = None
-        else:
-            files[p.name] = p.read_bytes()
+    for name in names:
+        p = os.path.join(ap, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            files[name] = None
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            files[name] = None
+            continue
+        try:
+            files[name] = _read_regular(p)
+        except Refuse:
+            files[name] = None
     return files
 
+
+# ---------------------------------------------------------------- byte-level checks
 
 def check_files(files):
     errs = []
@@ -165,6 +295,8 @@ def check_manifest(files, cost_bytes):
     return errs
 
 
+# ---------------------------------------------------------------- decoded views
+
 def _texts(files):
     out = {}
     for name, data in files.items():
@@ -173,141 +305,497 @@ def _texts(files):
     return out
 
 
-def count_external_urls(files):
-    """Count URL schemes, protocol-relative hosts, www. hosts and bare public host names in all files."""
-    n = 0
+def _chr(cp):
+    return chr(cp) if 0 <= cp <= 0x10FFFF else "\ufffd"
+
+
+def _js_sub(m):
+    g = m.group(1)
+    if g[0] == "u" and len(g) > 1:
+        return _chr(int(g[2:-1] if g[1] == "{" else g[1:], 16))
+    if g[0] == "x" and len(g) == 3:
+        return _chr(int(g[1:], 16))
+    return g
+
+
+def _css_sub(m):
+    if m.group(1) is not None:
+        return _chr(int(m.group(1), 16))
+    return m.group(2)
+
+
+def decode_view(name, text):
+    """Return (decoded_text, errors). HTML entities for .html, CSS escapes for .css, JS/JSON otherwise."""
+    if name.endswith(".html"):
+        if "&" not in text:
+            return text, []
+        if text.count("&") > MAX_ESCAPES:
+            return text, ["%s: too many character references" % name]
+        if _BIG_NUMREF_RE.search(text):
+            return text, ["%s: oversized numeric character reference" % name]
+        return _html.unescape(text), []
+    if "\\" not in text:
+        return text, []
+    if text.count("\\") > MAX_ESCAPES:
+        return text, ["%s: too many escapes" % name]
+    if name.endswith(".css"):
+        return _CSS_ESC_RE.sub(_css_sub, text), []
+    if _BIG_JS_ESC_RE.search(text):
+        return text, ["%s: oversized \\u{} escape" % name]
+    return _JS_ESC_RE.sub(_js_sub, text), []
+
+
+def _views(files):
+    """Return ({name: [raw] or [raw, decoded]}, errors)."""
+    views, errs = {}, []
     for name, text in sorted(_texts(files).items()):
-        n += len(URL_RE.findall(text))
-        n += len(WWW_RE.findall(text))
-        n += len(HOST_RE.findall(text))
-        if name != "app.js":
+        dec, e = decode_view(name, text)
+        errs += e
+        views[name] = [text] if dec == text else [text, dec]
+    return views, errs
+
+
+def _count_urls_views(views):
+    n = 0
+    for name, vs in sorted(views.items()):
+        for text in vs:
+            n += len(URL_RE.findall(text))
+            n += text.lower().count(WWW_TOKEN)
+            n += sum(1 for tld in HOST_RE.findall(text) if tld.lower() in HOST_TLDS)
+            n += len(IPV4_RE.findall(text))
             n += text.count("//")
     return n
 
 
-def check_offline(files):
+def count_external_urls(files):
+    """Count URL schemes, protocol-relative '//', www. hosts, public host names and IPv4 literals in all
+    files (app.js included), on the raw text and on the decoded view."""
+    views, _ = _views(files)
+    return _count_urls_views(views)
+
+
+# ---------------------------------------------------------------- linear HTML tokenizer
+
+def parse_html(text):
+    """Single-pass tokenizer for the restricted HTML the kit emits.
+
+    Returns (tokens, errors). Tokens: ("start", name, [(attr, decoded_value)], rawtext_body_or_None) and
+    ("end", name). Anything outside the restricted grammar (comments, processing instructions, a stray '<',
+    unterminated tags, quotes or raw-text elements, attribute-bearing end tags) is an error and stops the
+    scan (fail closed). Every character is examined a bounded number of times.
+    """
+    toks, errs = [], []
+    low = text.lower()
+    n = len(text)
+    i = 0
+    nattrs = 0
+    while True:
+        j = text.find("<", i)
+        if j < 0:
+            break
+        if len(toks) >= MAX_TAGS:
+            errs.append("more than %d tags" % MAX_TAGS)
+            break
+        i = j
+        if text.startswith("<!--", i):
+            errs.append("HTML comment present")
+            break
+        if low.startswith("<!doctype", i):
+            k = text.find(">", i)
+            if k < 0 or low[i:k + 1] != "<!doctype html>":
+                errs.append("unexpected doctype")
+                break
+            i = k + 1
+            continue
+        is_end = text.startswith("</", i)
+        p = i + 2 if is_end else i + 1
+        m = _TAG_NAME_RE.match(text, p)
+        if not m:
+            errs.append("stray '<' or markup declaration at offset %d" % i)
+            break
+        name = low[p:m.end()]
+        k = m.end()
+        if is_end:
+            k = _WS_RE.match(text, k).end()
+            if k >= n or text[k] != ">":
+                errs.append("malformed end tag </%s>" % name)
+                break
+            toks.append(("end", name))
+            i = k + 1
+            continue
+        attrs = []
+        ok = True
+        while True:
+            k = _SKIP_RE.match(text, k).end()
+            if k >= n:
+                errs.append("unterminated <%s> tag" % name)
+                ok = False
+                break
+            if text[k] == ">":
+                k += 1
+                break
+            am = _ATTR_NAME_RE.match(text, k)
+            if not am:
+                errs.append("malformed attribute in <%s>" % name)
+                ok = False
+                break
+            aname = low[k:am.end()]
+            if any(c in aname for c in "\"'<`"):
+                errs.append("malformed attribute name in <%s>" % name)
+                ok = False
+                break
+            k = _WS_RE.match(text, am.end()).end()
+            val = ""
+            if k < n and text[k] == "=":
+                k = _WS_RE.match(text, k + 1).end()
+                if k >= n:
+                    errs.append("unterminated <%s> tag" % name)
+                    ok = False
+                    break
+                q = text[k]
+                if q in "\"'":
+                    e = text.find(q, k + 1)
+                    if e < 0:
+                        errs.append("unterminated attribute value in <%s>" % name)
+                        ok = False
+                        break
+                    raw = text[k + 1:e]
+                    k = e + 1
+                else:
+                    e = _UNQUOTED_RE.match(text, k).end()
+                    raw = text[k:e]
+                    k = e
+                if "&" in raw:
+                    if _BIG_NUMREF_RE.search(raw):
+                        errs.append("oversized numeric character reference in <%s>" % name)
+                        ok = False
+                        break
+                    raw = _html.unescape(raw)
+                val = raw
+            attrs.append((aname, val))
+            nattrs += 1
+            if nattrs > MAX_ATTRS:
+                errs.append("more than %d attributes" % MAX_ATTRS)
+                ok = False
+                break
+        if not ok:
+            break
+        body = None
+        if name in _RAWTEXT:
+            needle = "</" + name
+            s = k
+            close = -1
+            while True:
+                c = low.find(needle, s)
+                if c < 0:
+                    break
+                after = c + len(needle)
+                if after >= n or text[after] in " \t\n\r\f/>":
+                    close = c
+                    break
+                s = c + 1
+            if close < 0:
+                errs.append("unterminated <%s> element" % name)
+                toks.append(("start", name, attrs, text[k:]))
+                break
+            body = text[k:close]
+            k = close
+        toks.append(("start", name, attrs, body))
+        i = k
+    return toks, errs
+
+
+def check_html(text):
+    """Structural offline/CSP checks on index.html via parse_html()."""
     errs = []
-    texts = _texts(files)
-    if count_external_urls(files):
-        errs.append("external URL or host reference present")
-    for name, text in sorted(texts.items()):
-        low = text.lower()
-        for tok in BANNED:
-            if tok in low:
-                errs.append("%s: banned token %r" % (name, tok))
-    html = texts.get("index.html", "")
-    unescaped = html.replace("&#x27;", "'").replace("&quot;", '"').replace("&amp;", "&")
-    if unescaped.count('http-equiv="Content-Security-Policy"') != 1 or ('content="%s"' % CSP) not in unescaped:
+    toks, perrs = parse_html(text)
+    errs += ["index.html: %s" % e for e in perrs]
+    depth_head = 0
+    head_seen = head_closed = False
+    csp_metas = 0
+    csp_in_head_first = False
+    scripts = []
+    for t in toks:
+        if t[0] == "end":
+            if t[1] == "head":
+                head_closed = True
+                depth_head = 0
+            continue
+        _, name, attrs, body = t
+        if name not in ALLOWED_TAGS:
+            errs.append("index.html: tag <%s> not allowed" % name)
+        if name == "head":
+            head_seen = True
+            depth_head = 1
+        names = [a for a, _ in attrs]
+        if len(set(names)) != len(names):
+            errs.append("index.html: duplicate attribute in <%s>" % name)
+        amap = dict(attrs)
+        for a, v in attrs:
+            if a.startswith("on"):
+                errs.append("index.html: inline event handler attribute present")
+            if a == "style":
+                errs.append("index.html: inline style present")
+            if a in URL_ATTRS and LOCAL_ASSETS.get((name, a)) != v:
+                errs.append("index.html: URL-bearing attribute %s on <%s>" % (a, name))
+            compact = _WS_CTRL_RE.sub("", v).lower()
+            for scheme in ("javascript:", "vbscript:", "data:", "livescript:", "mocha:"):
+                if scheme in compact:
+                    errs.append("index.html: %s value present" % scheme)
+        if name == "style":
+            errs.append("index.html: inline style present")
+        if name == "meta" and "http-equiv" in amap:
+            equiv = _WS_CTRL_RE.sub("", amap["http-equiv"]).lower()
+            if equiv != "content-security-policy":
+                errs.append("index.html: http-equiv %r not allowed" % equiv[:32])
+            else:
+                csp_metas += 1
+                if (set(amap) == {"http-equiv", "content"} and amap["content"] == CSP and depth_head
+                        and not head_closed and not scripts and csp_metas == 1):
+                    csp_in_head_first = True
+        if name == "script":
+            scripts.append((attrs, body))
+    if csp_metas != 1 or not csp_in_head_first or not head_seen:
         errs.append("index.html: exact CSP meta tag missing or duplicated")
-    if "refresh" in html.lower():
-        errs.append("index.html: meta refresh present")
-    if INLINE_HANDLER_RE.search(html):
-        errs.append("index.html: inline event handler attribute present")
-    if re.search(r"(?i)<style\b|\sstyle\s*=", html):
-        errs.append("index.html: inline style present")
-    scripts = SCRIPT_TAG_RE.findall(html)
-    if len(scripts) != 1 or scripts[0][1].strip() or 'src="app.js"' not in scripts[0][0]:
+    if (len(scripts) != 1 or scripts[0][1] is None or scripts[0][1] != ""
+            or scripts[0][0] != [("src", "app.js"), ("defer", "")]):
         errs.append("index.html: exactly one external app.js script expected")
     return errs
 
 
-def check_content(files):
+def check_offline(files):
     errs = []
-    html = _texts(files).get("index.html", "")
+    views, verrs = _views(files)
+    errs += verrs
+    if _count_urls_views(views):
+        errs.append("external URL or host reference present")
+    for name, vs in sorted(views.items()):
+        seen = set()
+        for text in vs:
+            low = text.lower()
+            toks = BANNED + (BANNED_CSS if name.endswith(".css") else ())
+            for tok in toks:
+                if tok not in seen and tok in low:
+                    seen.add(tok)
+                    errs.append("%s: banned token %r" % (name, tok))
+    html_text = _texts(files).get("index.html", "")
+    if any("refresh" in t.lower() for t in views.get("index.html", [html_text])):
+        errs.append("index.html: meta refresh present")
+    errs += check_html(html_text)
+    return errs
+
+
+# ---------------------------------------------------------------- content and economics
+
+def _fmt(v, nd):
+    return format(float(v), ".%df" % nd)
+
+
+def expected_econ(cost_bytes):
+    """ECON literal the kit derives from static_cached_classical in the frozen cost summary."""
+    cost = json.loads(cost_bytes.decode("utf-8"))
+    arch = [a for a in cost["architectures"] if isinstance(a, dict) and a.get("key") == ECON_ARCH]
+    if len(arch) != 1:
+        raise ValueError("cost summary lacks %s" % ECON_ARCH)
+    a = arch[0]
+    asm = cost["assumptions"]
+    return {
+        "avg_donation_usd": _fmt(asm["avg_donation_usd"], 2),
+        "break_even_donors": "%d" % a["break_even_donors_no_match"],
+        "break_even_donors_with_match": "%d" % a["break_even_donors_with_match"],
+        "donors": "%d" % round(a["expected_donors"]),
+        "fees_usd": _fmt(a["donor_payment_processing_usd"], 2),
+        "fees_with_match_usd": _fmt(a["total_payment_processing_with_match_usd"], 2),
+        "gross_usd": _fmt(a["gross_donations_usd"], 2),
+        "gross_with_match_usd": _fmt(a["gross_fundraising_with_match_usd"], 2),
+        "hosting_usd": _fmt(a["monthly_hosting_usd"], 2),
+        "infra_total_usd": _fmt(a["monthly_infra_total_usd"], 2),
+        "margin_pct": _fmt(a["net_margin_donor_only_pct"], 1),
+        "margin_with_match_pct": _fmt(a["net_margin_with_match_pct"], 1),
+        "match_ratio_pct": "%d" % round(asm["sponsor_match_ratio"] * 100),
+        "match_usd": _fmt(a["sponsor_match_usd"], 2),
+        "net_usd": _fmt(a["net_to_shelters_donor_only_usd"], 2),
+        "net_with_match_usd": _fmt(a["net_to_shelters_with_match_usd"], 2),
+    }
+
+
+def check_econ(files, cost_bytes):
+    """The ECON literal in app.js must equal the figures derived from the frozen cost summary."""
+    js = _texts(files).get("app.js", "")
+    b = js.find(ECON_BEGIN)
+    e = js.find(ECON_END)
+    if b < 0 or e < 0 or js.count(ECON_BEGIN) != 1 or js.count(ECON_END) != 1 or e < b:
+        return ["app.js: ECON literal missing or duplicated"]
+    try:
+        got = json.loads(js[b + len(ECON_BEGIN):e])
+        want = expected_econ(cost_bytes)
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        return ["app.js: ECON literal or cost summary unreadable"]
+    if got != want:
+        diff = sorted(k for k in set(got) | set(want) if got.get(k) != want.get(k)) if isinstance(got, dict) \
+            else ["<not an object>"]
+        return ["app.js: ECON does not reconcile to cost summary: %s" % diff]
+    return []
+
+
+def check_content(files, cost_bytes=None):
+    """ROI tokens, awards, controls, locales and sections in index.html; with cost_bytes, also the app.js
+    ECON literal reconciled to the frozen cost summary."""
+    errs = []
+    html_text = _texts(files).get("index.html", "")
     for tok in ECON_TOKENS:
-        if tok not in html:
+        if tok not in html_text:
             errs.append("ROI panel missing %s" % tok)
     for award in AWARDS:
-        if ('<strong>%s</strong>' % award) not in html:
+        if ('<strong>%s</strong>' % award) not in html_text:
             errs.append("award map missing %s" % award)
     pos = -1
     for c in CONTROLS:
-        nxt = html.find('<li data-control="%s"' % c, pos + 1)
+        nxt = html_text.find('<li data-control="%s"' % c, pos + 1)
         if nxt <= pos:
             errs.append("anti-abuse control %s missing or out of order" % c)
             break
         pos = nxt
     for loc in ('data-locale="en"', 'data-locale="ms"', 'data-locale="zh-Hans"'):
-        if loc not in html:
+        if loc not in html_text:
             errs.append("language switch missing %s" % loc)
     for sec in ('id="poster"', 'id="enhance"', 'id="abuse"', 'id="roi"', 'id="awards"'):
-        if sec not in html:
+        if sec not in html_text:
             errs.append("section missing %s" % sec)
-    if html.count("[simulated]") < 11:
+    if html_text.count("[simulated]") < 11:
         errs.append("too few [simulated] labels")
+    if cost_bytes is not None:
+        errs += check_econ(files, cost_bytes)
     return errs
 
 
+# ---------------------------------------------------------------- privacy and training IDs
+
 def check_privacy(files):
     errs = []
-    for name, text in sorted(_texts(files).items()):
-        if EMAIL_RE.search(text):
-            errs.append("%s: email address present" % name)
-        if HOME_RE.search(text):
-            errs.append("%s: home path present" % name)
-        low = text.lower()
-        for tok in DENY_IDENTITY:
-            if tok in low:
+    views, verrs = _views(files)
+    errs += verrs
+    for name, vs in sorted(views.items()):
+        found = set()
+        for text in vs:
+            if "email" not in found and "@" in text and EMAIL_RE.search(text):
+                found.add("email")
+                errs.append("%s: email address present" % name)
+            if "home" not in found and HOME_RE.search(text):
+                found.add("home")
+                errs.append("%s: home path present" % name)
+            low = text.lower()
+            if "identity" not in found and any(tok in low for tok in DENY_IDENTITY):
+                found.add("identity")
                 errs.append("%s: denied identity token" % name)
-                break
     return errs
 
 
 def load_train_ids(train_csv):
+    """Return the set of PetID/RescuerID values; refuses symlinks, specials, missing columns and no rows."""
+    data = _read_regular(train_csv)
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise Refuse("train csv is not UTF-8")
     ids = set()
-    with open(train_csv, "r", encoding="utf-8", newline="") as fh:
-        rd = csv.DictReader(fh)
-        if not rd.fieldnames or "PetID" not in rd.fieldnames or "RescuerID" not in rd.fieldnames:
-            raise Refuse("train csv lacks PetID/RescuerID columns")
-        for row in rd:
-            for col in ("PetID", "RescuerID"):
-                v = (row.get(col) or "").strip()
-                if v:
-                    ids.add(v)
+    rows = 0
+    rd = csv.DictReader(io.StringIO(text, newline=""))
+    if not rd.fieldnames or "PetID" not in rd.fieldnames or "RescuerID" not in rd.fieldnames:
+        raise Refuse("train csv lacks PetID/RescuerID columns")
+    for row in rd:
+        rows += 1
+        for col in ("PetID", "RescuerID"):
+            v = (row.get(col) or "").strip()
+            if v:
+                ids.add(v)
+    if not rows or not ids:
+        raise Refuse("train csv has no ID rows")
     return ids
 
 
 def count_id_hits(files, ids):
-    blob = "\n".join(t for _, t in sorted(_texts(files).items()))
-    return sum(1 for i in ids if i in blob)
+    """Case-insensitive count of IDs present in any raw or decoded view of the bundle."""
+    views, _ = _views(files)
+    blob = "\n".join(t for _, vs in sorted(views.items()) for t in vs).lower()
+    return sum(1 for i in {x.lower() for x in ids if x} if i in blob)
 
+
+# ---------------------------------------------------------------- frozen surfaces and kit
 
 def check_frozen(comp=COMP):
     errs = []
     for rel, digest in sorted(FROZEN.items()):
-        p = Path(comp) / rel
-        if p.is_symlink() or not p.is_file() or sha256_bytes(p.read_bytes()) != digest:
+        try:
+            ok = sha256_bytes(_read_regular(Path(comp) / rel)) == digest
+        except Refuse:
+            ok = False
+        if not ok:
             errs.append("frozen file changed: %s" % rel)
-    v52 = Path(comp) / "web" / "v52"
-    present = sorted(x.name for x in v52.iterdir()) if v52.is_dir() else []
     expected = sorted(Path(r).name for r in FROZEN if r.startswith("web/v52/"))
-    if present != expected:
+    try:
+        ap, present = _list_dir(Path(comp) / "web" / "v52")
+        special = [x for x in present if not stat.S_ISREG(os.lstat(os.path.join(ap, x)).st_mode)]
+    except (Refuse, OSError):
+        present, special = [], ["?"]
+    if present != expected or special:
         errs.append("web/v52 file set changed")
     return errs
 
 
+_SUMS_LINE_RE = re.compile(r"[0-9a-f]{64}  [A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}")
+
+
 def verify_kit_dir(kit_dir):
-    kit_dir = Path(kit_dir)
-    sums = kit_dir / "SHA256SUMS"
-    if not sums.is_file() or sha256_bytes(sums.read_bytes()) != KIT_SHA256SUMS:
+    """Verify the sealed kit dir and return {name: bytes} of its exact, regular, non-symlinked files."""
+    ap, names = _list_dir(kit_dir)
+    sums = _read_regular(os.path.join(ap, "SHA256SUMS"), 4096)
+    if sha256_bytes(sums) != KIT_SHA256SUMS:
         raise Refuse("kit SHA256SUMS pin mismatch")
-    for line in sums.read_text(encoding="ascii").splitlines():
+    text = sums.decode("ascii")
+    if not text.endswith("\n"):
+        raise Refuse("kit SHA256SUMS framing")
+    entries = {}
+    for line in text[:-1].split("\n"):
+        if not _SUMS_LINE_RE.fullmatch(line):
+            raise Refuse("kit SHA256SUMS line malformed")
         digest, name = line.split("  ", 1)
-        if sha256_bytes((kit_dir / name).read_bytes()) != digest:
+        if name in entries or name == "SHA256SUMS":
+            raise Refuse("kit SHA256SUMS duplicate entry")
+        entries[name] = digest
+    if KIT_SCRIPT not in entries or set(names) != set(entries) | {"SHA256SUMS"}:
+        raise Refuse("kit dir file set mismatch")
+    blobs = {"SHA256SUMS": sums}
+    for name, digest in sorted(entries.items()):
+        data = _read_regular(os.path.join(ap, name))
+        if sha256_bytes(data) != digest:
             raise Refuse("kit file %s fails SHA256SUMS" % name)
+        blobs[name] = data
+    return blobs
 
 
 def regenerate(kit_dir, cost_path, python=None):
-    """Run the sealed kit build into a private temp dir outside the repo and return {name: bytes}."""
-    verify_kit_dir(kit_dir)
-    tmp = tempfile.mkdtemp(prefix="v54regen.")
+    """Copy the verified kit and pinned cost summary into a private temp dir, build there, return bytes."""
+    blobs = verify_kit_dir(kit_dir)
+    cost = _read_regular(cost_path)
+    if sha256_bytes(cost) != FROZEN[COST_REL]:
+        raise Refuse("cost summary pin mismatch")
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="v54regen."))
     try:
+        kdir = os.path.join(tmp, "kit")
+        os.mkdir(kdir, 0o700)
+        for name, data in sorted(blobs.items()):
+            with open(os.path.join(kdir, name), "xb") as fh:
+                fh.write(data)
+        cpath = os.path.join(tmp, "cost_summary.json")
+        with open(cpath, "xb") as fh:
+            fh.write(cost)
         out = os.path.join(tmp, "out")
         env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.run([python or sys.executable, "-I", "-B", "-W", "error",
-                               str(Path(kit_dir) / KIT_SCRIPT), "build-ux-bundle",
-                               "--cost-json", str(cost_path), "--out", out],
+                               os.path.join(kdir, KIT_SCRIPT), "build-ux-bundle",
+                               "--cost-json", cpath, "--out", out],
                               cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
         if proc.returncode != 0:
             raise Refuse("kit build failed rc=%d" % proc.returncode)
@@ -316,27 +804,37 @@ def regenerate(kit_dir, cost_path, python=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _opt_path(value, flag):
+    if value is None:
+        return None
+    if not isinstance(value, (str, os.PathLike)) or not str(value).strip():
+        raise Refuse("%s must not be empty" % flag)
+    return value
+
+
 def run_check(comp=COMP, train_csv=None, kit_dir=None):
+    train_csv = _opt_path(train_csv, "--train-csv")
+    kit_dir = _opt_path(kit_dir, "--kit")
     comp = Path(comp)
     files = read_bundle(comp / BUNDLE_REL)
-    cost_bytes = (comp / COST_REL).read_bytes()
+    cost_bytes = _read_regular(comp / COST_REL)
     report = {"bundle": BUNDLE_REL, "kit": KIT_NAME, "kit_version": KIT_VERSION, "identity": "luohu-arch"}
     errs = []
     errs += check_files(files)
     errs += check_manifest(files, cost_bytes)
     errs += check_offline(files)
-    errs += check_content(files)
+    errs += check_content(files, cost_bytes)
     errs += check_privacy(files)
     errs += check_frozen(comp)
     report["external_urls"] = count_external_urls(files)
-    if train_csv:
+    if train_csv is not None:
         ids = load_train_ids(train_csv)
         hits = count_id_hits(files, ids)
         report["train_ids_scanned"] = len(ids)
         report["train_id_hits"] = hits
         if hits:
             errs.append("training ID leak: %d" % hits)
-    if kit_dir:
+    if kit_dir is not None:
         regen = regenerate(kit_dir, comp / COST_REL)
         same = regen == files
         report["regen_byte_identical"] = same
@@ -359,7 +857,11 @@ def main(argv=None):
         if key not in opts or not rest or opts[key] is not None:
             sys.stderr.write("REFUSED: bad argument\n")
             return 2
-        opts[key] = rest.pop(0)
+        val = rest.pop(0)
+        if not val.strip():
+            sys.stderr.write("REFUSED: %s must not be empty\n" % key)
+            return 2
+        opts[key] = val
     try:
         rep = run_check(train_csv=opts["--train-csv"], kit_dir=opts["--kit"])
     except (Refuse, OSError, ValueError) as exc:
