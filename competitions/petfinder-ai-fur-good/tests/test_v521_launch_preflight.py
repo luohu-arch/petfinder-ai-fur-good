@@ -883,6 +883,296 @@ class TestV522P0(unittest.TestCase):
             self.assertLess(best, 25.0, (text[:12], best))
 
 
+def _arch(c):
+    return [a for a in c["architectures"] if a["key"] == L.COST_TARGET_KEY][0]
+
+
+_H8 = "## 8. Money flow and abuse controls\n"
+_N72 = 72 * 1024
+# Item 562 R0 I-1 / N-1: the 8 adversarial 72 KiB draft:p0 inputs (R0 measured 27-106 ms).
+P0_ADVERSARIAL_72K = (
+    ("root fdfa + e0301", "\ufdfa" * (_N72 // 3 - 3) + "e\u0301"),
+    ("sec 8 fdfa200b row", _H8 + "| a | b | c |\n|---|---|---|\n| " + "\ufdfa\u200b" * (_N72 // 6 - 50)
+     + " | x | y |\n"),
+    ("sec 7 | fdfa | 0 | rows", "## 7. Cost, speed and reproducibility\n" + "| \ufdfa | 0 |\n" * (_N72 // 12)),
+    ("sec 9 prem fdfa + e0301", "## 9. Award map\n| Award | Why | Ev |\n|---|---|---|\n| Premium Feature Award | "
+     + "\ufdfa" * (_N72 // 3 - 60) + "e\u0301 | x |\n"),
+    ("sec 8 | fdfa | a | b | rows", _H8 + "| \ufdfa | a | b |\n" * (_N72 // 18)),
+    ("sec 8 body fdfa + e0301", _H8 + "\ufdfa" * (_N72 // 3 - 30) + "e\u0301\n"),
+    ("10,532 ## fdfa headings", "## \ufdfa\n" * 10532),
+    ("sec 8 row fdfa + e0301", _H8 + "| a | b | c |\n|---|---|---|\n| " + "\ufdfa" * (_N72 // 3 - 80)
+     + "e\u0301 | x | y |\n"),
+)
+
+
+class TestDelta1V522(unittest.TestCase):
+    """Item 562 R0 (PASS_WITH_FIXES / NO-GO 0B/5I/3N): I-1..I-5, N-1 and N-3 regressions."""
+
+    def p0(self, text=None, cost=None):
+        return L.check_p0_text(DRAFT if text is None else text, COST if cost is None else cost)
+
+    def assert_p0_fail(self, text=None, cost=None, needle=None):
+        probs = self.p0(text, cost)
+        self.assertTrue(probs, "expected a P0 problem")
+        if needle is not None:
+            self.assertTrue(any(needle in p for p in probs), probs)
+
+    def mutate(self, old, new):
+        self.assertEqual(DRAFT.count(old), 1, old)
+        return DRAFT.replace(old, new, 1)
+
+    # --- R0 NO-GO commit refused
+
+    def test_r0_commit_refused(self):
+        self.assertIn("a9eecb6349b0", L.REFUSED_COMMITS)
+        rc, out, _ = _run(["pins"])
+        self.assertEqual(rc, 0)
+        self.assertIn("a9eecb6349b0", json.loads(out)["refused_commits"])
+        for commit in ("a9eecb6349b0", "a9eecb6349b0beb24fcc1c3eaaf62ada33c9b55e", "a9eecb6000000"):
+            args = L.build_parser().parse_args(["preflight", "--repo-root", "/x", "--render-dir", "/y"]
+                                               + GATES[:-1] + [commit])
+            self.assertTrue(any("code commit" in g for g in L.gate_problems(args, L.GATE_READY)), commit)
+
+    # --- I-1 single fold, linear time (N-1: the adversarial probes)
+
+    def test_72kib_p0_adversarial_timing(self):
+        import time
+        L.fold("\ufdfa e\u0301")  # build the composition table outside the timed calls
+        for name, text in P0_ADVERSARIAL_72K:
+            self.assertGreaterEqual(len(text.encode("utf-8")), 64 * 1024, name)
+            self.assertTrue(L.check_p0_text(text, COST), name)
+            best = None
+            for _ in range(5):
+                t0 = time.process_time()
+                L.check_p0_text(text, COST)
+                dt = (time.process_time() - t0) * 1000.0
+                best = dt if best is None else min(best, dt)
+            self.assertLess(best, 25.0, (name, best))
+
+    def test_fold_72kib_combining_runs(self):
+        import time
+        for text in ("\ufdfa e\u0301" * (_N72 // 7), "a\u0301" * (_N72 // 3), "\u0301" * (_N72 // 2),
+                     "\uac00\u11a8" * (_N72 // 6), "\ufdfa" * (_N72 // 3 - 80) + "e\u0301 | x | y |"):
+            best = None
+            for _ in range(5):
+                t0 = time.process_time()
+                L.fold(text)
+                dt = (time.process_time() - t0) * 1000.0
+                best = dt if best is None else min(best, dt)
+            self.assertLess(best, 25.0, (text[:3], best))
+
+    def test_fold_runs_equivalent(self):
+        for s in ("\ufdfae\u0301", "e\u0301\ufdfa", "x\u0323\u0301y\u0301", "\uac00\u11a8\u1100\u1161",
+                  "\u0f73\u0f71\u0f72", "\u0344a\u0344", "\u1e9b\u0323\ufdfa\u0301", "a\u0301\u0301\u0327b",
+                  "\n\u0301\n", "\u00e9\u0323", "\u212b\u0323", "\u0b47\u0b3e\u0b57", "x\u200b\u0301y"):
+            self.assertEqual(L.fold(s), _fold_reference(s), repr(s))
+
+    def test_fold_lines_structure(self):
+        import random
+        rnd = random.Random(562)
+        pool = ["a", "B", " ", "\t", "\n", "\r", "\u0301", "\u0323", "\ufdfa", "\u200b", "\u00a0", "\u2014", "|",
+                "\uff5c", "\uac00", "\u11a8", "\u1161", "\u0b3e", "#", "\u0130", "\u03a3"]
+        for _ in range(800):
+            s = "".join(rnd.choice(pool) for _ in range(rnd.randint(0, 30)))
+            fl = L.fold_lines(s)
+            self.assertEqual(fl.count("\n"), s.count("\n"), repr(s))
+            self.assertEqual(L._collapse(fl), L.fold(s), repr(s))
+            self.assertEqual(L.fold(s), _fold_reference(s), repr(s))
+            for raw, fline in zip(s.split("\n"), fl.split("\n")):
+                self.assertEqual(fline, L.fold_lines(raw), repr(s))
+
+    def test_collapse_matches_space_regex(self):
+        for s in ("", " ", "  ", "a \t\r\n b", " " * 1000, "\n\n", "a\tb", "x  y   z", "\t \t", "\u3000  a"):
+            self.assertEqual(L._collapse(s), L._SPACE_RE.sub(" ", s), repr(s))
+
+    # --- I-2 left boundary and the [simulated] status of the 1,000 MAU row and the prose
+
+    def test_left_boundary_mutations(self):
+        for old, new in (("25 donors", "125 donors"), ("94.1%", "194.1%"), ("15%", "115%"), ("94.4%", "194.4%"),
+                         ("$282.30", "-$282.30"), ("$325.69", "-$325.69"), ("$16.20", "-$16.20")):
+            bad = DRAFT.replace(old, new, 1)
+            self.assertNotEqual(bad, DRAFT)
+            self.assert_p0_fail(bad, needle="cost-model figure")
+
+    def test_has_token_boundaries(self):
+        ht = L._has_token
+        self.assertTrue(ht("x 25 donors y", "25 donors"))
+        self.assertFalse(ht("x 125 donors y", "25 donors"))
+        self.assertFalse(ht("x -25 donors y", "25 donors"))
+        self.assertFalse(ht("x 1.25 donors y", "25 donors"))
+        self.assertFalse(ht("x 1,25 donors y", "25 donors"))
+        self.assertTrue(ht("(94.1% margin)", "94.1%"))
+        self.assertFalse(ht("194.1% and 94.15%", "94.1%"))
+        self.assertTrue(ht("x 194.1% then (94.1%)", "94.1%"))
+        self.assertTrue(ht("$282.30 net", "$282.30"))
+        self.assertFalse(ht("-$282.30 net", "$282.30"))
+        self.assertTrue(ht("-$282.30 or $282.30", "$282.30"))
+        self.assertTrue(ht("break-even at 1 donor", "break-even at 1 donor"))
+        self.assertFalse(ht("", "15%"))
+        self.assertFalse(ht("15%", ""))
+
+    def test_mau_row_status_simulated(self):
+        bad = self.mutate("With the match: $325.69 net (94.4%) | [simulated] |",
+                          "With the match: $325.69 net (94.4%) | Real; live |")
+        self.assert_p0_fail(bad, needle="1,000 MAU economics row")
+
+    def test_prose_disclosure_simulated(self):
+        bad = self.mutate("Every money figure is a [simulated] assumption",
+                          "Every money figure is a verified assumption")
+        self.assert_p0_fail(bad, needle="prose after the money flow table")
+
+    # --- I-3 cost_facts: no ZeroDivisionError, MAU 1,000, fees and break-even reconcile
+
+    def cost_with(self, arch=None, asm=None):
+        c = copy.deepcopy(COST)
+        _arch(c).update(arch or {})
+        c["assumptions"].update(asm or {})
+        return c
+
+    def test_cost_facts_never_raises(self):
+        for arch, asm in (({"mau": 0}, None), ({"mau": 0.0}, None), (None, {"mau": 0}),
+                          ({"gross_donations_usd": 0.0, "expected_donors": 0.0}, {"donor_conversion_rate": 0.0}),
+                          ({"sponsor_match_usd": -300.0}, {"sponsor_match_ratio": -1.0}),
+                          (None, {"avg_donation_usd": 0.0}), ({"monthly_hosting_usd": -1.5,
+                                                               "monthly_infra_total_usd": -1.5}, None),
+                          (None, {"payment_fee_rate": 1.0}), (None, {"payment_fee_fixed_usd": 50.0}),
+                          ({"donor_payment_processing_usd": -1.0}, None), ({"gross_donations_usd": 1e300}, None),
+                          ({"break_even_donors_no_match": 10 ** 400}, None), (None, {"payment_fee_rate": -0.1})):
+            c = self.cost_with(arch, asm)
+            probs, tokens, per_1k = L.cost_facts(c)
+            self.assertTrue(probs, (arch, asm))
+            self.assertTrue(self.p0(cost=c), (arch, asm))
+
+    def test_cost_facts_mau_1000(self):
+        self.assertTrue(L.cost_facts(self.cost_with(None, {"mau": 500}))[0])
+        half = self.cost_with({"mau": 500, "expected_donors": 12.5, "gross_donations_usd": 150.0,
+                               "donor_payment_processing_usd": 8.1, "monthly_hosting_usd": 0.75,
+                               "monthly_infra_total_usd": 0.75}, {"mau": 500})
+        probs = L.cost_facts(half)[0]
+        self.assertTrue(any("MAU must be 1000" in p for p in probs), probs)
+        c = copy.deepcopy(COST)
+        del c["assumptions"]["mau"]
+        self.assertTrue(L.cost_facts(c)[0])
+
+    def test_cost_facts_break_even(self):
+        for be in (1.9, -5, 2, 0, True, "1", None):
+            probs = L.cost_facts(self.cost_with({"break_even_donors_no_match": be}))[0]
+            self.assertTrue(probs, repr(be))
+
+    def test_cost_facts_fee_reconciliation(self):
+        probs = L.cost_facts(self.cost_with({"donor_payment_processing_usd": 0.0,
+                                             "net_to_shelters_donor_only_usd": 298.5,
+                                             "net_margin_donor_only_pct": 99.5}))[0]
+        self.assertTrue(any("donor payment processing" in p for p in probs), probs)
+        probs = L.cost_facts(self.cost_with({"total_payment_processing_with_match_usd": 16.2,
+                                             "net_to_shelters_with_match_usd": 327.3,
+                                             "net_margin_with_match_pct": 94.9}))[0]
+        self.assertTrue(any("processing with match" in p for p in probs), probs)
+        for asm in ({"payment_fee_rate": 0.035}, {"payment_fee_fixed_usd": 0.5}):
+            self.assertTrue(L.cost_facts(self.cost_with(None, asm))[0], asm)
+        for k in ("payment_fee_rate", "payment_fee_fixed_usd"):
+            c = copy.deepcopy(COST)
+            del c["assumptions"][k]
+            self.assertTrue(L.cost_facts(c)[0], k)
+
+    def test_main_reports_cost_arithmetic_cleanly(self):
+        with tempfile.TemporaryDirectory(prefix="v522d1") as tmp:
+            root = os.path.join(tmp, "comp")
+            os.makedirs(os.path.join(root, "writeup"))
+            os.makedirs(os.path.join(root, "web", "data"))
+            rdir = os.path.join(tmp, "render")
+            os.mkdir(rdir)
+            shutil.copyfile(str(COMP / L.DRAFT_PATH), os.path.join(root, L.DRAFT_PATH))
+            c = self.cost_with({"mau": 0})
+            with open(os.path.join(root, L.COST_PATH), "w", encoding="utf-8") as f:
+                json.dump(c, f)
+            rc, out, err = _run(["preflight", "--repo-root", root, "--render-dir", rdir])
+        self.assertEqual(rc, 1, err)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("draft:p0", json.loads(out)["failed"])
+
+    # --- I-4 one table per section, section 7 header, section 9 column count
+
+    def test_second_tables_refused(self):
+        for sec, extra in (("9. Award map",
+                            "\n| Extra Track | Desc | s1 |\n|---|---|---|\n| Secret Award | Bonus | s1 |\n"),
+                           ("7. Cost, speed", "\n| Alt Hosting | USD |\n|---|---:|\n| GPU Cluster | 450.00 |\n"),
+                           ("8. Money flow", "\n| Extra | x | y |\n|---|---|---|\n| a | b | c |\n")):
+            s = _section(DRAFT, sec)
+            self.assert_p0_fail(DRAFT.replace(s, s.rstrip("\n") + "\n" + extra + "\n"), needle="exactly one table")
+
+    def test_cost_header_units(self):
+        head = "| Hosting line (1,000 MAU, one month) | USD |"
+        bad = self.mutate(head, "| Hosting line (10,000 MAU, one year) | MYR |")
+        self.assert_p0_fail(bad, needle="cost table header")
+        self.assert_p0_fail(self.mutate(head, head + " x |"), needle="cost table header")
+
+    def test_award_column_count(self):
+        i = DRAFT.index("| Main |")
+        j = DRAFT.index("\n", i)
+        self.assert_p0_fail(DRAFT[:i] + "| Main |" + DRAFT[j:], needle="award map")
+        self.assert_p0_fail(DRAFT[:i] + "| Main | | \u00a71\u2013\u00a78 |" + DRAFT[j:], needle="award map")
+        self.assert_p0_fail(DRAFT[:i] + "| Main | a | b | c |" + DRAFT[j:], needle="award map")
+
+    def test_empty_cells_refused(self):
+        self.assert_p0_fail(self.mutate("| GitHub Pages (live today) | 0 |", "| GitHub Pages (live today) |  |"),
+                            needle="3 rows")
+        self.assert_p0_fail(self.mutate("| Similar-text duplicate flag; QR plate and WhatsApp link carry text only, "
+                                        "no payment payload | Shipped |",
+                                        "| Similar-text duplicate flag; QR plate and WhatsApp link carry text only, "
+                                        "no payment payload | ** |"), needle="non-empty")
+
+    def test_pipe_lookalike_cell(self):
+        bad = self.mutate("| Sponsor match |", "| Sponsor \uff5c match |")
+        self.assert_p0_fail(bad, needle="changes under folding")
+
+    # --- I-5 banned track and per-1,000 variants
+
+    def test_banned_track_variants(self):
+        for name in ("Grand/overall", "Budget/low cost", "Community/local impact", "Prize track", "Responsible-AI",
+                     "Responsible\u2014AI", "Reproducibility & open", "Reproducibility and open", "Prize tracks",
+                     "Budget\u2013low-cost", "Community & local & impact", "Open-track", "ResponsibleAI",
+                     "Grand\u00a0/\u00a0Overall", "Responsible\u200b AI"):
+            self.assert_p0_fail(DRAFT + "\n" + name + "\n", needle="does not exist")
+        for label in L.BANNED_TRACKS:
+            self.assertFalse(any(r.search(L.fold(DRAFT)) for r in L._BANNED_RES), label)
+
+    def test_per_1000_variants(self):
+        for s in ("Hosting is $1.50 per 1000 monthly users.", "Hosting is USD 1.50 per 1,000 monthly users.",
+                  "Hosting is $1.50 / 1,000 MAU.", "Hosting is $1.50 per 1k MAU.", "Hosting is $1.50/1k MAU.",
+                  "Hosting is \uff041.50 per 1,000 users."):
+            self.assert_p0_fail(DRAFT + "\n" + s + "\n", needle="per-1,000")
+        self.assertEqual([m.group(1) for m in L._PER_1000_RE.finditer(L.fold(DRAFT))], ["0.0847"])
+        self.assertEqual(self.p0(DRAFT + "\n$0.0847 per 1k users.\n"), [])
+
+    def test_72kib_banned_and_per_1000_timing(self):
+        import time
+        for text in (("responsible" + "/" * 50) * (_N72 // 61), "responsible and " * (_N72 // 16),
+                     "$" + "1" * (_N72 - 1), ("usd " + "1," * 40 + " per ") * (_N72 // 90), "prize " * (_N72 // 6)):
+            best = None
+            for _ in range(5):
+                t0 = time.process_time()
+                L.check_p0_text(text, COST)
+                dt = (time.process_time() - t0) * 1000.0
+                best = dt if best is None else min(best, dt)
+            self.assertLess(best, 25.0, (text[:12], best))
+
+    # --- N-3 signed money
+
+    def test_money_sign(self):
+        self.assertEqual(L._money(-12.5), "-$12.50")
+        self.assertEqual(L._money(-12), "-$12")
+        self.assertEqual(L._money(-0.05), "-$0.05")
+        self.assertEqual(L._money(12.5), "$12.50")
+        self.assertEqual(L._money(300), "$300")
+        self.assertEqual(L._money(16.2), "$16.20")
+        self.assertEqual(L._money(0), "$0")
+
+    def test_real_surfaces_still_clean(self):
+        self.assertEqual(self.p0(), [])
+        self.assertEqual(L.cost_facts(COST)[0], [])
+
+
 @unittest.skipUnless(os.environ.get("V521_RENDER_DIR"), "real render folder not given (V521_RENDER_DIR)")
 class TestRealRender(unittest.TestCase):
     def test_real_render_hold_then_go(self):

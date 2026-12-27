@@ -10,12 +10,14 @@ It reads, and never writes, the v5.2.1 launch surfaces and checks that they agre
                 that names v5.3 also says "0 export bytes" (no other export byte count) and none calls it
                 shipped or on.
   p0            v5.2.2 P0 (Item 560): web/data/cost_summary.json is byte-pinned and its target architecture must
-                reconcile (donors, gross, fees, hosting, net, margin, match); the draft's section 8 is a 5-row money
-                flow and abuse table quoting those figures, labelling the sponsor match [simulated] and naming the
-                three abuse controls (B-1); section 9 maps only to Main, Budget Deployment, Community Engagement and
-                Premium Feature Award, and no non-existent track is named anywhere (I-1); section 7 has the 3-row
-                cost table (GitHub Pages 0, paid CDN 0.0847, cost_summary.json 1.50) and says the margin uses the
-                $1.50 line (I-2).
+                reconcile (MAU 1,000, donors, gross, fee rate and fixed fee, break-even, hosting, net, margin,
+                match; every divisor positive); the draft's section 8 is its only table, a 5-row money flow and
+                abuse table quoting those figures as whole numbers, labelling the sponsor match and the 1,000 MAU
+                row [simulated] (and the prose after it) and naming the three abuse controls (B-1); section 9 holds
+                one 3-column table mapping only to Main, Budget Deployment, Community Engagement and Premium Feature
+                Award, and no non-existent track is named anywhere in any punctuation (I-1); section 7 holds one
+                (1,000 MAU, USD) table with the 3 rows (GitHub Pages 0, paid CDN 0.0847, cost_summary.json 1.50),
+                says the margin uses the $1.50 line and no other dollar figure per 1,000 users appears (I-2).
   card          docs/v521_launch_card.md is byte-pinned; each superseded value follows the word "superseded"
                 (never negated: "not superseded" fails); v5.3 appears only as held back with 0 export bytes
                 and no other export byte count; "Pages /v52/ green" is a hard gate.
@@ -116,6 +118,8 @@ REFUSED_COMMITS = (
     "fbcc0a9a7945",
     # v5.2.2 branch base: its Writeup draft (3a222087eca2) is superseded by the P0 successor
     "50f6e47e07eb",
+    # v5.2.2 P0 commit with an R0 NO-GO (Item 562: draft:p0 verifier hardening required)
+    "a9eecb6349b0",
 )
 # A candidate sharing this many leading hex digits with a refused commit is refused too (git short-hash length).
 REFUSED_PREFIX = 7
@@ -161,14 +165,27 @@ MONEY_TERMS = ("existing payment page", "never passes through the app", "sponsor
 # I-1: only the real cash awards, in this order; the Premium Feature row names shipped vs simulated scope.
 AWARDS = ("Main", "Budget Deployment", "Community Engagement", "Premium Feature Award")
 PREMIUM_TERMS = ("shipped", "rm_sponsorship", "[simulated]")
-# Tracks that do not exist (and the old prize-track labels); none may appear anywhere in the folded draft.
-BANNED_TRACKS = ("responsible ai", "reproducibility / open", "reproducibility/open", "grand / overall",
-                 "budget / low cost", "community / local impact", "prize-track", "open track")
+# Tracks that do not exist (and the old prize-track labels); none may appear anywhere in the folded draft. Each
+# label is matched with any run of space, slash, hyphen/dash (folded to '-'), ampersand, plus, underscore or the
+# word "and" between its words ("Grand/overall", "Responsible-AI", "Reproducibility & open", "Prize track").
+BANNED_TRACKS = ("responsible ai", "reproducibility / open", "grand / overall", "budget / low cost",
+                 "community / local impact", "prize track", "open track")
+_BANNED_SEP = r"(?:[\s/&+_\\-]|\band\b)*"
+_BANNED_RES = tuple(re.compile(_BANNED_SEP.join(re.escape(w) for w in label.replace("/", " ").split()))
+                    for label in BANNED_TRACKS)
+_BANNED_ANY_RE = re.compile("|".join(r.pattern for r in _BANNED_RES))
 # I-2: one cost source, three rows (label term, USD value as written), and the sentence naming the margin driver.
 COST_ROWS = (("github pages", "0"), ("paid cdn", "0.0847"), ("cost_summary.json", "1.50"))
 COST_DRIVER = "the margin in section 8 uses the conservative $1.50 budget line"
-_PER_1000_RE = re.compile(r"\$([0-9][0-9.,]*) per 1,000")
+COST_HEADER_UNIT = "usd"
+COST_HEADER_SCOPE = "1,000 mau"
+MONEY_MAU_ROW = "1,000 mau"
+COST_MAU = 1000
+# Every dollar figure quoted per 1,000 users ($x per 1,000 / per 1000 / per 1k / / 1,000, or USD x per ...).
+_PER_1000_RE = re.compile(r"(?:\$|usd\s+)([0-9][0-9.,]*)\s*(?:per|/)\s*(?:1,?000|1k)\b")
 _TABLE_RULE_RE = re.compile(r"\A\|[ :|-]*\Z")
+# Cost model numbers above this magnitude are refused before any arithmetic (no overflow in round/ceil).
+COST_MAX_ABS = 1e9
 
 
 class Unsafe(Exception):
@@ -178,6 +195,15 @@ class Unsafe(Exception):
 _ASCII_INVISIBLE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
 _DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
 _SPACE_RE = re.compile(r"[ \t\n\r]{2,}|[\t\n\r]")
+
+
+def _collapse(t):
+    """_SPACE_RE.sub(" ", t) (every run of space, tab, CR or LF becomes one space) with str.replace only: no regex
+    attempt at each single space of a long (NFKC-expanded) text; a run of k spaces needs log2(k) halving passes."""
+    t = t.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    while "  " in t:
+        t = t.replace("  ", " ")
+    return t
 
 
 _SECONDS = []
@@ -198,32 +224,64 @@ def _composition_seconds():
     return _SECONDS[0]
 
 
+def _nfkc_runs(text, chars):
+    """NFKC of text with unicodedata.normalize applied only to the runs that need it.
+
+    A character is "joining" when the first piece of its NFKD can reorder (non-zero combining class) or compose
+    backwards (the second half of a canonical pair). Every other character starts with a starter that nothing before
+    it can reach, so NFKC splits in front of it. Each maximal run of joining characters, together with the one
+    character before it (whose last starter the run may compose with), is normalized as a unit; everything else is
+    the plain per-character mapping applied by str.translate. Equal runs are normalized once."""
+    seconds = _composition_seconds()
+    joining = set()
+    for c in chars:
+        first = unicodedata.normalize("NFKD", c)[0] if unicodedata.decomposition(c) else c
+        if unicodedata.combining(first) or first in seconds:
+            joining.add(c)
+    table = {ord(c): unicodedata.normalize("NFKC", c) for c in chars if c not in joining}
+    if not joining:
+        return text.translate(table)
+    cls = "".join(re.escape(c) for c in sorted(joining))
+    out, last, memo = [], 0, {}
+    for m in re.finditer("[^%s]?[%s]+" % (cls, cls), text):
+        if m.start() > last:
+            out.append(text[last:m.start()].translate(table))
+        run = m.group()
+        norm = memo.get(run)
+        if norm is None:
+            norm = memo[run] = unicodedata.normalize("NFKC", run)
+        out.append(norm)
+        last = m.end()
+    out.append(text[last:].translate(table))
+    return "".join(out)
+
+
+def fold_lines(text):
+    """fold() without the whitespace collapse: line breaks (and so the line count) are kept, each line folded.
+
+    fold(text) == _collapse(fold_lines(text)): NFKC never creates or removes a line feed, and a line
+    feed is a starter that nothing composes with, so line i of fold_lines(text) is fold_lines(line i)."""
+    if text.isascii():
+        return _ASCII_INVISIBLE_RE.sub("", text).lower()
+    chars = set(text)
+    pieces = set(unicodedata.normalize("NFKD", "".join(chars)))
+    t = text if unicodedata.is_normalized("NFKC", text) else _nfkc_runs(text, chars)
+    cand = chars | pieces
+    bad = sorted(c for c in cand if c not in "\t\n\r" and unicodedata.category(c) in _INVISIBLE)
+    if bad:
+        t = re.sub("[%s]+" % "".join(re.escape(c) for c in bad), "", t)
+    return _DASH_RE.sub("-", t).lower()
+
+
 def fold(text):
     """NFKC, invisible characters removed, dash look-alikes folded, whitespace collapsed, lower case.
 
-    No per-character Python loop over the (up to 18x NFKC-expanded) text. ASCII text skips NFKC. When no NFKD piece
-    of any distinct input character can reorder (combining class 0) or compose (not the second half of a canonical
-    pair), NFKC is the plain per-character mapping, applied by one str.translate built from the distinct characters;
-    otherwise unicodedata.normalize runs once. Invisible characters are looked up only among the distinct input
-    characters and their NFKD pieces (a composite built by NFKC is never Cf/Cc/Zl/Zp) and removed by one class."""
-    if text.isascii():
-        t = _ASCII_INVISIBLE_RE.sub("", text)
-    else:
-        chars = set(text)
-        pieces = set(unicodedata.normalize("NFKD", "".join(chars)))
-        if unicodedata.is_normalized("NFKC", text):
-            t = text
-        elif any(unicodedata.combining(c) or c in _composition_seconds() for c in pieces):
-            t = unicodedata.normalize("NFKC", text)
-        else:
-            t = text.translate({ord(c): unicodedata.normalize("NFKC", c) for c in chars})
-        cand = chars | pieces
-        bad = sorted(c for c in cand if c not in "\t\n\r" and unicodedata.category(c) in _INVISIBLE)
-        if bad:
-            t = re.sub("[%s]+" % "".join(re.escape(c) for c in bad), "", t)
-        t = _DASH_RE.sub("-", t)
-    # NFKC already maps U+00A0 to a space; tabs and line breaks become one space, space runs collapse to one.
-    return _SPACE_RE.sub(" ", t).lower()
+    No per-character Python loop over the (up to 18x NFKC-expanded) text and no whole-text normalize: ASCII text
+    skips NFKC, already-NFKC text is kept, otherwise _nfkc_runs maps per character with one str.translate and
+    normalizes only the short runs that can reorder or compose. Invisible characters are looked up only among the
+    distinct input characters and their NFKD pieces (a composite built by NFKC is never Cf/Cc/Zl/Zp) and removed by
+    one class. NFKC already maps U+00A0 to a space; tabs and line breaks become one space, space runs collapse."""
+    return _collapse(fold_lines(text))
 
 
 def _read_regular(path, limit):
@@ -310,9 +368,11 @@ def _v53_export_problems(fl, i):
 
 
 def _money(v):
-    """USD as the Writeup writes it: whole dollars without cents ($300), otherwise two decimals ($16.20)."""
+    """USD as the Writeup writes it: whole dollars without cents ($300), otherwise two decimals ($16.20); a negative
+    amount keeps its sign in front (-$12.50, never $-13.50 from floor division)."""
     cents = int(round(v * 100))
-    return "$%d" % (cents // 100) if cents % 100 == 0 else "$%d.%02d" % (cents // 100, cents % 100)
+    sign, c = ("-" if cents < 0 else ""), abs(cents)
+    return "%s$%d" % (sign, c // 100) if c % 100 == 0 else "%s$%d.%02d" % (sign, c // 100, c % 100)
 
 
 def _pct(v):
@@ -320,7 +380,13 @@ def _pct(v):
 
 
 def _num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A finite int or float (not bool); an int too large for a float is not a number here (no OverflowError)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def cost_facts(cost):
@@ -340,18 +406,55 @@ def cost_facts(cost):
             "monthly_infra_total_usd", "infra_cost_per_1k_mau_usd", "net_to_shelters_donor_only_usd",
             "net_margin_donor_only_pct", "break_even_donors_no_match", "sponsor_match_usd",
             "total_payment_processing_with_match_usd", "net_to_shelters_with_match_usd", "net_margin_with_match_pct")
-    akeys = ("donor_conversion_rate", "avg_donation_usd", "sponsor_match_ratio")
+    akeys = ("mau", "donor_conversion_rate", "avg_donation_usd", "sponsor_match_ratio", "payment_fee_rate",
+             "payment_fee_fixed_usd")
     if not all(_num(a.get(k)) for k in keys) or not all(_num(asm.get(k)) for k in akeys):
         return ["cost summary has a missing or non-finite number"], (), None
+    if any(abs(a[k]) > COST_MAX_ABS for k in keys) or any(abs(asm[k]) > COST_MAX_ABS for k in akeys):
+        return ["cost summary has a number out of range"], (), None
+    # Guards before any division: the section 8 row is "1,000 MAU, one month" and every divisor is positive.
+    pre = []
+    if a["mau"] != COST_MAU or asm["mau"] != COST_MAU:
+        pre.append("cost summary MAU must be %d in the target architecture and the assumptions" % COST_MAU)
+    for what, v in (("gross", a["gross_donations_usd"]), ("gross with match",
+                                                           a["gross_donations_usd"] + a["sponsor_match_usd"]),
+                    ("expected donors", a["expected_donors"]), ("average donation", asm["avg_donation_usd"])):
+        if not v > 0:
+            pre.append("cost summary %s must be positive" % what)
+    for k in ("donor_payment_processing_usd", "monthly_hosting_usd", "monthly_infra_total_usd",
+              "infra_cost_per_1k_mau_usd", "sponsor_match_usd", "total_payment_processing_with_match_usd"):
+        if a[k] < 0:
+            pre.append("cost summary %s must not be negative" % k)
+    for k in ("donor_conversion_rate", "sponsor_match_ratio", "payment_fee_rate", "payment_fee_fixed_usd"):
+        if asm[k] < 0:
+            pre.append("cost summary %s must not be negative" % k)
+    be = a["break_even_donors_no_match"]
+    if not _is_int(be) or be < 0:
+        pre.append("cost summary break_even_donors_no_match must be a non-negative integer")
+    if pre:
+        return pre, (), None
     problems = []
 
-    def same(x, y, what):
-        if abs(x - y) > 0.005:
+    def same(x, y, what, tol=0.005):
+        if abs(x - y) > tol:
             problems.append("cost summary does not reconcile: %s" % what)
 
     gross, fees, infra = a["gross_donations_usd"], a["donor_payment_processing_usd"], a["monthly_infra_total_usd"]
+    avg, rate, fixed = asm["avg_donation_usd"], asm["payment_fee_rate"], asm["payment_fee_fixed_usd"]
     same(a["expected_donors"], a["mau"] * asm["donor_conversion_rate"], "donors")
-    same(gross, a["expected_donors"] * asm["avg_donation_usd"], "gross")
+    same(gross, a["expected_donors"] * avg, "gross")
+    same(fees, a["expected_donors"] * (avg * rate + fixed), "donor payment processing (fee rate and fixed fee)")
+    net_per_donor = avg - avg * rate - fixed
+    if not net_per_donor > 0:
+        problems.append("cost summary does not reconcile: a donor nets nothing after fees (no break-even)")
+    else:
+        need = infra / net_per_donor
+        if not math.isfinite(need) or be != math.ceil(need):
+            problems.append("cost summary does not reconcile: break-even donors")
+    match_fee = a["sponsor_match_usd"] * rate + fixed if a["sponsor_match_usd"] > 0 else 0.0
+    # The model rounds the match transfer fee to cents on its own (1.605 -> 1.61), so allow one more half cent.
+    same(a["total_payment_processing_with_match_usd"], fees + match_fee,
+         "payment processing with match (fee rate and fixed fee)", tol=0.0101)
     same(infra, a["monthly_hosting_usd"], "hosting is the whole infra line")
     same(a["infra_cost_per_1k_mau_usd"], infra * 1000.0 / a["mau"], "cost per 1,000 MAU")
     same(a["net_to_shelters_donor_only_usd"], gross - fees - infra, "net")
@@ -370,81 +473,150 @@ def cost_facts(cost):
     return problems, tokens, a["infra_cost_per_1k_mau_usd"]
 
 
-def _sections(text):
-    """Folded '## ' heading -> raw body (first occurrence wins; later duplicates are reported by the caller)."""
-    out, dup, head, body = {}, [], None, []
-    for line in text.split("\n"):
-        if line.startswith("## "):
-            if head is not None:
-                if head in out:
-                    dup.append(head)
-                else:
-                    out[head] = "\n".join(body)
-            head, body = fold(line[3:]).strip(), []
-        elif head is not None:
-            body.append(line)
-    if head is not None:
+def _sections(lines, flines):
+    """Folded '## ' heading -> (first body line, end line) over the parallel raw / fold_lines() line lists (first
+    occurrence wins; later duplicates are reported by the caller). Headings come from the already folded lines."""
+    out, dup, head, start = {}, [], None, 0
+
+    def close(end):
         if head in out:
             dup.append(head)
         else:
-            out[head] = "\n".join(body)
+            out[head] = (start, end)
+
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            if head is not None:
+                close(i)
+            fh = flines[i]
+            head = (_collapse(fh[3:]) if fh.startswith("## ") else fold(line[3:])).strip()
+            start = i + 1
+    if head is not None:
+        close(len(lines))
     return out, dup
 
 
-def _table_rows(body):
-    """Body rows of the first Markdown table in a section: cells stripped of spaces and '**'."""
-    rows, started = [], False
-    for line in body.split("\n"):
-        s = line.strip()
-        if s.startswith("|"):
-            started = True
+def _cells(line):
+    return [c.strip().strip("*").strip() for c in line.strip().strip("|").split("|")]
+
+
+def _tables(lines, flines, span, limit):
+    """Every pipe-table block in lines[span[0]:span[1]]: a list with, per block, either None (the block has more
+    than limit lines, so it cannot be the expected table and its cells are never split) or its non-rule rows as
+    (raw cells, folded cells) pairs, header row first. A row whose cell count changes under folding (a pipe
+    look-alike such as U+FF5C) gets folded cells None."""
+    blocks, cur = [], None
+    for i in range(span[0], span[1]):
+        if lines[i].strip().startswith("|"):
+            if cur is None:
+                cur = [i, i]
+                blocks.append(cur)
+            cur[1] = i + 1
+        else:
+            cur = None
+    tables = []
+    for b0, b1 in blocks:
+        if b1 - b0 > limit:
+            tables.append(None)
+            continue
+        rows = []
+        for i in range(b0, b1):
+            s = lines[i].strip()
             if _TABLE_RULE_RE.match(s):
                 continue
-            rows.append([c.strip().strip("*").strip() for c in s.strip("|").split("|")])
-        elif started:
-            break
-    return rows[1:]
+            raw = _cells(s)
+            fc = [_collapse(c).strip().strip("*").strip() for c in flines[i].strip().strip("|").split("|")]
+            rows.append((raw, fc if len(fc) == len(raw) else None))
+        tables.append(rows)
+    return tables
+
+
+def _one_table(tables, what, problems):
+    """Body rows (without the header) of the section's single table, and its header; ([], None) on a problem."""
+    if len(tables) != 1:
+        problems.append("%s must hold exactly one table, got %d" % (what, len(tables)))
+        return [], None
+    rows = tables[0]
+    if rows is None or not rows:
+        return [], None
+    if any(fc is None for _raw, fc in rows):
+        problems.append("%s table has a cell that changes under folding" % what)
+        return [], None
+    return rows[1:], rows[0]
 
 
 def _has_token(ftext, token):
-    """token (folded) occurs with no digit glued on its right ($300 is not $3000, 94.1% is not 94.15%)."""
+    """token (folded) occurs as a whole figure: no digit glued on its right ($300 is not $3000, 94.1% is not
+    94.15%) and, for a token starting with a digit or '$', none glued on its left (25 donors is not 125 donors,
+    15% is not 115%, $282.30 is not -$282.30, 94.1% is not 1.94.1%)."""
     t = fold(token)
+    if not t:
+        return False
     i = ftext.find(t)
     while i >= 0:
         j = i + len(t)
-        if j >= len(ftext) or not (ftext[j].isdigit() or (t[-1].isdigit() and ftext[j] in ".,"
-                                                         and j + 1 < len(ftext) and ftext[j + 1].isdigit())):
+        right_ok = j >= len(ftext) or not (ftext[j].isdigit() or (t[-1].isdigit() and ftext[j] in ".,"
+                                                                   and j + 1 < len(ftext) and ftext[j + 1].isdigit()))
+        left_ok = True
+        if i > 0:
+            p = ftext[i - 1]
+            if t[0].isdigit():
+                left_ok = not (p.isdigit() or p == "-" or (p in ".," and i > 1 and ftext[i - 2].isdigit()))
+            elif t[0] == "$":
+                left_ok = p != "-"
+        if right_ok and left_ok:
             return True
         i = ftext.find(t, i + 1)
     return False
 
 
 def check_p0_text(text, cost):
-    """Item 560 P0: B-1 money flow and abuse table, I-1 real award map, I-2 one cost source (empty when clean)."""
+    """Item 560 P0: B-1 money flow and abuse table, I-1 real award map, I-2 one cost source (empty when clean).
+
+    The draft is folded once (fold_lines keeps the lines); the whole-text, section and table-cell comparisons slice
+    that one folded copy, so the cost stays linear in the draft size."""
     problems, tokens, per_1k = cost_facts(cost)
-    secs, dup = _sections(text)
+    lines = text.split("\n")
+    fl = fold_lines(text)
+    flines = fl.split("\n")
+    if len(flines) != len(lines):  # cannot happen (see fold_lines); fail closed rather than misalign
+        return problems + ["draft line structure changes under folding"]
+    ft = _collapse(fl)
+    secs, dup = _sections(lines, flines)
     if dup:
         problems.append("duplicate section headings: %s" % ", ".join(sorted(set(dup)))[:120])
-    ft = fold(text)
-    for name in BANNED_TRACKS:
-        if name in ft:
-            problems.append("names a track that does not exist: %s" % name)
+    hits = set(m.group() for m in _BANNED_ANY_RE.finditer(ft))
+    for label, rx in zip(BANNED_TRACKS, _BANNED_RES):
+        if any(rx.search(h) for h in hits):
+            problems.append("names a track that does not exist: %s" % label)
+
+    def folded(span):
+        return _collapse("\n".join(flines[span[0]:span[1]]))
+
     money = secs.get(SEC_MONEY)
     if money is None:
         problems.append("section '8. Money flow and abuse controls' missing")
     else:
-        fm = fold(money)
-        rows = _table_rows(money)
-        if len(rows) != MONEY_ROWS or any(len(r) != 3 for r in rows):
-            problems.append("money flow table must have %d rows of 3 cells" % MONEY_ROWS)
+        fm = folded(money)
+        tables = _tables(lines, flines, money, MONEY_ROWS + 2)
+        rows, _head = _one_table(tables, "money flow section", problems)
+        if len(rows) != MONEY_ROWS or any(len(r) != 3 or not all(r) for r, _f in rows):
+            problems.append("money flow table must have %d rows of 3 non-empty cells" % MONEY_ROWS)
+            rows = []
         for term in MONEY_TERMS:
             if term not in fm:
                 problems.append("money flow section lacks: %s" % term)
         if fm.count("[simulated]") < 2:
             problems.append("money flow must label the sponsor match and the economics [simulated]")
-        match_rows = [r for r in rows if r and "sponsor match" in fold(r[0])]
-        if len(match_rows) != 1 or fold(match_rows[0][-1]) != "[simulated]":
+        match_rows = [f for _r, f in rows if "sponsor match" in f[0]]
+        if len(match_rows) != 1 or match_rows[0][-1] != "[simulated]":
             problems.append("the sponsor match row must be labelled [simulated]")
+        mau_rows = [f for _r, f in rows if MONEY_MAU_ROW in f[0]]
+        if len(mau_rows) != 1 or mau_rows[0][-1] != "[simulated]":
+            problems.append("the 1,000 MAU economics row must be labelled [simulated]")
+        last = max([i for i in range(money[0], money[1]) if lines[i].strip().startswith("|")] or [money[0] - 1])
+        if not any("[simulated]" in fline for fline in flines[last + 1:money[1]]):
+            problems.append("the prose after the money flow table must call the money figures [simulated]")
         for tok in tokens:
             if not _has_token(fm, tok):
                 problems.append("money flow section lacks cost-model figure %s" % tok)
@@ -452,23 +624,28 @@ def check_p0_text(text, cost):
     if awards is None:
         problems.append("section '9. Award map' missing")
     else:
-        rows = _table_rows(awards)
-        if tuple(r[0] if r else "" for r in rows) != AWARDS:
-            problems.append("award map must list exactly: %s" % ", ".join(AWARDS))
-        prem = [fold(" ".join(r[1:])) for r in rows if r and r[0] == AWARDS[-1]]
+        rows, _head = _one_table(_tables(lines, flines, awards, len(AWARDS) + 2), "award map section", problems)
+        if len(rows) != len(AWARDS) or not all(len(r) == 3 and all(r) for r, _f in rows) \
+                or tuple(r[0] for r, _f in rows) != AWARDS:
+            problems.append("award map must list exactly: %s (3 non-empty cells each)" % ", ".join(AWARDS))
+            rows = [x for x in rows if len(x[0]) == 3]
+        prem = [" ".join(f[1:]) for r, f in rows if r[0] == AWARDS[-1]]
         if len(prem) != 1 or any(t not in prem[0] for t in PREMIUM_TERMS):
             problems.append("Premium Feature row must name shipped scope and the [simulated] match")
     costs = secs.get(SEC_COST)
     if costs is None:
         problems.append("section '7. Cost, speed and reproducibility' missing")
     else:
-        fc = fold(costs)
-        rows = _table_rows(costs)
-        got = tuple((fold(r[0]), r[1]) for r in rows if len(r) == 2)
+        fc = folded(costs)
+        rows, head = _one_table(_tables(lines, flines, costs, len(COST_ROWS) + 2), "cost section", problems)
+        got = tuple((f[0], r[1]) for r, f in rows if len(r) == 2 and all(r))
         if len(rows) != len(COST_ROWS) or len(got) != len(COST_ROWS) \
                 or any(k not in g[0] or v != g[1] for (k, v), g in zip(COST_ROWS, got)):
             problems.append("cost table must have exactly 3 rows: GitHub Pages 0, paid CDN 0.0847, "
                             "cost_summary.json 1.50")
+        if head is None or len(head[1]) != 2 or COST_HEADER_SCOPE not in head[1][0] \
+                or head[1][1] != COST_HEADER_UNIT:
+            problems.append("cost table header must be (... 1,000 MAU ..., USD)")
         if COST_DRIVER not in fc:
             problems.append("cost section must say the margin uses the $1.50 budget line")
         if "cost_summary.json" not in fc:
@@ -784,7 +961,10 @@ def run_preflight(args):
     if draft_bytes is None or cost is None:
         _check(checks, "draft:p0", False, "draft or cost summary unreadable")
     else:
-        probs = check_p0_text(draft_bytes.decode("utf-8", "replace"), cost)
+        try:
+            probs = check_p0_text(draft_bytes.decode("utf-8", "replace"), cost)
+        except (ArithmeticError, RecursionError) as exc:  # cost_facts guards first; never a traceback from main()
+            probs = ["cost summary arithmetic failed: %s" % type(exc).__name__]
         _check(checks, "draft:p0", not probs, probs or "ok")
     card_bytes = _read_regular(os.path.join(root, CARD_PATH), MAX_TEXT)
     _n, card_sha = sha256_file(os.path.join(root, CARD_PATH))
