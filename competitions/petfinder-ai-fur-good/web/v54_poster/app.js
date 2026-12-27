@@ -1,4 +1,4 @@
-/* AI Fur Good v5.4 offline poster and photo studio (pure on-device; no network, no storage, no eval). */
+/* AI Fur Good v5.4 offline poster and photo studio (pure on-device; no network, no storage, no dynamic code). */
 "use strict";
 (function () {
   var I18N = /*I18N-BEGIN*/{
@@ -155,12 +155,17 @@
     return Math.min(hi, Math.max(lo, n));
   }
 
+  function own(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
   function cleanText(s, maxLen) {
     var out = "";
     var str = String(s || "");
     for (var i = 0; i < str.length && out.length < maxLen; i++) {
       var c = str.charCodeAt(i);
-      if (c >= 32 && c !== 127 && !(c >= 0x2028 && c <= 0x202e) && !(c >= 0x2066 && c <= 0x2069)) {
+      if (c >= 32 && !(c >= 0x7f && c <= 0x9f) && c !== 0x061c && c !== 0x200e && c !== 0x200f &&
+          !(c >= 0x2028 && c <= 0x202e) && !(c >= 0x2066 && c <= 0x2069)) {
         out += str.charAt(i);
       }
     }
@@ -266,6 +271,10 @@
     if (!state.img) {
       g.fillStyle = "#e4e1da";
       g.fillRect(x, y, w, h);
+      g.save();
+      g.beginPath();
+      g.rect(x, y, w, h);
+      g.clip();
       g.strokeStyle = placeholderColor;
       g.lineWidth = 6;
       for (var s = -h; s < w; s += 60) {
@@ -274,6 +283,7 @@
         g.lineTo(x + s + h, y);
         g.stroke();
       }
+      g.restore();
       g.fillStyle = placeholderColor;
       g.font = "bold 56px sans-serif";
       g.textAlign = "center";
@@ -287,24 +297,85 @@
     retouch(g, x, y, w, h, e);
   }
 
-  function wrap(g, text, maxW) {
-    var words = text.indexOf(" ") >= 0 ? text.split(" ") : text.split("");
-    var sep = text.indexOf(" ") >= 0 ? " " : "";
-    var lines = [];
+  // Break opportunities: after each space-terminated word and around every CJK (or wider) character, so
+  // spaced templates holding long unspaced CJK names still wrap; surrogate pairs are never split.
+  function breakTokens(text) {
+    var out = [];
     var cur = "";
-    for (var i = 0; i < words.length; i++) {
-      var trial = cur ? cur + sep + words[i] : words[i];
-      if (g.measureText(trial).width > maxW && cur) {
-        lines.push(cur);
-        cur = words[i];
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      var c = text.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+        ch = text.substr(i, 2);
+        i++;
+      }
+      if (ch === " ") {
+        out.push(cur + ch);
+        cur = "";
+      } else if (c >= 0x2e80) {
+        if (cur) {
+          out.push(cur);
+        }
+        out.push(ch);
+        cur = "";
       } else {
-        cur = trial;
+        cur += ch;
       }
     }
     if (cur) {
-      lines.push(cur);
+      out.push(cur);
     }
-    return lines.slice(0, 3);
+    return out;
+  }
+
+  // Split one over-wide token character by character (long unspaced Latin names).
+  function hardSplit(g, tok, maxW) {
+    var parts = [];
+    var cur = "";
+    for (var i = 0; i < tok.length; i++) {
+      var ch = tok.charAt(i);
+      var c = tok.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < tok.length) {
+        ch = tok.substr(i, 2);
+        i++;
+      }
+      if (cur && g.measureText(cur + ch).width > maxW) {
+        parts.push(cur);
+        cur = ch;
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) {
+      parts.push(cur);
+    }
+    return parts;
+  }
+
+  function wrap(g, text, maxW, maxLines) {
+    var toks = breakTokens(text);
+    var lines = [];
+    var cur = "";
+    for (var i = 0; i < toks.length; i++) {
+      var trial = cur + toks[i];
+      if (cur.trim() && g.measureText(trial.trim()).width > maxW) {
+        lines.push(cur.trim());
+        cur = toks[i].replace(/^ +/, "");
+      } else {
+        cur = trial;
+      }
+      if (g.measureText(cur.trim()).width > maxW) {
+        var parts = hardSplit(g, cur.trim(), maxW);
+        for (var j = 0; j < parts.length - 1; j++) {
+          lines.push(parts[j]);
+        }
+        cur = parts.length ? parts[parts.length - 1] : "";
+      }
+    }
+    if (cur.trim()) {
+      lines.push(cur.trim());
+    }
+    return lines.slice(0, maxLines);
   }
 
   function vars() {
@@ -319,9 +390,58 @@
     };
   }
 
+  function preset() {
+    var k = $("preset").value;
+    return own(PRESETS, k) ? PRESETS[k] : PRESETS.wa_portrait;
+  }
+
+  function badgeKey() {
+    var k = $("badge").value;
+    return own(BADGES, k) ? k : "adopt";
+  }
+
+  // Fit head, sub and (fund) progress bar between the photo and the footer: shrink the type in steps and,
+  // only if still too tall at the smallest step, drop trailing sub then head lines.
+  function layoutText(g, p, ph, b, v, isFund) {
+    var maxW = p.w - 120;
+    g.font = "30px sans-serif";
+    var foot = wrap(g, fill(t("footer"), v), maxW, 2);
+    var fy = p.h - 50 - (foot.length - 1) * 40;
+    var limit = fy - 40;
+    var scales = [1, 0.85, 0.72, 0.6];
+    var L = null;
+    for (var si = 0; si < scales.length; si++) {
+      var s = scales[si];
+      L = { hs: Math.round(68 * s), ss: Math.round(40 * s), hl: Math.round(80 * s), sl: Math.round(54 * s) };
+      g.font = "bold " + L.hs + "px sans-serif";
+      L.head = wrap(g, fill(t(b.head), v), maxW, 3);
+      g.font = L.ss + "px sans-serif";
+      L.sub = wrap(g, fill(t(b.sub), v), maxW, 3);
+      L.y0 = ph + 20 + L.hs;
+      if (textBottom(L, isFund) <= limit) {
+        break;
+      }
+    }
+    while (textBottom(L, isFund) > limit && L.sub.length > 1) {
+      L.sub.pop();
+    }
+    while (textBottom(L, isFund) > limit && L.head.length > 1) {
+      L.head.pop();
+    }
+    L.foot = foot;
+    L.fy = fy;
+    return L;
+  }
+
+  function textBottom(L, isFund) {
+    var after = L.y0 + L.head.length * L.hl + L.sub.length * L.sl;
+    return isFund ? after + 36 : after - L.sl + Math.round(L.ss * 0.3);
+  }
+
   function composePoster(canvas) {
-    var p = PRESETS[$("preset").value] || PRESETS.wa_portrait;
-    var b = BADGES[$("badge").value] || BADGES.adopt;
+    var p = preset();
+    var bk = badgeKey();
+    var b = BADGES[bk];
     var v = vars();
     var e = edits();
     canvas.width = p.w;
@@ -340,33 +460,32 @@
     g.textBaseline = "middle";
     g.fillText(label, 70, 76, bw - 60);
     g.textBaseline = "alphabetic";
-    var y = ph + 90;
+    var maxW = p.w - 120;
+    var isFund = bk === "fund";
+    var L = layoutText(g, p, ph, b, v, isFund);
+    var y = L.y0;
     g.fillStyle = b.accent;
-    g.font = "bold 68px sans-serif";
-    var head = wrap(g, fill(t(b.head), v), p.w - 120);
-    for (var i = 0; i < head.length; i++) {
-      g.fillText(head[i], 60, y);
-      y += 80;
+    g.font = "bold " + L.hs + "px sans-serif";
+    for (var i = 0; i < L.head.length; i++) {
+      g.fillText(L.head[i], 60, y, maxW);
+      y += L.hl;
     }
     g.fillStyle = "#2b2b29";
-    g.font = "40px sans-serif";
-    var sub = wrap(g, fill(t(b.sub), v), p.w - 120);
-    for (var j = 0; j < sub.length; j++) {
-      g.fillText(sub[j], 60, y);
-      y += 54;
+    g.font = L.ss + "px sans-serif";
+    for (var j = 0; j < L.sub.length; j++) {
+      g.fillText(L.sub[j], 60, y, maxW);
+      y += L.sl;
     }
-    if ($("badge").value === "fund") {
+    if (isFund) {
       g.fillStyle = "#dcd3e6";
-      g.fillRect(60, y, p.w - 120, 36);
+      g.fillRect(60, y, maxW, 36);
       g.fillStyle = b.accent;
-      g.fillRect(60, y, Math.round((p.w - 120) * v.ratio), 36);
+      g.fillRect(60, y, Math.round(maxW * v.ratio), 36);
     }
     g.fillStyle = "#4a4a48";
     g.font = "30px sans-serif";
-    var foot = wrap(g, fill(t("footer"), v), p.w - 120);
-    var fy = p.h - 50 - (foot.length - 1) * 40;
-    for (var k = 0; k < foot.length; k++) {
-      g.fillText(foot[k], 60, fy + k * 40);
+    for (var k = 0; k < L.foot.length; k++) {
+      g.fillText(L.foot[k], 60, L.fy + k * 40, maxW);
     }
   }
 
@@ -393,12 +512,13 @@
   }
 
   function downloadPhoto() {
-    var p = PRESETS[$("preset").value] || PRESETS.wa_portrait;
+    var p = preset();
+    var ph = Math.round(p.h * p.photo);
     var c = document.createElement("canvas");
     c.width = p.w;
-    c.height = p.h;
-    drawPhoto(c.getContext("2d"), 0, 0, p.w, p.h, edits(), "#24584a");
-    download(c, "pet-photo-" + p.w + "x" + p.h + ".png");
+    c.height = ph;
+    drawPhoto(c.getContext("2d"), 0, 0, p.w, ph, edits(), "#24584a");
+    download(c, "pet-photo-" + p.w + "x" + ph + ".png");
   }
 
   function onFile() {
@@ -414,6 +534,10 @@
     var img = new Image();
     img.onload = function () {
       URL.revokeObjectURL(url);
+      if (!(img.naturalWidth > 0 && img.naturalHeight > 0)) {
+        $("photo-status").textContent = t("photo_bad");
+        return;
+      }
       state.img = img;
       $("photo-status").textContent = t("photo_ready");
       render();
@@ -452,7 +576,7 @@
     $("reset").addEventListener("click", resetEdits);
     $("dl-poster").addEventListener("click", function () {
       var p = $("preset").value;
-      download($("canvas"), "poster-" + (PRESETS[p] ? p : "wa_portrait") + "-" + state.locale + ".png");
+      download($("canvas"), "poster-" + (own(PRESETS, p) ? p : "wa_portrait") + "-" + state.locale + ".png");
     });
     $("dl-photo").addEventListener("click", downloadPhoto);
     applyLocale("en");

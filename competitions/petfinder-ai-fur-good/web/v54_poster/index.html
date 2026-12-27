@@ -14,9 +14,9 @@
 <h1 data-i18n="title">AI Fur Good v5.4 offline poster and photo studio</h1>
 <p class="banner" data-i18n="banner">[simulated] Everything runs on this device. Photos are never uploaded and no money moves through this page.</p>
 <div class="langs" role="group" data-i18n-aria="lang_label" aria-label="Language">
-<button type="button" class="lang" data-locale="en">EN</button>
-<button type="button" class="lang" data-locale="ms">BM</button>
-<button type="button" class="lang" data-locale="zh">ZH</button>
+<button type="button" class="lang" data-locale="en" aria-pressed="true">EN</button>
+<button type="button" class="lang" data-locale="ms" aria-pressed="false">BM</button>
+<button type="button" class="lang" data-locale="zh" aria-pressed="false">ZH</button>
 </div>
 </header>
 <main>
@@ -24,7 +24,7 @@
 <h2 id="photo-h" data-i18n="photo_h">1. Photo (stays on this device)</h2>
 <label for="photo" data-i18n="photo_label">Choose a pet photo</label>
 <input id="photo" type="file" accept="image/png,image/jpeg,image/webp">
-<p class="note" id="photo-status" data-i18n="no_photo">No photo yet: a placeholder is used.</p>
+<p class="note" id="photo-status" aria-live="polite" data-i18n="no_photo">No photo yet: a placeholder is used.</p>
 <label for="rotate" data-i18n="rotate_label">Rotate</label>
 <select id="rotate">
 <option value="0">0</option>

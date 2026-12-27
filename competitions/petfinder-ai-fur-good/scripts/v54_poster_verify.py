@@ -7,18 +7,23 @@ Never writes into the repository and never opens a socket. Checks, in place:
 - every added file is pure ASCII (< 128), LF only (0 CR), 0 TAB, single trailing LF;
 - MANIFEST.json is strict JSON (no duplicate keys, no NaN/Infinity) with exact keys, and its per-file
   byte sizes and SHA-256 match; MANIFEST.json itself is pinned;
-- index.html carries exactly one CSP meta tag with the exact policy before any link/script, only
-  allow-listed tags, no inline handler, style attribute, style tag, inline script or comment, and exactly
-  two local asset references (app.css, app.js);
-- zero external URLs (scheme separators, www hosts, protocol-relative strings) and zero network, storage, dynamic-code
-  or raw-HTML APIs in the bundle, checked on a whitespace-compacted lowercase view of the raw text and of
-  a decoded view (JS \\uXXXX / \\xXX / \\u{...} escapes and HTML numeric/named entities);
+- index.html carries exactly one CSP meta tag with the exact policy before any link/script (missing tags
+  are reported, never raised), no other http-equiv, only allow-listed tags, no inline handler or style
+  attribute (whitespace or solidus separated), style tag, inline script, comment, bogus <! or <? markup or
+  backslash, data:/blob: only inside the CSP (raw and decoded), and exactly two local asset references;
+- zero external URLs (scheme separators, www hosts, protocol-relative strings) and zero network, storage,
+  dynamic-code, DOM-parsing or raw-HTML APIs/sinks in the bundle, checked on whitespace-compacted views of
+  the raw text and of a decoded view (JS \\uXXXX / \\xXX / \\u{...} escapes, CSS hex escapes and HTML
+  numeric/named entities); for the web bundle also with JS line continuations removed, adjacent string
+  literals folded and comments stripped (linear time); app.css holds no backslash, no url()/@import and
+  CSS/JS hold no data:/blob: on any view;
 - trilingual dictionary (en, ms, zh) parsed from app.js as strict JSON: identical key sets, identical
   {placeholders} per key, every data-i18n key present, Chinese strings actually CJK;
 - the four WhatsApp/Instagram canvas presets and the three badge templates are exact;
 - on-device crop/rotate/brightness/contrast uses the 2D canvas API only (token invariants);
 - zero emails, home paths, commercial identity tokens and secret-looking tokens in ALL added files and,
-  with --train-csv, zero training PetID/RescuerID values (case-insensitive, raw and decoded views);
+  with --train-csv, zero training PetID/RescuerID values (case-insensitive, raw and decoded views; the CSV
+  is read with an lstat walk refusing symlinked ancestors, O_NOFOLLOW|O_NONBLOCK, S_ISREG and a byte cap);
 - frozen v5.4 UX bundle, its verifier/test/doc and the live /v52/ files are byte-identical to their pins;
 - the committed GroupCV ablation report passes scripts/v54_groupcv_ablation.py check-report.
 
@@ -48,9 +53,9 @@ COMP = Path(__file__).resolve().parent.parent
 BUNDLE_REL = "web/v54_poster"
 BUNDLE_FILES = ("index.html", "app.css", "app.js")
 KIT = "petfinder-v54-poster-crop-addendum"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 IDENTITY = "luohu-arch"
-MANIFEST_SHA256 = "0896630293f75075577a38515ce67343b3980a569f29cc0f14e3985422173614"
+MANIFEST_SHA256 = "e21e513bbd4158babef2623a0bd6606631c001678e5f47a26c6f5138ff43175d"
 REPORT_REL = "docs/v54_groupcv_ablation_report.json"
 ADDED = (
     "web/v54_poster/index.html",
@@ -109,18 +114,32 @@ BANNED_BUNDLE = (
     "post" + "message", "java" + "script:", "vb" + "script:", "src" + "doc", "xml" + "ns", "settimeout(" + '"',
     "settimeout(" + "'", "setinterval(", "<if" + "rame", "<obj" + "ect", "<emb" + "ed", "<fo" + "rm",
     "navigator.", "location.", "document.domain", "@font-face", "srcset", "<base", "<style", "<svg",
+    # Bare / tagged-template / comment-resilient sinks (checked on comment-stripped, folded views too).
+    "fet" + "ch", "ev" + "al", "dom" + "parser", "parsefrom" + "string", "createcontextual" + "fragment",
+    "sethtml" + "unsafe", "rtcpeer" + "connection", "work" + "er(", "work" + "er`", "sharedwork" + "er",
+    "locat" + "ion=", "locat" + "ion[", "construct" + "or", "settimeout" + "`", "setinterval" + "`",
+    "op" + "en`", "imp" + "ort`",
 )
+DATA_BLOB = ("data" + ":", "blob" + ":")
+# Case-sensitive sinks (the bundle itself only uses the lowercase keyword).
+BANNED_CASE = ("Func" + "tion",)
 SECRETS = ("begin " + "private key", "gh" + "p_", "sk" + "-ant", "sk" + "-proj", "ak" + "ia", "xo" + "xb-",
            "api" + "_key=", "pass" + "word=", "bear" + "er ")
 DENY_IDENTITY = ("xu" + "luohu",)
 HOME_TOKENS = ("/us" + "ers/", "/ho" + "me/", "c:\\" + "users", "~" + "/")
 SL2 = "/" * 2
 URL_TOKENS = (":" + SL2, "www" + ".", ":\\/\\/", '"' + SL2, "'" + SL2, "(" + SL2, "=" + SL2)
+_C_OPEN = "/" + "*"
 MAX_READ = 4 * 1024 * 1024
+MAX_TRAIN_READ = 64 * 1024 * 1024
 
 _TAG_RE = re.compile(r"<(/?)(!DOCTYPE|[A-Za-z][A-Za-z0-9\-]{0,30})")
-_HANDLER_RE = re.compile(r"\son[a-z]{1,30}\s{0,8}=", re.I)
+_HANDLER_RE = re.compile(r"[\s/]on[a-z]{1,30}\s{0,8}=", re.I)
+_STYLE_ATTR_RE = re.compile(r"[\s/]style\s{0,8}=", re.I)
 _JS_ESC_RE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f]{1,6})\})")
+_CSS_ESC_RE = re.compile(r"\\([0-9A-Fa-f]{1,6})[ \t\f]?")
+_FOLD_RE = re.compile(r"['\"`]\+['\"`]")
+_COMMENT_RE = re.compile(r"/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)")
 _ENT_RE = re.compile(r"&#(?:[xX]([0-9A-Fa-f]{1,6})|([0-9]{1,7}));?")
 _NAMED_ENT = {"&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'", "&colon;": ":",
               "&sol;": "/", "&lpar;": "(", "&period;": ".", "&nbsp;": " "}
@@ -129,7 +148,7 @@ _WS_RE = re.compile(r"[\s\x00-\x20\x7f]+")
 _EMAIL_RE = re.compile(r"(?<=[A-Za-z0-9._%+\-])@[A-Za-z0-9\-]{1,63}\.[A-Za-z]{2,24}")
 _RUN_RE = re.compile(r"[0-9a-z]+")
 _PH_RE = re.compile(r"\{([a-z]{1,16})\}")
-_ATTR_URL_RE = re.compile(r"\s(?:src|href|action|formaction|poster|data|srcset|xlink:href)\s{0,8}=", re.I)
+_ATTR_URL_RE = re.compile(r"[\s/](?:src|href|action|formaction|poster|data|srcset|xlink:href)\s{0,8}=", re.I)
 _I18N_ATTR_RE = re.compile(r'data-i18n(?:-aria)?="([a-z_]{1,40})"')
 _COLOR_RE = re.compile(r"#[0-9a-f]{6}")
 
@@ -142,11 +161,12 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def read_regular(rel, base=None):
-    """Read COMP/rel refusing symlinks on every component, non-regular files and oversize files."""
-    root = Path(base) if base is not None else COMP
-    cur = Path(root.anchor)
-    for part in (root / rel).parts[1:]:
+def no_symlink_walk(path):
+    """lstat every component of an absolute path from its anchor; refuse missing parts and symlinks."""
+    p = Path(os.path.abspath(str(path)))
+    cur = Path(p.anchor)
+    st = None
+    for part in p.parts[1:]:
         cur = cur / part
         try:
             st = os.lstat(str(cur))
@@ -154,26 +174,48 @@ def read_regular(rel, base=None):
             raise Refuse("missing")
         if stat.S_ISLNK(st.st_mode):
             raise Refuse("symlink")
+    return p, st
+
+
+def read_regular(rel, base=None, max_bytes=MAX_READ):
+    """Read COMP/rel refusing symlinks on every component, non-regular files and oversize files."""
+    root = Path(base) if base is not None else COMP
+    target, _ = no_symlink_walk(root / rel)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(str(root / rel), flags)
+        fd = os.open(str(target), flags)
     except OSError:
         raise Refuse("open")
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_READ:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
             raise Refuse("not regular")
         chunks = []
+        total = 0
         while True:
             b = os.read(fd, 1 << 20)
             if not b:
                 break
             chunks.append(b)
-            if sum(len(c) for c in chunks) > MAX_READ:
+            total += len(b)
+            if total > max_bytes:
                 raise Refuse("oversize")
         return b"".join(chunks)
+    except OSError:
+        raise Refuse("read")
     finally:
         os.close(fd)
+
+
+def list_bundle():
+    """Sorted entries of COMP/BUNDLE_REL; refuses symlinked components, non-directories and OS errors."""
+    p, st = no_symlink_walk(COMP / BUNDLE_REL)
+    if st is None or not stat.S_ISDIR(st.st_mode):
+        raise Refuse("bundle not a directory")
+    try:
+        return sorted(os.listdir(str(p)))
+    except OSError:
+        raise Refuse("bundle unreadable")
 
 
 def text_hygiene(data):
@@ -216,68 +258,216 @@ def _ent(m):
         return "?"
 
 
+def _css(m):
+    v = int(m.group(1), 16)
+    return chr(v) if 0 < v <= 0x10FFFF and not 0xD800 <= v <= 0xDFFF else "?"
+
+
 def decoded_view(text):
+    """JS \\uXXXX / \\xXX / \\u{...} escapes, then CSS hex escapes, then HTML numeric and named entities."""
     t = _JS_ESC_RE.sub(_cp, text)
+    t = _CSS_ESC_RE.sub(_css, t)
     t = _ENT_RE.sub(_ent, t)
     return _NAMED_RE.sub(lambda m: _NAMED_ENT[m.group(0)], t)
+
+
+def strip_comments(text):
+    """Replace every //... (up to, not including, the newline) and /*...*/ comment (an unclosed one runs to
+    the end) with one space, in a single linear-time regex pass (unrolled-loop block-comment pattern)."""
+    return _COMMENT_RE.sub(" ", text)
 
 
 def compact(text):
     return _WS_RE.sub("", text).lower()
 
 
-def views(text):
+def _fold(text):
+    return _FOLD_RE.sub("", text) if "+" in text else text
+
+
+def _add(out, v):
+    if v not in out:
+        out.append(v)
+
+
+def case_views(text, dec=None, deep=True):
+    """Case-preserving whitespace-compacted views of the raw and decoded text. With deep=True (the web
+    bundle) each also gets a view with JS line continuations removed and adjacent string literals folded
+    ('a' + 'b' -> 'ab'), with and without comments. deep=False is used for the Python/Markdown/JSON files,
+    whose token tables are deliberately built by concatenation. Identical views are computed once."""
+    d = decoded_view(text) if dec is None else dec
+    out = []
+    for base in ((text,) if d == text else (text, d)):
+        c0 = _WS_RE.sub("", base)
+        _add(out, c0)
+        if deep:
+            joined = base.replace("\\\n", "") if "\\\n" in base else base
+            cj = c0 if joined is base else _WS_RE.sub("", joined)
+            _add(out, _fold(cj))
+            stripped = strip_comments(joined) if (_C_OPEN in joined or SL2 in joined) else joined
+            cs = cj if stripped is joined else _WS_RE.sub("", stripped)
+            _add(out, _fold(cs))
+    return out
+
+
+def all_views(text, deep=True):
+    """(plain lowercase views of raw and decoded text, lowercase compacted views, case-preserving compacted
+    views). A token without whitespace found in a plain view is always found in the matching compact view."""
     dec = decoded_view(text)
-    return (text.lower(), dec.lower(), compact(text), compact(dec))
+    plain = []
+    for v in (text.lower(), dec.lower()):
+        _add(plain, v)
+    cv = case_views(text, dec, deep)
+    low = []
+    for v in cv:
+        _add(low, v.lower())
+    return plain, low, cv
 
 
-def count_tokens(text, tokens):
+def views(text, deep=True):
+    """Lowercase whitespace-compacted views (raw, decoded and, if deep, folded/comment-stripped)."""
+    return all_views(text, deep)[1]
+
+
+def count_tokens(text, tokens, case_tokens=(), deep=True):
+    plain, low, cv = all_views(text, deep)
     n = 0
-    for v in views(text):
-        for tok in tokens:
+    for tok in tokens:
+        for v in (plain if _WS_RE.search(tok) else low):
             n += v.count(tok)
-    return n
+    return n + sum(v.count(tok) for v in cv for tok in case_tokens)
 
 
-def count_external_urls(text):
-    return count_tokens(text, URL_TOKENS)
+def count_external_urls(text, deep=True):
+    return count_tokens(text, URL_TOKENS, deep=deep)
 
 
 def count_banned(text):
-    return count_tokens(text, BANNED_BUNDLE)
+    return count_tokens(text, BANNED_BUNDLE, BANNED_CASE)
 
 
-def count_privacy(text):
+def count_privacy(text, deep=True):
     """Emails, home paths, commercial identity and secret-looking tokens."""
-    n = count_tokens(text, HOME_TOKENS + DENY_IDENTITY + SECRETS)
+    n = count_tokens(text, HOME_TOKENS + DENY_IDENTITY + SECRETS, deep=deep)
     n += len(_EMAIL_RE.findall(text)) + len(_EMAIL_RE.findall(decoded_view(text)))
     return n
 
 
+_ID_INDEX = {}
+_START_BUDGET = 2048
+
+
+def _id_index(ids, lengths):
+    """(min length, frozenset of every ID's min-length prefix), cached per (ids object, size, lengths)."""
+    key = id(ids)
+    hit = _ID_INDEX.get(key)
+    if hit is not None and hit[0] is ids and hit[1] == len(ids) and hit[2] == tuple(lengths):
+        return hit[3], hit[4]
+    m = min(lengths)
+    pref = frozenset(i[:m] for i in ids if len(i) >= m)
+    _ID_INDEX.clear()
+    _ID_INDEX[key] = (ids, len(ids), tuple(lengths), m, pref)
+    return m, pref
+
+
+def _common_affix(a, b):
+    """(common prefix length, common suffix length) of a and b by binary search on C-level slice compares."""
+    n = min(len(a), len(b))
+    lo, hi = 0, n
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[:mid] == b[:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    p = lo
+    lo, hi = 0, n - p
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[len(a) - mid:] == b[len(b) - mid:]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return p, lo
+
+
+def _run_hits(run, ids, lengths, m, pref):
+    """Distinct training IDs that occur in one alphanumeric run. One C-level pass over the min-length
+    windows against the prefix index keeps only matching windows (no set of every window is built). Longer
+    IDs are then checked only at the start positions of those candidate windows; if there are more than
+    _START_BUDGET such starts (highly repetitive input) the longer windows are walked once instead."""
+    size = len(run)
+    if size < m:
+        return 0
+    if size == m:
+        return 1 if run in ids else 0
+
+    def windows(n):
+        return map(run.__getitem__, map(slice, range(size - n + 1), range(n, size + 1)))
+
+    cand = pref.intersection(windows(m))
+    if not cand:
+        return 0
+    found = set(cand & ids)
+    longer = [n for n in lengths if m < n <= size]
+    if not longer:
+        return len(found)
+    starts = []
+    budget = _START_BUDGET
+    for c in cand:
+        st = run.find(c)
+        while st != -1 and budget > 0:
+            starts.append(st)
+            budget -= 1
+            st = run.find(c, st + 1)
+        if budget <= 0:
+            break
+    if budget <= 0:
+        for n in longer:
+            found |= ids.intersection(windows(n))
+        return len(found)
+    for st in starts:
+        for n in longer:
+            w = run[st:st + n]
+            if len(w) == n and w in ids:
+                found.add(w)
+    return len(found)
+
+
 def id_hits(text, ids, lengths):
-    """Number of training IDs found as substrings (case-insensitive) of raw or decoded alphanumeric runs."""
-    hits = 0
+    """Number of training IDs found as substrings (case-insensitive) of raw or decoded alphanumeric runs.
+
+    The decoded view is only scanned where it differs from the raw view (plus a window margin): a window
+    inside the common prefix or suffix is a substring of a raw alphanumeric run and was already checked.
+    """
+    lengths = sorted(set(lengths))
+    if not ids or not lengths:
+        return 0
+    m, pref = _id_index(ids, lengths)
     raw = text.lower()
     dec = decoded_view(text).lower()
-    for v in ((raw,) if dec == raw else (raw, dec)):
-        for m in _RUN_RE.finditer(v):
-            run = m.group(0)
-            for n in lengths:
-                if len(run) == n:
-                    hits += 1 if run in ids else 0
-                elif len(run) > n:
-                    hits += len({run[i:i + n] for i in range(len(run) - n + 1)} & ids)
+    parts = [raw]
+    if dec != raw:
+        p, s = _common_affix(raw, dec)
+        margin = max(lengths) - 1
+        lo = max(0, p - margin)
+        hi = min(len(dec), max(p, len(dec) - s) + margin)
+        parts.append(dec[lo:hi])
+    hits = 0
+    seen = set()
+    for v in parts:
+        for run in _RUN_RE.findall(v):
+            if run not in seen:
+                seen.add(run)
+                hits += _run_hits(run, ids, lengths, m, pref)
     return hits
 
 
 def load_train_ids(path):
-    p = Path(path)
-    if os.path.islink(str(p)):
-        raise Refuse("train csv symlink")
-    try:
-        raw = p.read_bytes()
-    except OSError:
-        raise Refuse("train csv unreadable")
+    if not path:
+        raise Refuse("train csv empty path")
+    p = Path(os.path.abspath(str(path)))
+    raw = read_regular(p.name, base=p.parent, max_bytes=MAX_TRAIN_READ)
     if not raw or b"\x00" in raw:
         raise Refuse("train csv empty or NUL")
     try:
@@ -351,19 +541,29 @@ def check_badges(badges, i18n_keys):
 
 def check_html(html):
     errs = []
-    if html.count(CSP_TAG) != 1 or html.lower().count("content-security-policy") != 1:
+    low = html.lower()
+    lviews = views(html)
+    if html.count(CSP_TAG) != 1 or any(v.count("content-security-policy") != 1 for v in lviews):
         errs.append("csp")
+    elif any(html.count(tag) != 1 for tag in (LINK_TAG, SCRIPT_TAG, "</head>")):
+        errs.append("csp_order")
     elif not (html.index(CSP_TAG) < html.index(LINK_TAG) < html.index(SCRIPT_TAG) < html.index("</head>")):
         errs.append("csp_order")
+    if any(v.count("http-equiv") != 1 for v in lviews):
+        errs.append("http_equiv")
     if html.count(LINK_TAG) != 1 or html.count(SCRIPT_TAG) != 1:
         errs.append("assets")
-    if html.lower().count("<script") != 1 or html.lower().count("<link") != 1:
+    if low.count("<script") != 1 or low.count("<link") != 1:
         errs.append("asset_count")
     if len(_ATTR_URL_RE.findall(html)) != 2:
         errs.append("url_attrs")
-    if _HANDLER_RE.search(html) or " style=" in html.lower() or "<!--" in html:
+    if _HANDLER_RE.search(html) or _STYLE_ATTR_RE.search(html) or "<!--" in html:
         errs.append("inline")
-    if html.lower().count("data:") != 1 or html.lower().count("blob:") != 1:
+    if html.count("<!") != 1 or not html.startswith("<!DOCTYPE html>") or "<?" in html:
+        errs.append("bogus_markup")
+    if "\\" in html:
+        errs.append("backslash")
+    if any(v.count(tok) != 1 for v in lviews for tok in DATA_BLOB):
         errs.append("data_blob_outside_csp")
     for m in _TAG_RE.finditer(html):
         if m.group(2).lower() not in ALLOWED_TAGS:
@@ -372,6 +572,19 @@ def check_html(html):
         errs.append("prologue")
     if not html.endswith("</body>\n</html>\n"):
         errs.append("epilogue")
+    return errs
+
+
+def scan_css_js(css, js):
+    """Errors for the style sheet and the script: CSS escapes, url()/@import and data:/blob: on every view."""
+    errs = []
+    if "\\" in css:
+        errs.append("css_backslash")
+    cviews = views(css)
+    if any(tok in v for v in cviews for tok in ("ur" + "l(", "@" + "import")):
+        errs.append("css_url_or_import")
+    if any(tok in v for v in cviews + views(js) for tok in DATA_BLOB):
+        errs.append("data_blob_scheme")
     return errs
 
 
@@ -391,7 +604,7 @@ def _load_ablation():
 
 def run_check(train_csv=None):
     checks = {}
-    entries = sorted(os.listdir(str(COMP / BUNDLE_REL)))
+    entries = list_bundle()
     checks["bundle_file_set"] = entries == sorted(BUNDLE_FILES + ("MANIFEST.json",))
     added = {rel: read_regular(rel) for rel in ADDED}
     checks["ascii_lf_no_tab_single_trailing_lf"] = all(text_hygiene(b) for b in added.values())
@@ -408,13 +621,14 @@ def run_check(train_csv=None):
     html, css, js = (texts[BUNDLE_REL + "/" + n] for n in BUNDLE_FILES)
     html_errs = check_html(html)
     checks["html_csp_structure"] = not html_errs
-    checks["external_urls_zero"] = sum(count_external_urls(t) for t in texts.values()) == 0
+    is_web = {rel: rel.startswith(BUNDLE_REL + "/") for rel in texts}
+    checks["external_urls_zero"] = sum(count_external_urls(t, is_web[r]) for r, t in texts.items()) == 0
     checks["bundle_banned_api_zero"] = sum(count_banned(texts[BUNDLE_REL + "/" + n]) for n in
                                            BUNDLE_FILES + ("MANIFEST.json",)) == 0
-    checks["css_js_no_data_blob_scheme"] = all(("data" + ":") not in v.lower() and ("blob" + ":") not in v.lower()
-                                               for v in (css, decoded_view(js)))
-    checks["css_no_url_or_import"] = all(tok not in compact(decoded_view(css)) for tok in ("ur" + "l(", "@" + "import"))
-    checks["privacy_leaks_zero"] = sum(count_privacy(t) for t in texts.values()) == 0
+    css_js_errs = scan_css_js(css, js)
+    checks["css_js_no_data_blob_scheme"] = "data_blob_scheme" not in css_js_errs
+    checks["css_no_url_or_import"] = not ({"css_url_or_import", "css_backslash"} & set(css_js_errs))
+    checks["privacy_leaks_zero"] = sum(count_privacy(t, is_web[r]) for r, t in texts.items()) == 0
     i18n_errs = ["i18n_parse"]
     try:
         i18n = extract_json_block(js, "I18N")
@@ -462,7 +676,11 @@ def run_check(train_csv=None):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv == ["manifest"]:
-        files = {n: read_regular(BUNDLE_REL + "/" + n) for n in BUNDLE_FILES}
+        try:
+            files = {n: read_regular(BUNDLE_REL + "/" + n) for n in BUNDLE_FILES}
+        except Refuse as exc:
+            sys.stderr.write("refused: %s\n" % exc)
+            return 2
         sys.stdout.write(manifest_text(files))
         return 0
     if not argv or argv[0] != "check" or len(argv) not in (1, 3) or (len(argv) == 3 and argv[1] != "--train-csv"):

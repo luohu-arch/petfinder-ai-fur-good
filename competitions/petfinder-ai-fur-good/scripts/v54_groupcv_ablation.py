@@ -33,7 +33,10 @@ Usage:
     python3 -I -B scripts/v54_groupcv_ablation.py check-report --report docs/v54_groupcv_ablation_report.json
 
 `run` needs numpy and scikit-learn (the repo venv); `check-report` and the helpers used by the tests are
-stdlib only. `run` refuses to overwrite an existing --out-json and never writes into data/.
+stdlib only. `run` refuses, before any compute, an existing --out-json (including a dangling symlink), a
+symlinked or missing parent and any target inside data/; `check-report` reads the report with
+O_NOFOLLOW, S_ISREG and a size cap (ASCII, LF only, no TAB, single trailing LF) and validates types, bools,
+fold-list lengths and finiteness before recomputing the gate.
 """
 
 import argparse
@@ -41,6 +44,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -347,41 +351,164 @@ def _no_dupes(pairs):
     return out
 
 
+MAX_REPORT_BYTES = 4 * 1024 * 1024
+METRIC_KEYS = ("auc", "brier", "ece", "logloss")
+
+
+def _no_symlink_walk(path):
+    """lstat every component of the absolute path; ValueError on a symlink (missing parts are allowed)."""
+    p = Path(os.path.abspath(str(path)))
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(str(cur))
+        except FileNotFoundError:
+            return p
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError("symlink in path")
+    return p
+
+
+def refuse_out_json(path):
+    """Reason to refuse --out-json before any compute, or None: existing entry (even a dangling symlink),
+    symlinked or missing parent, non-directory parent, or a target inside data/."""
+    if not path:
+        return "empty --out-json"
+    p = Path(os.path.abspath(str(path)))
+    if os.path.lexists(str(p)):
+        return "--out-json exists"
+    try:
+        _no_symlink_walk(p.parent)
+    except ValueError:
+        return "--out-json path has a symlinked component"
+    if not p.parent.is_dir():
+        return "--out-json parent is not a directory"
+    data_dir = os.path.realpath(str(COMP / "data"))
+    target = os.path.join(os.path.realpath(str(p.parent)), p.name)
+    if target == data_dir or target.startswith(data_dir + os.sep):
+        return "--out-json inside data/"
+    return None
+
+
 def load_report(path):
-    data = Path(path).read_bytes()
-    if any(b > 127 for b in data) or b"\r" in data or not data.endswith(b"\n"):
-        raise ValueError("report must be ASCII LF")
+    p = _no_symlink_walk(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(p), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_REPORT_BYTES:
+            raise ValueError("report must be a regular file within the size cap")
+        chunks, total = [], 0
+        while True:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                break
+            chunks.append(b)
+            total += len(b)
+            if total > MAX_REPORT_BYTES:
+                raise ValueError("report oversize")
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if (any(b > 127 for b in data) or b"\r" in data or b"\t" in data or not data.endswith(b"\n")
+            or data.endswith(b"\n\n")):
+        raise ValueError("report must be ASCII, LF only, no TAB, single trailing LF")
     return json.loads(data.decode("ascii"), parse_constant=_reject_constant, object_pairs_hook=_no_dupes)
 
 
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _metric_row(row):
+    return isinstance(row, dict) and all(k in row and _num(row[k]) for k in METRIC_KEYS)
+
+
+def _structure_errors(rep):
+    """Type/shape checks run before any arithmetic: a non-dict root, bools posing as numbers, truncated or
+    padded per-fold lists and non-finite metrics are all refused."""
+    errors = []
+    if not _num(rep.get("gpu_hours")):
+        errors.append("gpu_hours_type")
+    proof = rep.get("overlap_proof")
+    if not isinstance(proof, list) or not all(isinstance(p, dict) for p in proof):
+        errors.append("overlap_proof_type")
+    else:
+        for p in proof:
+            if not all(_int(p.get(k)) for k in ("fold", "n_val", "shared_groups", "inner_shared_groups_max")):
+                errors.append("overlap_proof_field_type_%s" % p.get("fold"))
+    data = rep.get("data")
+    if not isinstance(data, dict) or not _int(data.get("rows")):
+        errors.append("data_rows_type")
+    per_fold, pooled = rep.get("per_fold"), rep.get("pooled")
+    if not isinstance(per_fold, dict) or not isinstance(pooled, dict):
+        errors.append("metrics_type")
+        return errors
+    for k, rows in per_fold.items():
+        if not isinstance(rows, list) or len(rows) != N_SPLITS:
+            errors.append("per_fold_len_%s" % k)
+        elif not all(_metric_row(r) for r in rows):
+            errors.append("per_fold_value_%s" % k)
+    for k, row in pooled.items():
+        if not _metric_row(row):
+            errors.append("pooled_value_%s" % k)
+    if not isinstance(rep.get("gate"), dict):
+        errors.append("gate_type")
+    if _stray_bool(rep, None):
+        errors.append("bool_as_number")
+    return errors
+
+
+def _stray_bool(obj, key):
+    """True when a JSON bool appears anywhere except as a gate "recommended" flag."""
+    if isinstance(obj, bool):
+        return key != "recommended"
+    if isinstance(obj, dict):
+        return any(_stray_bool(v, k) for k, v in obj.items())
+    if isinstance(obj, list):
+        return any(_stray_bool(v, key) for v in obj)
+    return False
+
+
 def check_report(rep):
+    if not isinstance(rep, dict):
+        return {"ok": False, "errors": ["root_type"], "verdict": None, "status": "V54_GROUPCV_REPORT_NO_GO"}
     errors = []
     if rep.get("schema") != REPORT_SCHEMA:
         errors.append("schema")
     if rep.get("identity") != "luohu-arch":
         errors.append("identity")
-    if rep.get("gpu_hours") != 0.0:
+    struct = _structure_errors(rep)
+    errors += struct
+    if rep.get("gpu_hours") != 0.0 or isinstance(rep.get("gpu_hours"), bool):
         errors.append("gpu_hours")
-    proof = rep.get("overlap_proof", [])
+    if struct:
+        return {"ok": False, "errors": errors, "verdict": None, "status": "V54_GROUPCV_REPORT_NO_GO"}
+    proof = rep["overlap_proof"]
     if len(proof) != N_SPLITS:
         errors.append("fold_count")
     for p in proof:
-        if p.get("shared_groups") != 0 or p.get("inner_shared_groups_max") != 0:
-            errors.append("overlap_fold_%s" % p.get("fold"))
-    if sum(p.get("n_val", 0) for p in proof) != rep.get("data", {}).get("rows"):
+        if p["shared_groups"] != 0 or p["inner_shared_groups_max"] != 0:
+            errors.append("overlap_fold_%s" % p["fold"])
+    if sum(p["n_val"] for p in proof) != rep["data"]["rows"]:
         errors.append("partition")
-    per_fold, pooled = rep.get("per_fold", {}), rep.get("pooled", {})
+    per_fold, pooled = rep["per_fold"], rep["pooled"]
     if set(per_fold) != set(ALL_HEADS) or set(pooled) != set(ALL_HEADS):
         errors.append("heads")
     else:
-        if gate(per_fold, pooled) != rep.get("gate"):
+        if gate(per_fold, pooled) != rep["gate"]:
             errors.append("gate_mismatch")
         for k in (BASE_TEACHER, BASE_STUDENT):
             pub = PUBLISHED["v5_teacher" if k == BASE_TEACHER else "v5_student"]
             if abs(pooled[k]["auc"] - pub) > 0.0006:
                 errors.append("baseline_not_reproduced_%s" % k)
     return {"ok": not errors, "errors": errors,
-            "verdict": rep.get("gate", {}).get("verdict"), "status": "V54_GROUPCV_REPORT_GO" if not errors
+            "verdict": rep["gate"].get("verdict"), "status": "V54_GROUPCV_REPORT_GO" if not errors
             else "V54_GROUPCV_REPORT_NO_GO"}
 
 
@@ -396,8 +523,9 @@ def main(argv=None):
     c.add_argument("--report", required=True)
     args = ap.parse_args(argv)
     if args.cmd == "run":
-        if Path(args.out_json).exists():
-            sys.stderr.write("refused: --out-json exists\n")
+        why = refuse_out_json(args.out_json)
+        if why is not None:
+            sys.stderr.write("refused: %s\n" % why)
             return 2
         return run(args.data, args.out_json, max(1, min(args.workers, N_SPLITS)))
     if args.cmd == "check-report":
