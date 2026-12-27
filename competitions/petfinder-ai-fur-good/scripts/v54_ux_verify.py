@@ -8,8 +8,10 @@ never writes anything into the repository; it checks the committed bundle in pla
 - MANIFEST.json hashes and the cost summary pin it declares;
 - zero external URLs, protocol-relative hosts, IPv4 hosts, CDN, font, analytics, tracker or network-API
   tokens, checked on the raw text and on a decoded view (HTML entities, JS/JSON and CSS escapes);
-- index.html is parsed by a single-pass, linear-time tokenizer: allow-listed tags only, exactly one CSP
-  meta tag in <head> with the exact policy, no other http-equiv, exactly one empty
+- index.html is parsed by a single-pass, linear-time tokenizer (at most 1024 '&' references in the file):
+  allow-listed tags only, canonical <html><head>...</head><body>...</body></html> structure with only
+  meta/title/link/script in <head>, exactly one CSP meta tag in <head> before any link/script with the exact
+  policy, no other http-equiv, exactly one empty
   <script src="app.js" defer>, no inline event handler, style attribute or <style>, no comments, no
   javascript:/data:/vbscript: values and no URL-bearing attribute other than the two local assets;
 - the ROI panel shows the simulated figures, and the ECON literal in app.js reconciles field by field to
@@ -29,7 +31,8 @@ Usage (stdlib only, Python 3.9+):
     python3 -I -B scripts/v54_ux_verify.py check [--train-csv P] [--kit DIR]
 
 Prints one sorted ASCII JSON document. Exit 0 = V54_UX_BUNDLE_GO, 1 = V54_UX_BUNDLE_NO_GO, 2 = refused
-(including an empty flag value, an empty or header-only training CSV, or any symlinked path).
+(including an empty flag value, an empty or header-only training CSV, a training CSV with NUL bytes,
+duplicate header columns or a csv.Error, or any symlinked path).
 """
 
 import csv
@@ -107,7 +110,8 @@ HOST_TLDS = frozenset((
     "nl in au ca ch se no es it pl br kr tw hk id th vn ph nz ie at dk fi cz pt gr tr il za ar mx cl cc ws to "
     "fm sh site online club link page cloud tech store shop pw tk ml ga cf gq su onion local localhost lan "
     "internal arpa").split())
-MAX_ESCAPES = 8192  # decoded views: more escapes than this in one file is refused (fail closed)
+MAX_ESCAPES = 2048  # JS/CSS decoded views: more backslashes in one file is refused (app.js has 668)
+MAX_HTML_ESCAPES = 1024  # index.html: more '&' than this is refused before any decode (the kit emits 26)
 MAX_TAGS = 1024  # index.html tokenizer: more tags than this is refused (the kit emits 262 tokens)
 MAX_ATTRS = 1024  # index.html tokenizer: more attributes than this is refused (the kit emits 234)
 IPV4_RE = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])")
@@ -120,6 +124,12 @@ BANNED = ("cdnjs", "googleapis", "gstatic", "jsdelivr", "unpkg", "cloudflare", "
           "javascript:", "vbscript:", "data:", "postmessage", "window.open", "document.cookie",
           "serviceworker", "indexeddb")
 BANNED_CSS = ("url(", "expression(")
+# Checked on a compact view (/* */ comments and all whitespace/control characters removed), so
+# `import ("x")`, `import/**/("x")`, `window .open` and `document\n.cookie` are seen as well.
+BANNED_COMPACT = ("import(", "window.open", "document.cookie", "fetch(")
+# The bare word "import" (static or dynamic, import.meta) never appears in the bundle; fixed-width
+# lookarounds keep this linear.
+IMPORT_WORD_RE = re.compile(r"(?<![a-z0-9_$])import(?![a-z0-9_$])")
 # Anchored on "@": the lookbehind requires a local-part character, the domain is bounded, so each "@"
 # costs O(1) and the scan is linear.
 EMAIL_RE = re.compile(r"(?<=[A-Za-z0-9._%+\-])@[A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63}){0,8}\.[A-Za-z]{2,24}")
@@ -130,8 +140,12 @@ DENY_IDENTITY = ("xu" + "luohu",)  # the commercial identity must never appear i
 # int() never sees an unbounded digit run.
 _BIG_NUMREF_RE = re.compile(r"&#[xX]?0*[0-9A-Fa-f]{8}")
 _BIG_JS_ESC_RE = re.compile(r"\\u\{0*[0-9A-Fa-f]{7}")
-_JS_ESC_RE = re.compile(r"\\(u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|.)", re.S)
-_CSS_ESC_RE = re.compile(r"\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|(.))", re.S)
+# A backslash before a line terminator (\<LF>, \<CR>, \<CRLF>, and \<FF> in CSS) is a LineContinuation
+# and decodes to the empty string, exactly as in JS and CSS strings.
+_JS_ESC_RE = re.compile(r"\\(u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|\r\n|.)", re.S)
+_CSS_ESC_RE = re.compile(r"\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|(\r\n|.))", re.S)
+_JS_LINE_CONT = frozenset(("\n", "\r", "\r\n", "\u2028", "\u2029"))
+_CSS_LINE_CONT = frozenset(("\n", "\r", "\r\n", "\f"))
 _WS_CTRL_RE = re.compile(r"[\x00-\x20\x7f]+")
 
 # index.html tokenizer pieces (each matched at a fixed position, no backtracking across tokens).
@@ -150,6 +164,7 @@ URL_ATTRS = frozenset(("href", "src", "action", "formaction", "srcset", "imagesr
                        "background", "ping", "manifest", "codebase", "cite", "longdesc", "xlink:href", "lowsrc",
                        "dynsrc", "icon", "usemap", "archive", "classid", "profile", "itemtype"))
 LOCAL_ASSETS = {("link", "href"): "app.css", ("script", "src"): "app.js"}
+HEAD_TAGS = frozenset(("meta", "title", "link", "script"))
 
 
 class Refuse(Exception):
@@ -266,17 +281,40 @@ def check_files(files):
     return errs
 
 
+def _reject_constant(name):
+    raise ValueError("non-finite JSON constant %s" % name)
+
+
+def _unique_pairs(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate JSON key")
+        out[k] = v
+    return out
+
+
+def strict_json(text):
+    """json.loads that refuses NaN/Infinity and duplicate object keys (ValueError)."""
+    return json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_unique_pairs)
+
+
+MANIFEST_KEYS = frozenset(("files", "identity", "kit", "source_cost_json_sha256", "version"))
+
+
 def check_manifest(files, cost_bytes):
     errs = []
     raw = files.get("MANIFEST.json")
     if raw is None:
         return ["MANIFEST.json missing"]
     try:
-        man = json.loads(raw.decode("ascii"))
+        man = strict_json(raw.decode("ascii"))
     except (UnicodeDecodeError, ValueError):
-        return ["MANIFEST.json is not ASCII JSON"]
+        return ["MANIFEST.json is not strict ASCII JSON"]
     if not isinstance(man, dict):
         return ["MANIFEST.json is not an object"]
+    if set(man) != MANIFEST_KEYS:
+        errs.append("MANIFEST key set mismatch")
     if man.get("kit") != KIT_NAME or man.get("version") != KIT_VERSION or man.get("identity") != "luohu-arch":
         errs.append("MANIFEST identity/kit/version mismatch")
     if man.get("source_cost_json_sha256") != sha256_bytes(cost_bytes):
@@ -287,10 +325,11 @@ def check_manifest(files, cost_bytes):
         return errs
     for name, meta in sorted(listed.items()):
         data = files.get(name)
-        if data is None or not isinstance(meta, dict):
+        if (data is None or not isinstance(meta, dict) or set(meta) != {"bytes", "sha256"}
+                or type(meta["bytes"]) is not int):
             errs.append("MANIFEST entry %s unusable" % name)
             continue
-        if meta.get("bytes") != len(data) or meta.get("sha256") != sha256_bytes(data):
+        if meta["bytes"] != len(data) or meta["sha256"] != sha256_bytes(data):
             errs.append("MANIFEST entry %s does not match file" % name)
     return errs
 
@@ -315,13 +354,36 @@ def _js_sub(m):
         return _chr(int(g[2:-1] if g[1] == "{" else g[1:], 16))
     if g[0] == "x" and len(g) == 3:
         return _chr(int(g[1:], 16))
+    if g in _JS_LINE_CONT:
+        return ""
     return g
 
 
 def _css_sub(m):
     if m.group(1) is not None:
         return _chr(int(m.group(1), 16))
-    return m.group(2)
+    g = m.group(2)
+    return "" if g in _CSS_LINE_CONT else g
+
+
+def _compact(text):
+    """Drop /* */ comments (an unterminated one runs to the end) and all whitespace/control characters.
+    Linear: one forward find per comment boundary."""
+    if "/*" in text:
+        parts = []
+        i = 0
+        while True:
+            j = text.find("/*", i)
+            if j < 0:
+                parts.append(text[i:])
+                break
+            parts.append(text[i:j])
+            k = text.find("*/", j + 2)
+            if k < 0:
+                break
+            i = k + 2
+        text = "".join(parts)
+    return _WS_CTRL_RE.sub("", text)
 
 
 def decode_view(name, text):
@@ -329,7 +391,7 @@ def decode_view(name, text):
     if name.endswith(".html"):
         if "&" not in text:
             return text, []
-        if text.count("&") > MAX_ESCAPES:
+        if text.count("&") > MAX_HTML_ESCAPES:
             return text, ["%s: too many character references" % name]
         if _BIG_NUMREF_RE.search(text):
             return text, ["%s: oversized numeric character reference" % name]
@@ -379,23 +441,31 @@ def count_external_urls(files):
 def parse_html(text):
     """Single-pass tokenizer for the restricted HTML the kit emits.
 
-    Returns (tokens, errors). Tokens: ("start", name, [(attr, decoded_value)], rawtext_body_or_None) and
-    ("end", name). Anything outside the restricted grammar (comments, processing instructions, a stray '<',
-    unterminated tags, quotes or raw-text elements, attribute-bearing end tags) is an error and stops the
-    scan (fail closed). Every character is examined a bounded number of times.
+    Returns (tokens, errors). Tokens: ("start", name, [(attr, decoded_value)], rawtext_body_or_None),
+    ("end", name) and ("text",) for each run of non-whitespace character data between tags (outside
+    raw-text bodies). Anything outside the restricted grammar (comments, processing instructions, a stray
+    '<', unterminated tags, quotes or raw-text elements, attribute-bearing end tags, more than
+    MAX_HTML_ESCAPES '&' characters) is an error and stops the scan (fail closed). Every character is
+    examined a bounded number of times, and at most MAX_HTML_ESCAPES references are ever decoded.
     """
     toks, errs = [], []
+    if text.count("&") > MAX_HTML_ESCAPES:
+        return toks, ["too many character references"]
     low = text.lower()
     n = len(text)
     i = 0
     nattrs = 0
+    ntags = 0
     while True:
         j = text.find("<", i)
+        if text[i:j if j >= 0 else n].strip(" \t\n\r\f"):
+            toks.append(("text",))
         if j < 0:
             break
-        if len(toks) >= MAX_TAGS:
+        if ntags >= MAX_TAGS:
             errs.append("more than %d tags" % MAX_TAGS)
             break
+        ntags += 1
         i = j
         if text.startswith("<!--", i):
             errs.append("HTML comment present")
@@ -506,27 +576,66 @@ def parse_html(text):
 
 
 def check_html(text):
-    """Structural offline/CSP checks on index.html via parse_html()."""
+    """Structural offline/CSP checks on index.html via parse_html().
+
+    The document must follow the canonical HTML5 shape, so that browsers build the same tree this check
+    sees: <html>, then <head> holding only meta/title/link/script (anything else, or non-whitespace text,
+    would implicitly close <head> and move later metas into <body>, where a CSP meta is ignored), then
+    </head>, <body> ... </body>, </html>, with no second <html>/<head>/<body> and no text outside <body>.
+    The CSP meta must sit inside <head> before any script or link element.
+    """
     errs = []
     toks, perrs = parse_html(text)
     errs += ["index.html: %s" % e for e in perrs]
-    depth_head = 0
-    head_seen = head_closed = False
+    state = "pre"  # pre -> html -> head -> afterhead -> body -> afterbody -> done
+    struct = []
     csp_metas = 0
     csp_in_head_first = False
+    resources = 0
     scripts = []
     for t in toks:
+        if t[0] == "text":
+            if state != "body":
+                struct.append("text outside <body>")
+            continue
         if t[0] == "end":
-            if t[1] == "head":
-                head_closed = True
-                depth_head = 0
+            name = t[1]
+            if state == "head" and name == "head":
+                state = "afterhead"
+            elif state == "head" and name in ("title", "script"):
+                pass
+            elif state == "body" and name == "body":
+                state = "afterbody"
+            elif state == "afterbody" and name == "html":
+                state = "done"
+            elif state != "body" or name in ("head", "html"):
+                struct.append("end tag </%s> out of place" % name)
             continue
         _, name, attrs, body = t
         if name not in ALLOWED_TAGS:
             errs.append("index.html: tag <%s> not allowed" % name)
-        if name == "head":
-            head_seen = True
-            depth_head = 1
+        if name == "html":
+            if state == "pre":
+                state = "html"
+            else:
+                struct.append("<html> out of place")
+        elif name == "head":
+            if state == "html":
+                state = "head"
+            else:
+                struct.append("<head> out of place")
+        elif name == "body":
+            if state == "afterhead":
+                state = "body"
+            else:
+                struct.append("<body> out of place")
+        elif state == "head":
+            if name not in HEAD_TAGS:
+                struct.append("<%s> inside <head>" % name)
+        elif state != "body":
+            struct.append("<%s> outside <head>/<body>" % name)
+        if name in ("link", "script"):
+            resources += 1
         names = [a for a, _ in attrs]
         if len(set(names)) != len(names):
             errs.append("index.html: duplicate attribute in <%s>" % name)
@@ -550,12 +659,16 @@ def check_html(text):
                 errs.append("index.html: http-equiv %r not allowed" % equiv[:32])
             else:
                 csp_metas += 1
-                if (set(amap) == {"http-equiv", "content"} and amap["content"] == CSP and depth_head
-                        and not head_closed and not scripts and csp_metas == 1):
+                if (set(amap) == {"http-equiv", "content"} and amap["content"] == CSP and state == "head"
+                        and not struct and not resources and csp_metas == 1):
                     csp_in_head_first = True
         if name == "script":
             scripts.append((attrs, body))
-    if csp_metas != 1 or not csp_in_head_first or not head_seen:
+    if state != "done" and not perrs:
+        struct.append("document does not end with </body></html>")
+    for e in struct[:1]:
+        errs.append("index.html: document structure: %s" % e)
+    if csp_metas != 1 or not csp_in_head_first:
         errs.append("index.html: exact CSP meta tag missing or duplicated")
     if (len(scripts) != 1 or scripts[0][1] is None or scripts[0][1] != ""
             or scripts[0][0] != [("src", "app.js"), ("defer", "")]):
@@ -578,6 +691,15 @@ def check_offline(files):
                 if tok not in seen and tok in low:
                     seen.add(tok)
                     errs.append("%s: banned token %r" % (name, tok))
+            compact = _compact(low)
+            for tok in BANNED_COMPACT:
+                key = "compact:" + tok
+                if key not in seen and tok in compact:
+                    seen.add(key)
+                    errs.append("%s: banned token %r (whitespace/comment split)" % (name, tok))
+            if "import" not in seen and "import" in low and IMPORT_WORD_RE.search(low):
+                seen.add("import")
+                errs.append("%s: banned word 'import'" % name)
     html_text = _texts(files).get("index.html", "")
     if any("refresh" in t.lower() for t in views.get("index.html", [html_text])):
         errs.append("index.html: meta refresh present")
@@ -587,13 +709,23 @@ def check_offline(files):
 
 # ---------------------------------------------------------------- content and economics
 
+def _num(v):
+    if type(v) not in (int, float) or v != v or v in (float("inf"), float("-inf")):
+        raise ValueError("cost summary value is not a finite number")
+    return v
+
+
 def _fmt(v, nd):
-    return format(float(v), ".%df" % nd)
+    return format(float(_num(v)), ".%df" % nd)
 
 
 def expected_econ(cost_bytes):
-    """ECON literal the kit derives from static_cached_classical in the frozen cost summary."""
-    cost = json.loads(cost_bytes.decode("utf-8"))
+    """ECON literal the kit derives from static_cached_classical in the frozen cost summary (strict JSON,
+    finite non-bool numbers only; anything else raises ValueError)."""
+    cost = strict_json(cost_bytes.decode("utf-8"))
+    if not isinstance(cost, dict) or not isinstance(cost.get("architectures"), list) \
+            or not isinstance(cost.get("assumptions"), dict):
+        raise ValueError("cost summary shape")
     arch = [a for a in cost["architectures"] if isinstance(a, dict) and a.get("key") == ECON_ARCH]
     if len(arch) != 1:
         raise ValueError("cost summary lacks %s" % ECON_ARCH)
@@ -601,9 +733,9 @@ def expected_econ(cost_bytes):
     asm = cost["assumptions"]
     return {
         "avg_donation_usd": _fmt(asm["avg_donation_usd"], 2),
-        "break_even_donors": "%d" % a["break_even_donors_no_match"],
-        "break_even_donors_with_match": "%d" % a["break_even_donors_with_match"],
-        "donors": "%d" % round(a["expected_donors"]),
+        "break_even_donors": "%d" % _num(a["break_even_donors_no_match"]),
+        "break_even_donors_with_match": "%d" % _num(a["break_even_donors_with_match"]),
+        "donors": "%d" % round(_num(a["expected_donors"])),
         "fees_usd": _fmt(a["donor_payment_processing_usd"], 2),
         "fees_with_match_usd": _fmt(a["total_payment_processing_with_match_usd"], 2),
         "gross_usd": _fmt(a["gross_donations_usd"], 2),
@@ -612,7 +744,7 @@ def expected_econ(cost_bytes):
         "infra_total_usd": _fmt(a["monthly_infra_total_usd"], 2),
         "margin_pct": _fmt(a["net_margin_donor_only_pct"], 1),
         "margin_with_match_pct": _fmt(a["net_margin_with_match_pct"], 1),
-        "match_ratio_pct": "%d" % round(asm["sponsor_match_ratio"] * 100),
+        "match_ratio_pct": "%d" % round(_num(asm["sponsor_match_ratio"]) * 100),
         "match_usd": _fmt(a["sponsor_match_usd"], 2),
         "net_usd": _fmt(a["net_to_shelters_donor_only_usd"], 2),
         "net_with_match_usd": _fmt(a["net_to_shelters_with_match_usd"], 2),
@@ -627,7 +759,7 @@ def check_econ(files, cost_bytes):
     if b < 0 or e < 0 or js.count(ECON_BEGIN) != 1 or js.count(ECON_END) != 1 or e < b:
         return ["app.js: ECON literal missing or duplicated"]
     try:
-        got = json.loads(js[b + len(ECON_BEGIN):e])
+        got = strict_json(js[b + len(ECON_BEGIN):e])
         want = expected_econ(cost_bytes)
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         return ["app.js: ECON literal or cost summary unreadable"]
@@ -694,31 +826,45 @@ def check_privacy(files):
 def load_train_ids(train_csv):
     """Return the set of PetID/RescuerID values; refuses symlinks, specials, missing columns and no rows."""
     data = _read_regular(train_csv)
+    if b"\x00" in data:
+        raise Refuse("train csv contains NUL bytes")
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise Refuse("train csv is not UTF-8")
-    ids = set()
+    found = {"PetID": set(), "RescuerID": set()}
     rows = 0
-    rd = csv.DictReader(io.StringIO(text, newline=""))
-    if not rd.fieldnames or "PetID" not in rd.fieldnames or "RescuerID" not in rd.fieldnames:
-        raise Refuse("train csv lacks PetID/RescuerID columns")
-    for row in rd:
-        rows += 1
-        for col in ("PetID", "RescuerID"):
-            v = (row.get(col) or "").strip()
-            if v:
-                ids.add(v)
-    if not rows or not ids:
+    try:
+        rd = csv.reader(io.StringIO(text, newline=""))
+        header = next(rd, None)
+        if not header:
+            raise Refuse("train csv lacks PetID/RescuerID columns")
+        header = [h.strip() for h in header]
+        if len(set(header)) != len(header):
+            raise Refuse("train csv has duplicate header columns")
+        if "PetID" not in header or "RescuerID" not in header:
+            raise Refuse("train csv lacks PetID/RescuerID columns")
+        cols = {c: header.index(c) for c in found}
+        for row in rd:
+            rows += 1
+            for col, idx in cols.items():
+                v = row[idx].strip() if idx < len(row) else ""
+                if v:
+                    found[col].add(v)
+    except csv.Error as exc:
+        raise Refuse("train csv is malformed: %s" % exc)
+    if not rows or not found["PetID"] or not found["RescuerID"]:
         raise Refuse("train csv has no ID rows")
-    return ids
+    return found["PetID"] | found["RescuerID"]
 
 
 def count_id_hits(files, ids):
-    """Case-insensitive count of IDs present in any raw or decoded view of the bundle."""
-    views, _ = _views(files)
+    """Case-insensitive count of IDs present in any raw or decoded view of the bundle. A file whose
+    decoded view is refused (too many or oversized escapes) cannot be scanned and counts as one hit
+    (fail closed)."""
+    views, verrs = _views(files)
     blob = "\n".join(t for _, vs in sorted(views.items()) for t in vs).lower()
-    return sum(1 for i in {x.lower() for x in ids if x} if i in blob)
+    return sum(1 for i in {x.lower() for x in ids if x} if i in blob) + len(verrs)
 
 
 # ---------------------------------------------------------------- frozen surfaces and kit
@@ -864,7 +1010,7 @@ def main(argv=None):
         opts[key] = val
     try:
         rep = run_check(train_csv=opts["--train-csv"], kit_dir=opts["--kit"])
-    except (Refuse, OSError, ValueError) as exc:
+    except (Refuse, OSError, ValueError, csv.Error) as exc:
         sys.stderr.write("REFUSED: %s\n" % exc)
         return 2
     sys.stdout.write(json.dumps(rep, sort_keys=True, indent=2, ensure_ascii=True) + "\n")

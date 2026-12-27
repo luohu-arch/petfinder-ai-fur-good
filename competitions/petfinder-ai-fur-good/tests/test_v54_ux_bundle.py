@@ -610,6 +610,312 @@ class TestN1Econ(unittest.TestCase):
         self.assertTrue(V.check_econ(files, _cost()))
 
 
+def _time_ms(fn, arg, reps=5):
+    """Best-of-reps (process_time ms, perf_counter ms) for fn(arg)."""
+    cpu = wall = None
+    for _ in range(reps):
+        c0, w0 = time.process_time(), time.perf_counter()
+        fn(arg)
+        c1, w1 = time.process_time(), time.perf_counter()
+        dc, dw = (c1 - c0) * 1000.0, (w1 - w0) * 1000.0
+        cpu = dc if cpu is None else min(cpu, dc)
+        wall = dw if wall is None else min(wall, dw)
+    return cpu, wall
+
+
+def _pad(prefix, fill="a"):
+    return prefix + fill * ((N72K - len(prefix)) // len(fill))
+
+
+class TestD1I1EntityBudget(unittest.TestCase):
+    """D1-I-1: HTML references are capped before any decode (parse_html included); every 72 KiB entity
+    and tag probe stays within 25 ms of CPU and wall time."""
+
+    PROBES = {
+        "72k_8192_attr": _pad('<p a="' + "&#1;" * 8192 + '">'),
+        "attr_18k_numref_3": '<p a="' + "&#1;" * 18429 + '">',
+        "attr_14k_numref_5": '<p a="' + "&#65;" * 14743 + '">',
+        "html_8192_numref_body": _pad("&#1;" * 8192),
+        "attr_cap_1024": _pad('<p a="' + "&#1114111;" * 1024 + '">', "<p>"),
+        "attr_cap_1024_named": _pad('<p a="' + "&CounterClockwiseContourIntegral;" * 1024 + '">'),
+        "body_cap_1024": _pad("&#x10FFFF;" * 1024, "<b>x</b>"),
+        "attrs_cap_1024": _pad('<p a="&#65;">' * 1024),
+        "dense_tags": _pad("", "<p>"),
+        "dense_end_tags": _pad("", "</p>"),
+        "dense_attr_tags": _pad("", '<p a="&#65;">'),
+        "dense_text_tags": _pad("", "<b>x"),
+        "amp_only": "&" * N72K,
+        "amp_1025": _pad("&#65;" * 1025),
+        "compact_comments": _pad("", "/*"),
+        "compact_unterminated": _pad("/*", "x "),
+        "compact_ws": _pad("", "window \n"),
+        "import_words": _pad("", "import "),
+        "line_cont": _pad("", "\\\n"),
+        "line_cont_crlf": _pad("", "\\\r\n"),
+    }
+
+    def test_entity_cap_values(self):
+        self.assertEqual(V.MAX_HTML_ESCAPES, 1024)
+        self.assertEqual(V.MAX_ESCAPES, 2048)
+        files = _files()
+        self.assertLess(files["index.html"].count(b"&"), V.MAX_HTML_ESCAPES)
+        self.assertLess(files["app.js"].count(b"\\"), V.MAX_ESCAPES)
+        self.assertLess(files["app.css"].count(b"\\"), V.MAX_ESCAPES)
+
+    def test_over_cap_refused_before_decode(self):
+        for key in ("72k_8192_attr", "attr_18k_numref_3", "attr_14k_numref_5", "html_8192_numref_body",
+                    "amp_only", "amp_1025"):
+            text = self.PROBES[key]
+            toks, errs = V.parse_html(text)
+            self.assertEqual(toks, [], key)
+            self.assertEqual(errs, ["too many character references"], key)
+            self.assertTrue(V.decode_view("index.html", text)[1], key)
+            self.assertTrue(V.check_offline({"index.html": text.encode("ascii")}), key)
+
+    def test_72k_probes_within_budget_cpu_and_wall(self):
+        fns = (V.parse_html, V.check_html)
+        file_fns = (V.check_offline, V.check_privacy, V.count_external_urls)
+        for key, text in sorted(self.PROBES.items()):
+            self.assertLessEqual(len(text), N72K, key)
+            for fn in fns:
+                cpu, wall = _time_ms(fn, text)
+                self.assertLessEqual(cpu, BUDGET_MS, (key, fn.__name__, "cpu", cpu))
+                self.assertLessEqual(wall, BUDGET_MS, (key, fn.__name__, "wall", wall))
+            for name in ("index.html", "app.js", "app.css"):
+                files = {name: text.encode("ascii")}
+                for fn in file_fns:
+                    cpu, wall = _time_ms(fn, files)
+                    self.assertLessEqual(cpu, BUDGET_MS, (key, name, fn.__name__, "cpu", cpu))
+                    self.assertLessEqual(wall, BUDGET_MS, (key, name, fn.__name__, "wall", wall))
+                ids = {"abc123def", "0123456789abcdef0123456789abcdef"}
+                cpu, wall = _time_ms(lambda f: V.count_id_hits(f, ids), files)
+                self.assertLessEqual(cpu, BUDGET_MS, (key, name, "count_id_hits", "cpu", cpu))
+                self.assertLessEqual(wall, BUDGET_MS, (key, name, "count_id_hits", "wall", wall))
+
+
+LC = "\\\n"  # JS/CSS LineContinuation: backslash + LF evaluates to the empty string
+
+
+class TestD1I2LineContinuationAndImport(unittest.TestCase):
+    """D1-I-2: \\<LF>, \\<CR>, \\<CRLF> decode to nothing; spaced/commented import(, window.open and
+    document.cookie are seen."""
+
+    def test_decode_line_continuations(self):
+        for sep in ("\\\n", "\\\r", "\\\r\n", "\\\u2028"):
+            self.assertEqual(V.decode_view("app.js", "fe%stch" % sep)[0], "fetch", repr(sep))
+        for sep in ("\\\n", "\\\r", "\\\r\n", "\\\f"):
+            self.assertEqual(V.decode_view("app.css", "u%srl(" % sep)[0], "url(", repr(sep))
+        self.assertEqual(V.decode_view("app.js", "a\\nb")[0], "anb")
+        self.assertEqual(V.decode_view("app.css", "\\41 b")[0], "Ab")
+
+    def test_js_url_split(self):
+        files = _mut("app.js", "\n", '\nvar u = "ht%stps:%s/%s/evil%s.ru/p.js";\n' % (LC, LC, LC, LC))
+        self.assertGreater(V.count_external_urls(files), 0)
+        self.assertTrue(V.check_offline(files))
+        files = _mut("app.js", "\n", '\nvar u = "ht\\\r\ntps:\\\r\n/\\\r\n/evil.ru";\n')
+        self.assertGreater(V.count_external_urls(files), 0)
+
+    def test_js_fetch_split(self):
+        files = _mut("app.js", "\n", '\nwindow["fe%stch"]("/exfil");\n' % LC)
+        self.assertTrue(any("fetch" in e for e in V.check_offline(files)))
+
+    def test_js_privacy_split(self):
+        for tok in ('"xu%sluohu-alt"' % LC, '"a%s@%sb.org"' % (LC, LC), '"/Us%sers/x"' % LC):
+            files = _mut("app.js", "\n", "\nvar s = %s;\n" % tok)
+            self.assertTrue(V.check_privacy(files), tok)
+
+    def test_js_train_id_split(self):
+        rid = "0123456789abcdef0123456789abcdef"
+        files = _mut("app.js", "\n", '\nvar r = "%s%s%s";\n' % (rid[:16], LC, rid[16:]))
+        self.assertEqual(V.count_id_hits(files, {rid}), 1)
+
+    def test_css_split(self):
+        files = _mut("app.css", "\n", '\nb::after{content:"xu%sluohu-alt a%s@b.org"}\n' % (LC, LC))
+        self.assertTrue(V.check_privacy(files))
+        files = _mut("app.css", "\n", '\nb::after{content:"ht%stps:/%s/evil.ru"}\n' % (LC, LC))
+        self.assertGreater(V.count_external_urls(files), 0)
+        self.assertTrue(V.check_offline(files))
+
+    def test_spaced_and_commented_api_tokens(self):
+        for src in ('import ("./evil.js");', 'import\n("./evil.js");', 'import/**/("./evil.js");',
+                    'import /* x */ ("./evil.js");', "var m = import.meta;", 'window .open("/x");',
+                    'window\n.\nopen("/x");', "var c = document .cookie;", "var c = document/**/.cookie;",
+                    'self.fetch ("/x");', 'im\\u0070ort ("./e.js");', 'imp%sort("./e.js");' % LC):
+            files = _mut("app.js", "\n", "\n" + src + "\n")
+            self.assertTrue(V.check_offline(files), src)
+
+    def test_compact_view(self):
+        self.assertEqual(V._compact("a /* b */ c\n.d"), "ac.d")
+        self.assertEqual(V._compact("a /* never closed import("), "a")
+        self.assertEqual(V._compact("x*/y/*z*/w"), "x*/yw")
+
+    def test_committed_bundle_still_clean(self):
+        self.assertEqual(V.check_offline(_files()), [])
+        self.assertEqual(V.check_privacy(_files()), [])
+        self.assertEqual(V.count_external_urls(_files()), 0)
+
+
+HEAD_OPEN = "<head>\n"
+
+
+class TestD1I3HeadBodyDifferential(unittest.TestCase):
+    """D1-I-3: anything that would make a browser place the CSP meta in <body> fails closed."""
+
+    def _bad(self, files, label):
+        self.assertTrue(V.check_html(files["index.html"].decode("ascii")), label)
+        self.assertTrue(V.check_offline(files), label)
+
+    def test_div_before_csp_inside_head(self):
+        self._bad(_mut("index.html", CSP_META, "<div></div>" + CSP_META), "div-before-csp")
+
+    def test_head_moved_inside_body(self):
+        text = _files()["index.html"].decode("ascii")
+        h0 = text.index("<head>")
+        h1 = text.index("</head>") + len("</head>")
+        head = text[h0:h1]
+        moved = text[:h0] + text[h1:]
+        moved = moved.replace("<body>", "<body>" + head, 1)
+        self._bad({"index.html": moved.encode("ascii")}, "head-in-body")
+
+    def test_other_structure_breaks(self):
+        for label, old, new in (
+            ("text-before-csp", CSP_META, "x" + CSP_META),
+            ("span-before-csp", CSP_META, "<span></span>" + CSP_META),
+            ("p-in-head-after-csp", CSP_META, CSP_META + "<p></p>"),
+            ("end-body-in-head", CSP_META, "</body>" + CSP_META),
+            ("second-head", "<body>", "<head></head><body>"),
+            ("second-body", "<main>", "<body><main>"),
+            ("second-html", "<main>", "<html><main>"),
+            ("link-before-csp", CSP_META, '<link rel="stylesheet" href="app.css">' + CSP_META),
+            ("tag-after-html", "</html>", "</html><p>x</p>"),
+            ("text-after-html", "</html>", "</html>x"),
+            ("text-between-head-body", "<body>", "x<body>"),
+            ("no-html-end", "</html>", ""),
+            ("no-body-end", "</body>", ""),
+            ("missing-html-start", '<html lang="en">', ""),
+            ("missing-head-start", HEAD_OPEN, ""),
+        ):
+            self._bad(_mut("index.html", old, new), label)
+
+    def test_committed_structure_ok(self):
+        toks, errs = V.parse_html(_files()["index.html"].decode("ascii"))
+        self.assertEqual(errs, [])
+        self.assertIn(("text",), toks)
+        self.assertEqual(V.check_html(_files()["index.html"].decode("ascii")), [])
+
+
+class TestD1I4TrainCsv(unittest.TestCase):
+    """D1-I-4: NUL bytes, csv.Error and duplicate header columns are refused (rc=2, empty stdout) on every
+    Python, never a crash or a silent GO."""
+
+    BODIES = (
+        ("nul", b"PetID,RescuerID\nabc\x00def,123456\n"),
+        ("nul_header", b"Pet\x00ID,RescuerID\nabc,123456\n"),
+        ("dup_petid", b"PetID,PetID,RescuerID\nREALPET01,,REALRESC01\n"),
+        ("dup_rescuer", b"PetID,RescuerID,RescuerID\nREALPET01,REALRESC01,\n"),
+        ("dup_spaced", b"PetID, PetID,RescuerID\nREALPET01,x,REALRESC01\n"),
+        ("huge_field", b"PetID,RescuerID\n" + b'"' + b"a" * 140000 + b'",b\n'),
+        ("no_rescuer_values", b"PetID,RescuerID\nabc,\n"),
+        ("no_pet_values", b"PetID,RescuerID\n,abc\n"),
+    )
+
+    def test_refused_uniformly(self):
+        tmp = _tmpdir("v54c.")
+        try:
+            p = os.path.join(tmp, "train.csv")
+            for label, body in self.BODIES:
+                with open(p, "wb") as fh:
+                    fh.write(body)
+                with self.assertRaises(V.Refuse, msg=label):
+                    V.load_train_ids(p)
+                rc, out, err = _run_main(["check", "--train-csv", p])
+                self.assertEqual(rc, 2, label)
+                self.assertEqual(out, "", label)
+                self.assertTrue(err.startswith("REFUSED:"), label)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_valid_csv_keeps_both_columns(self):
+        tmp = _tmpdir("v54c.")
+        try:
+            p = os.path.join(tmp, "train.csv")
+            with open(p, "wb") as fh:
+                fh.write(b"\xef\xbb\xbfName,PetID,Description,RescuerID\nx,abc123def,\"multi\nline\",r1\n"
+                         b"y,p2,,r2\nshort\n")
+            self.assertEqual(V.load_train_ids(p), {"abc123def", "p2", "r1", "r2"})
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_cli_main_catches_csv_error(self):
+        orig = V.run_check
+
+        def boom(**kw):
+            raise V.csv.Error("synthetic")
+        V.run_check = boom
+        try:
+            rc, out, err = _run_main(["check"])
+        finally:
+            V.run_check = orig
+        self.assertEqual((rc, out), (2, ""))
+        self.assertTrue(err.startswith("REFUSED:"))
+
+
+class TestD1Notes(unittest.TestCase):
+    """D1-N-1: strict JSON in check_manifest/check_econ/expected_econ. D1-N-2: count_id_hits fails closed
+    when a decoded view is refused."""
+
+    def _man(self, mutate):
+        man = json.loads(_files()["MANIFEST.json"].decode("ascii"))
+        mutate(man)
+        files = dict(_files())
+        files["MANIFEST.json"] = (json.dumps(man, indent=2, sort_keys=True) + "\n").encode("ascii")
+        return files
+
+    def test_manifest_strict(self):
+        self.assertTrue(V.check_manifest(self._man(lambda m: m.update(extra=1)), _cost()))
+        self.assertTrue(V.check_manifest(self._man(lambda m: m["files"]["app.css"].update(extra=1)), _cost()))
+        files = dict(_files())
+        raw = files["MANIFEST.json"].decode("ascii")
+        dup = raw.replace('"identity"', '"identity": "luohu-arch",\n  "identity"', 1)
+        files["MANIFEST.json"] = dup.encode("ascii")
+        self.assertTrue(V.check_manifest(files, _cost()))
+        files["MANIFEST.json"] = raw.replace('"bytes": 1346', '"bytes": NaN', 1).encode("ascii")
+        self.assertTrue(V.check_manifest(files, _cost()))
+        files["MANIFEST.json"] = raw.replace('"bytes": 1346', '"bytes": Infinity', 1).encode("ascii")
+        self.assertTrue(V.check_manifest(files, _cost()))
+
+    def test_bool_bytes_for_one_byte_file(self):
+        man = json.loads(_files()["MANIFEST.json"].decode("ascii"))
+        man["files"]["app.css"]["bytes"] = True
+        man["files"]["app.css"]["sha256"] = V.sha256_bytes(b"x")
+        files = dict(_files())
+        files["app.css"] = b"x"
+        files["MANIFEST.json"] = json.dumps(man).encode("ascii")
+        self.assertTrue(any("app.css" in e for e in V.check_manifest(files, _cost())))
+
+    def test_econ_duplicate_key_and_nan(self):
+        files = _mut("app.js", '"net_usd":"282.30"', '"net_usd":"999.99","net_usd":"282.30"')
+        self.assertTrue(V.check_econ(files, _cost()))
+        cost = json.loads(_cost().decode("utf-8"))
+        cost["assumptions"]["avg_donation_usd"] = float("nan")
+        bad = json.dumps(cost).encode("utf-8")
+        with self.assertRaises(ValueError):
+            V.expected_econ(bad)
+        self.assertTrue(V.check_econ(_files(), bad))
+        dup = _cost().decode("utf-8").replace('"assumptions"', '"assumptions": {}, "assumptions"', 1)
+        with self.assertRaises(ValueError):
+            V.expected_econ(dup.encode("utf-8"))
+        cost = json.loads(_cost().decode("utf-8"))
+        cost["assumptions"]["avg_donation_usd"] = True
+        with self.assertRaises(ValueError):
+            V.expected_econ(json.dumps(cost).encode("utf-8"))
+
+    def test_count_id_hits_fails_closed_on_escape_overflow(self):
+        files = _mut("app.js", "\n", '\nvar s = "%s\\u0061bc123def";\n' % ("\\n" * 8200))
+        self.assertGreaterEqual(V.count_id_hits(files, {"abc123def"}), 1)
+        self.assertEqual(V.count_id_hits(_files(), {"abc123def"}), 0)
+
+
 class TestHygiene(unittest.TestCase):
     NEW = (SCRIPT, Path(__file__).resolve(), DOC)
 
