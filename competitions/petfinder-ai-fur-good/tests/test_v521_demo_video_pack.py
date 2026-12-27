@@ -10,11 +10,13 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import tempfile
 import time
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -493,6 +495,369 @@ class Redos(unittest.TestCase):
                     dt = (time.process_time() - t0) * 1000.0
                     best = dt if best is None else min(best, dt)
                 self.assertLess(best, P.REDOS_LIMIT_MS, (fn.__name__, text[:12]))
+
+
+# ------------------------------------------------------------------------------------------- Delta-1 regressions
+
+def _run_md(md, ids=None, **patches):
+    """P.run on the real checkout with the script text replaced in memory (no repository write)."""
+    texts = dict(TEXTS)
+    texts[P.SCRIPT_REL] = md
+    digests = dict(DIGESTS)
+    digests[P.SCRIPT_REL] = P.sha256_hex(md.encode("utf-8"))
+    with mock.patch.object(P, "load_repo", lambda comp: (texts, digests)):
+        with contextlib.ExitStack() as stack:
+            for name, fn in patches.items():
+                stack.enter_context(mock.patch.object(P, name, fn))
+            return P.run(str(COMP), ids)
+
+
+def _both(md, old, new):
+    """Replace text in the JSON block and its prose mirror (exactly two occurrences)."""
+    if md.count(old) != 2:
+        raise ValueError("expected 2 occurrences of %r" % old)
+    return md.replace(old, new)
+
+
+def _shift(md, delta, first=1):
+    """Shift shots first.. by delta tenths, mirrored in the JSON, storyboard, shot headings, H1 and recipe."""
+    shots = P.parse_script(md)["shots"]
+    f = P.fmt_tenths
+    for s in reversed(shots[first:]):
+        a, b = f(s["start"]), f(s["end"])
+        a2, b2 = f(s["start"] + delta), f(s["end"] + delta)
+        pairs = (('"id": "%s", "chapter": "%s", "start": "%s", "end": "%s"' % (s["id"], s["chapter"], a, b),
+                  '"id": "%s", "chapter": "%s", "start": "%s", "end": "%s"' % (s["id"], s["chapter"], a2, b2)),
+                 ("| %s | %s | %s |" % (s["id"], a, b), "| %s | %s | %s |" % (s["id"], a2, b2)),
+                 ("### %s (%s-%s s," % (s["id"], a, b), "### %s (%s-%s s," % (s["id"], a2, b2)))
+        for old, new in pairs:
+            if md.count(old) != 1:
+                raise ValueError(old)
+            md = md.replace(old, new)
+    tot, tot2 = f(shots[-1]["end"]), f(shots[-1]["end"] + delta)
+    md = md.replace("(%s s, under 3:00)" % tot, "(%s s, under 3:00)" % tot2, 1)
+    return md.replace("-t %s " % tot, "-t %s " % tot2)
+
+
+def _escape_all(s):
+    return "".join("\\u%04x" % ord(c) for c in s)
+
+
+class _Alarm:
+    """Fail (never hang) if a blocking open slips through: SIGALRM after a few seconds where available."""
+
+    def __enter__(self):
+        self.old = None
+        if hasattr(signal, "SIGALRM"):
+            def boom(signum, frame):
+                raise TimeoutError("blocked opening a FIFO")
+            self.old = signal.signal(signal.SIGALRM, boom)
+            signal.alarm(5)
+        return self
+
+    def __exit__(self, *exc):
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, self.old)
+        return False
+
+
+class DeltaI1Timeline(unittest.TestCase):
+    def test_small_gap(self):
+        md = _shift(MD, 5, first=5)
+        checks = _doc(md)
+        self.assertEqual(_status(checks, "doc_mirror"), "pass")
+        self.assertEqual(_status(checks, "shot_timing"), "fail")
+        self.assertIn("S05 leaves a 0.5 s gap", _detail(checks, "shot_timing"))
+        self.assertEqual(_status(checks, "duration"), "fail")
+
+    def test_r0_seven_second_shift_is_held(self):
+        md = _shift(MD, 70)
+        self.assertIn("(179.5 s, under 3:00)", md)
+        code, rep, _, _ = _run_md(md)
+        self.assertEqual((code, rep["verdict"]), (1, "V521_DEMO_PACK_HOLD"))
+        self.assertEqual(_status(rep["checks"], "doc_mirror"), "pass")
+        self.assertIn("S01 leaves a 7.0 s gap", _detail(rep["checks"], "shot_timing"))
+        self.assertEqual(_status(rep["checks"], "duration"), "fail")
+        self.assertIn("sum to 172.5 s", _detail(rep["checks"], "duration"))
+
+    def test_real_script_is_contiguous(self):
+        shots = P.parse_script(MD)["shots"]
+        res = P.check_timing(shots)
+        self.assertEqual([c["status"] for c in res], ["pass", "pass"])
+        self.assertIn("contiguous", res[0]["detail"])
+        self.assertIn("sum to 172.5 s", res[1]["detail"])
+
+    def test_gap_hidden_by_overlap_elsewhere(self):
+        shots = P.parse_script(MD)["shots"]
+        shots[3] = dict(shots[3], start=shots[3]["start"] + 10)
+        self.assertEqual(P.check_timing(shots)[0]["status"], "fail")
+        self.assertEqual(P.check_timing(shots)[1]["status"], "fail")
+
+
+class DeltaI2TitleAndEscapes(unittest.TestCase):
+    TITLE = '"title": "AI Fur Good v5.2.1 demo"'
+
+    def _title(self, raw):
+        return _json_sub(MD, self.TITLE, '"title": "%s"' % raw)
+
+    def test_r0_escaped_payload_in_title(self):
+        payload = ("abcdefghi " + "jo" + "@" + "example.org " + "/" + "Users/x " + "fiv" + "err " + "http" +
+                   "://evil.example/x " + "java" + "script:alert(1) 79/100 rub" + "ric \u202e\u200b\u0000\u0007")
+        md = self._title(_escape_all(payload))
+        line = [ln for ln in md.split("\n") if ln.startswith(' "title": ')][0]
+        self.assertTrue(all(32 <= ord(c) <= 126 for c in line))
+        self.assertGreater(len(line), 6 * len(payload))
+        ids = {9: {"abcdefghi"}}
+        code, rep, srt, manifest = _run_md(md, ids)
+        self.assertEqual((code, rep["verdict"]), (1, "V521_DEMO_PACK_HOLD"))
+        self.assertEqual(_status(rep["checks"], "script_parse"), "fail")
+        self.assertIn("\\u escapes", _detail(rep["checks"], "script_parse"))
+        self.assertIsNone(srt)
+        self.assertIsNone(manifest)
+
+    def test_decoded_unprintable_anywhere(self):
+        for raw in ("\\u200b", "\\u0000", "\\u00e9", "\\u202e"):
+            md = _json_sub(MD, '"narration": "Every entry', '"narration": "%sEvery entry' % raw)
+            self.assertEqual(_status(_doc(md), "script_parse"), "fail", raw)
+        self.assertIsNotNone(P._first_unprintable({"k": [{"x\u200by": 1}]}))
+        self.assertIsNotNone(P._first_unprintable({"k": ["\x7f"]}))
+        self.assertIsNone(P._first_unprintable({"k": ["plain ~ text"]}))
+
+    def test_title_shape(self):
+        for raw in (" AI Fur Good", "AI Fur Good ", "x" * 201):
+            self.assertEqual(_status(_doc(self._title(raw)), "script_parse"), "fail", raw[:8])
+        self.assertEqual(_status(_doc(self._title("x" * 200)), "script_parse"), "pass")
+
+    def test_title_in_phrase_number_url_checks(self):
+        checks = _doc(self._title("AI Fur Good 79/100 rub" + "ric"))
+        self.assertEqual(_status(checks, "phrases"), "fail")
+        self.assertIn("rubric number 79", _detail(checks, "phrases"))
+        checks = _doc(self._title("AI Fur Good 9,876 listings"))
+        self.assertIn("9,876", _detail(checks, "numbers_sourced"))
+        checks = _doc(self._title("AI Fur Good judge  score"))
+        self.assertEqual(_status(checks, "phrases"), "fail")
+        checks = P.check_urls(MD, TEXTS[P.WRITEUP_REL], [("title", "see http" + "://evil.example/x")])
+        self.assertEqual(checks[0]["status"], "fail")
+        self.assertIn("title: unpinned", checks[0]["detail"])
+
+    def test_rendered_outputs_are_scanned(self):
+        real = P.build_manifest
+
+        def dirty(*a, **k):
+            m = real(*a, **k)
+            m["extra"] = ["jo" + "@" + "example.org", "http" + "://evil.example/x", "/" + "home/x"]
+            return m
+
+        code, rep, _, manifest = _run_md(MD, build_manifest=dirty)
+        self.assertEqual(code, 1)
+        self.assertIn("extra", manifest)
+        self.assertEqual(_status(rep["checks"], "leaks_text"), "fail")
+        self.assertIn(P.RENDERED_MANIFEST, _detail(rep["checks"], "leaks_text"))
+        self.assertEqual(_status(rep["checks"], "urls"), "fail")
+        self.assertIn(P.RENDERED_MANIFEST, _detail(rep["checks"], "urls"))
+        ids = {9: {"abcdefghi"}}
+        real_srt = P.build_srt
+        code, rep, _, _ = _run_md(MD, ids, build_srt=lambda shots: real_srt(shots).replace("Thank you.",
+                                                                                          "abcdefghi you."))
+        self.assertEqual(_status(rep["checks"], "leaks_ids"), "fail")
+        self.assertIn(P.RENDERED_SRT, _detail(rep["checks"], "leaks_ids"))
+
+    def test_rendered_hygiene(self):
+        texts = {P.RENDERED_MANIFEST: '{"title":"a\\u200bb"}\n', P.RENDERED_SRT: "1\nx\u200by\n"}
+        detail = P.check_hygiene(texts)[0]
+        self.assertEqual(detail["status"], "fail")
+        self.assertIn("escaped non-ASCII", detail["detail"])
+        self.assertIn("1 format", detail["detail"])
+
+    def test_real_run_scans_five_texts(self):
+        code, rep, _, _ = P.run(str(COMP))
+        self.assertIn("in 5 files", _detail(rep["checks"], "leaks_text"))
+        self.assertIn("5 files ASCII only", _detail(rep["checks"], "hygiene"))
+        self.assertEqual(rep["counts"]["pass"] + rep["counts"]["not_run"], 17)
+
+
+class DeltaI3NumbersUrlsPhrases(unittest.TestCase):
+    def test_number_tokens_leading_dot_and_comma(self):
+        self.assertEqual(P.number_tokens(".999"), ["999"])
+        self.assertEqual(P.number_tokens("accuracy.999"), ["999"])
+        self.assertEqual(P.number_tokens("score,99.9%"), ["99.9"])
+        self.assertEqual(P.number_tokens("foo,79 band,86 score.89"), ["79", "86", "89"])
+        self.assertEqual(P.number_tokens("R3,79"), ["79"])
+        self.assertEqual(P.number_tokens("v5.2.1 R3 HOLD_V531_GATE bf84f90a4bc8 xRM5 S01"), [])
+        self.assertEqual(P.number_tokens("RM250, 1,000 and 2.117x"), ["250", "1,000", "2.117"])
+
+    def test_r0_leading_dot_comma_numbers(self):
+        md = _both(MD, "(2.117x random)", "(2.117x random) | AUC .999,79")
+        code, rep, _, _ = _run_md(md)
+        self.assertEqual(code, 1)
+        self.assertEqual(_status(rep["checks"], "doc_mirror"), "pass")
+        self.assertIn("999,79", _detail(rep["checks"], "numbers_sourced"))
+        md = _both(MD, "(2.117x random)", "(2.117x random) | AUC accuracy.999 band,86 score.89")
+        checks = _doc(md)
+        self.assertEqual(_status(checks, "numbers_sourced"), "fail")
+        self.assertIn("rubric number 86", _detail(checks, "phrases"))
+
+    def test_r0_url_past_fifty(self):
+        md = MD + "\n" + (" " + P.PINNED_URLS[0]) * 50 + " http" + "://evil.example/exfil\n"
+        code, rep, _, _ = _run_md(md)
+        self.assertEqual(code, 1)
+        self.assertEqual(_status(rep["checks"], "urls"), "fail")
+        self.assertIn("more than 50", _detail(rep["checks"], "urls"))
+        self.assertEqual(len(P.url_hits(("x https" + "://a.b ") * 200)), P.MAX_URLS + 1)
+        md = MD + "\n" + (" " + P.PINNED_URLS[0]) * 40
+        self.assertEqual(_status(_doc(md), "urls"), "pass")
+
+    def test_r0_whitespace_phrases(self):
+        md = _both(MD, "poster, walkthrough", "poster, walkthrough | 4 / 100 | real  shelter  outcome | judge  score")
+        code, rep, _, _ = _run_md(md)
+        self.assertEqual(code, 1)
+        self.assertEqual(_status(rep["checks"], "doc_mirror"), "pass")
+        d = _detail(rep["checks"], "phrases")
+        for p in ("'/100'", "real shelter outcome", "judge score"):
+            self.assertIn(p, d)
+        for frag in ("4/  100", "out  of  100", "/100", "4 /100."):
+            md = _json_sub(MD, "poster, walkthrough", "poster, walkthrough %s" % frag)
+            self.assertEqual(_status(_doc(md), "phrases"), "fail", frag)
+        md = _json_sub(MD, "poster, walkthrough", "poster, walkthrough 4/1000")
+        self.assertNotIn("/100", _detail(_doc(md), "phrases"))
+        self.assertEqual(P.check_phrases(P.parse_script(MD)["shots"])[0]["status"], "pass")
+
+
+class DeltaI4Paths(unittest.TestCase):
+    def test_symlinked_parent_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real_sub")
+            os.mkdir(real)
+            os.symlink(real, os.path.join(d, "sym_sub"))
+            out = os.path.join(d, "sym_sub", "out.srt")
+            with self.assertRaises(P.Unsafe):
+                P.safe_out(out, str(COMP))
+            code, so, err = _main(["srt", "--repo-root", str(COMP), "--out", out])
+            self.assertEqual((code, so), (2, ""))
+            self.assertIn("symlinked directory", err)
+            self.assertEqual(os.listdir(real), [])
+            ok = os.path.join(real, "ok.srt")
+            self.assertEqual(P.safe_out(ok, str(COMP)), os.path.join(os.path.realpath(real), "ok.srt"))
+
+    def test_raw_dotdot_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "real_sub"))
+            raw = os.path.join(d, "real_sub", "nonexistent", "..", "trav1.srt")
+            with self.assertRaises(P.Unsafe):
+                P.safe_out(raw, str(COMP))
+            code, so, err = _main(["srt", "--repo-root", str(COMP), "--out", raw])
+            self.assertEqual((code, so), (2, ""))
+            self.assertIn("'..'", err)
+            self.assertFalse(os.path.lexists(os.path.join(d, "real_sub", "trav1.srt")))
+            self.assertEqual(_main(["check", "--repo-root", str(COMP) + "/../" + COMP.name])[0], 2)
+
+    def test_fifo_never_blocks(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no mkfifo")
+        with tempfile.TemporaryDirectory() as d:
+            fifo = os.path.join(d, "train.csv")
+            os.mkfifo(fifo)
+            with _Alarm():
+                with self.assertRaises(P.Unsafe):
+                    P._read_bytes(fifo)
+                code, so, err = _main(["check", "--repo-root", str(COMP), "--train-csv", fifo])
+                self.assertEqual((code, so), (2, ""))
+                self.assertIn("non-regular", err)
+                code, so, _ = _main(["scan", "--train-csv", fifo, fifo])
+                self.assertEqual((code, so), (2, ""))
+
+    def test_read_refuses_symlinks_and_dirs(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real_sub")
+            os.mkdir(real)
+            f = os.path.join(real, "a.txt")
+            with open(f, "w", encoding="utf-8") as h:
+                h.write("x\n")
+            os.symlink(real, os.path.join(d, "sym_sub"))
+            os.symlink(f, os.path.join(d, "leaf.txt"))
+            self.assertEqual(P._read_bytes(f), b"x\n")
+            for bad in (os.path.join(d, "sym_sub", "a.txt"), os.path.join(d, "leaf.txt"), real):
+                with self.assertRaises(P.Unsafe):
+                    P._read_bytes(bad)
+            with self.assertRaises(P.Unsafe):
+                P._read_bytes("relative.txt")
+
+
+class DeltaI5Captions(unittest.TestCase):
+    def test_single_long_token(self):
+        tok = "x" * 49
+        md = _both(MD, "and honest numbers.", "and honest numbers %s." % tok)
+        code, rep, srt, _ = _run_md(md)
+        self.assertEqual(code, 1)
+        self.assertEqual(_status(rep["checks"], "doc_mirror"), "pass")
+        self.assertIn("over 42 chars", _detail(rep["checks"], "captions"))
+        srt = "1\n00:00:00,000 --> 00:00:01,000\n%s\n" % tok
+        shot = {"id": "S00", "chapter": "x", "start": 0, "end": 10, "visual": "v", "onscreen": "o", "narration": tok}
+        self.assertEqual(P.check_captions([shot], srt)[0]["status"], "fail")
+
+    def test_bad_srt_times(self):
+        with self.assertRaises(P.ScriptError):
+            P.parse_srt("1\n00:99:99,000 --> 01:99:99,500\nhello\n")
+        for line in ("00:60:00,000 --> 00:61:00,000", "00:00:60,000 --> 00:01:00,000",
+                     "00:00:00,000 --> 00:00:60,000"):
+            with self.assertRaises(P.ScriptError):
+                P.parse_srt("1\n%s\nhello\n" % line)
+        self.assertEqual(P.parse_srt("1\n00:59:59,000 --> 01:00:00,500\nhello\n"),
+                         [(3599000, 3600500, ["hello"])])
+        for ms in (-1, 360000000, 1.5):
+            with self.assertRaises(P.ScriptError):
+                P.fmt_ms(ms)
+        self.assertEqual(P.fmt_ms(359999999), "99:59:59,999")
+
+
+class DeltaNits(unittest.TestCase):
+    def test_n1_extra_storyboard_row(self):
+        row = "| S10 | 161.5 | 172.5 | close |"
+        i = MD.index(row)
+        j = MD.index("\n", i)
+        md = MD[:j] + "\n| Extra | 0.0 | 999.0 | fake | 99.9% AUC |" + MD[j:]
+        self.assertEqual(_status(_doc(md), "doc_mirror"), "fail")
+        md = MD.replace("| Shot | Start (s) |", "| Shots | Start (s) |")
+        self.assertEqual(_status(_doc(md), "doc_mirror"), "fail")
+
+    def test_n1_recipe_final_command(self):
+        md = MD.replace('-c:a aac -t 172.5 "$WORK/v521_demo.mp4"',
+                        '-c:a aac -t 240.0 "$WORK/v521_demo.mp4"\n# -t 172.5 ')
+        self.assertEqual(_status(_doc(md), "doc_mirror"), "fail")
+        md = MD.replace('-c:a aac -t 172.5 "$WORK/v521_demo.mp4"', '-c:a aac -t 240.0 "$WORK/v521_demo.mp4"')
+        md = md.replace("# 3. Join", "# -t 172.5 \n# 3. Join")
+        self.assertEqual(_status(_doc(md), "doc_mirror"), "fail")
+        md = MD.replace('-c:a aac -t 172.5 "$WORK/v521_demo.mp4"',
+                        '-c:a aac -t 172.5 -t 240.0 "$WORK/v521_demo.mp4"')
+        self.assertEqual(_status(_doc(md), "doc_mirror"), "fail")
+
+    def test_n2_fences_and_leading_zero(self):
+        for fence in ("```JSON\n{}\n```", "```json  \n{}\n```", "``` json\n{}\n```", "```Json\t\n{}\n```"):
+            md = MD + "\n" + fence + "\n"
+            self.assertEqual(_status(_doc(md), "script_parse"), "fail", fence)
+        md = MD.replace("```json\n", "```JSON\n")
+        self.assertEqual(_status(_doc(md), "script_parse"), "fail")
+        md = _json_sub(MD, '"start": "0.0", "end": "3.0"', '"start": "00.0", "end": "3.0"')
+        self.assertEqual(_status(_doc(md), "script_parse"), "fail")
+        md = _json_sub(MD, '"start": "3.0", "end": "16.5"', '"start": "03.0", "end": "16.5"')
+        self.assertEqual(_status(_doc(md), "script_parse"), "fail")
+
+    def test_n3_more_schemes(self):
+        for s in ("//evil.example/x", "blob:evil", "da" + "ta :text/html,x", "java\tscript:alert(1)",
+                  "mail" + "to:x", "ft" + "p:x", "see: //evil", "File :x"):
+            self.assertEqual(_status(_doc(MD + "\n" + s + "\n"), "urls"), "fail", s)
+
+    def test_n4_format_chars_and_zero_duration(self):
+        self.assertEqual(P.word_count("\u200b".join(["word"] * 2000)), 2000)
+        self.assertEqual(P.word_count("a\u2060b c"), 3)
+        self.assertEqual(P.cf_count("a\u200bb\u00e9"), 1)
+        self.assertEqual(P.check_hygiene({"x.md": "a\u200bb"})[0]["status"], "fail")
+        shot = {"id": "S00", "chapter": "x", "start": 10, "end": 10, "visual": "v", "onscreen": "o",
+                "narration": "two words"}
+        c = P.check_wpm([shot])[0]
+        self.assertEqual(c["status"], "fail")
+        self.assertIn("S00 has 2 words in 0.0 s", c["detail"])
 
 
 if __name__ == "__main__":

@@ -7,23 +7,29 @@ or with --out to a new file whose directory must lie outside the repository (a c
 Source of truth: the single ```json block in docs/v521_demo_video_script.md
 (schema petfinder-v521-demo-video-script/1). `check` runs these checks and prints one canonical JSON report:
 
-  script_parse       exactly one JSON block, exact keys and types, shot ids S00, S01, ... in order, times "N.N";
-                     at most 40 shots, 300 characters per visual / on-screen field, 1,024 characters of narration
-                     per shot and 4,096 in total (these caps bound every later scan).
-  shot_timing        the first shot starts at 0.0, every shot ends after it starts, starts are monotonic and no shot
-                     starts before the previous one ends.
-  duration           the cut ends at or before 180.0 s; the H1 title and the recipe's final "-t" match the cut length.
+  script_parse       exactly one JSON block (fences counted case-insensitively), no \\u escapes, every decoded string
+                     printable ASCII, exact keys and types, a title of at most 200 characters, shot ids S00, S01, ...
+                     in order, times "N.N" without leading zeros; at most 40 shots, 300 characters per visual /
+                     on-screen field, 1,024 characters of narration per shot and 4,096 in total (these caps bound
+                     every later scan).
+  shot_timing        the first shot starts at 0.0, every shot ends after it starts and every later shot starts exactly
+                     where the previous one ends (no gap, no overlap).
+  duration           the cut ends at or before 180.0 s and the shot durations sum to it; the H1 title and the "-t" of
+                     the final ffmpeg command (the one writing v521_demo.mp4) match the cut length.
   wpm                every narrated shot and the narration as a whole stay within 120-165 words per minute (\\S+ runs
                      over the narrated shots' duration); silent shots last at most 5.0 s.
   chapters           the required chapters appear, contiguous and in order.
-  doc_mirror         the storyboard table and the per-shot narration / on-screen blocks equal the JSON exactly.
+  doc_mirror         every line of the storyboard table and the per-shot narration / on-screen blocks equal the JSON
+                     exactly (no extra rows).
   metric_pins        every pinned metric appears verbatim in the spoken or on-screen text and in its source file.
   numbers_sourced    every number spoken, shown or described is a number of WRITEUP_V521_DRAFT.md or of the
                      before/after walkthrough (identifiers such as R3, v5 or HOLD_V531_GATE are not numbers).
   phrases            required phrases per chapter (pilot protocol, pixel claim, voice disclosure, ...) are present and
                      forbidden ones (a stated rubric score, narrow medical wording, staged-release word) are absent.
   judge_leap         the internal rubric note is exactly 79 -> 86-89, labelled self-assessed, and never shown.
-  urls               every "://" in the script is one of the two https links of the Writeup draft; no other scheme.
+  urls               every "://" in the script is one of the two https links of the Writeup draft (more than 50 fails);
+                     no other scheme (javascript, vbscript, file, data, blob, mailto, ftp, also split by spaces) and no
+                     protocol-relative "//"; the title and the rendered SRT and manifest carry no other link either.
   writeup            WRITEUP_V521_DRAFT.md: pinned SHA-256, exactly 1,481 words (at most 1,500), and the word-level
                      diff from the launched v5.2 Writeup is at most 1,500 words (exact value pinned).
   frozen             the v5.2 launch surface (web/ 46-file tree, Writeup, launch card, preflight, bundle 249,087 B)
@@ -31,11 +37,13 @@ Source of truth: the single ```json block in docs/v521_demo_video_script.md
                      are byte-pinned.
   hygiene            the added Python files: 0 assert statements, no process/socket/HTTP import, no os.system/popen/
                      exec/spawn/fork; the added files are ASCII only.
-  leaks              0 e-mail addresses, home-directory paths and commercial-identity terms in the added files; with
+  leaks              0 e-mail addresses, home-directory paths and commercial-identity terms in the added files and the
+                     rendered SRT and manifest (which hygiene also keeps ASCII only); with
                      --train-csv (exactly 5,595 RescuerIDs / 14,993 PetIDs or exit 2) 0 ids as case-insensitive
                      substrings. Without --train-csv this check is not_run.
   captions           the SRT and manifest build deterministically and the SRT parses back: cues numbered from 1,
-                     monotonic, at most 2 lines of 42 characters, the last cue ending with the last narrated shot,
+                     monotonic, valid HH:MM:SS,mmm times, at most 2 lines of at most 42 characters (single long words
+                     included), the last cue ending with the last narrated shot,
                      every narration word kept.
 
   v521_demo_video_pack.py check    --repo-root <competitions/petfinder-ai-fur-good> [--train-csv <train.csv>]
@@ -61,8 +69,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
+import unicodedata
 
 sys.dont_write_bytecode = True
 
@@ -75,6 +85,8 @@ WRITEUP_V52_REL = "writeup/WRITEUP_V52.md"
 WALK_REL = "docs/v521_before_after_walkthrough.md"
 ADDED_FILES = (SCRIPT_REL, "scripts/v521_demo_video_pack.py", "tests/test_v521_demo_video_pack.py")
 ADDED_PY = ADDED_FILES[1:]
+RENDERED_SRT = "rendered:captions.srt"
+RENDERED_MANIFEST = "rendered:manifest.json"
 
 MAX_TOTAL_TENTHS = 1800
 WPM_LO, WPM_HI = 120, 165
@@ -132,10 +144,15 @@ CHAPTER_PHRASES = {
 }
 # Built from pieces so this file does not itself contain the terms it scans for.
 _STAGED_WORD = "pre" + "view"
-FORBIDDEN_PHRASES = ("/100", "out of 100", "judge score", "rubric", "medical", "treatment", "guarantee",
+FORBIDDEN_PHRASES = ("out of 100", "judge score", "rubric", "medical", "treatment", "guarantee",
                      "real shelter outcome", _STAGED_WORD)
+_SLASH_100_RE = re.compile(r"/\s*100(?![0-9])")
 FORBIDDEN_NUMBERS = ("79", "86", "89")
-BAD_SCHEMES = ("javascript:", "vbscript:", "file:", "data:")
+BAD_SCHEMES = ("javascript:", "vbscript:", "file:", "data:", "blob:", "mailto:", "ftp:")
+MAX_TITLE_CHARS = 200
+STORYBOARD_HEADER = "| Shot | Start (s) | End (s) | Chapter | Visual |"
+STORYBOARD_RULE = "|---|---:|---:|---|---|"
+MAX_URLS = 50
 
 # Frozen at 83e04d538173 / 84719e9582f4 (full SHA-256).
 FROZEN_V52 = {
@@ -170,11 +187,15 @@ _BANNED_MODULES = ("subprocess", "socket", "http", "urllib", "ftplib", "smtplib"
 _BANNED_ATTRS = ("system", "popen", "execv", "execve", "execl", "execle", "execlp", "execvp", "execvpe", "spawnv",
                  "spawnve", "spawnl", "spawnle", "fork", "forkpty", "startfile")
 
-_TIME_RE = re.compile(r"[0-9]{1,4}\.[0-9]")
+_TIME_RE = re.compile(r"(?:0|[1-9][0-9]{0,3})\.[0-9]")
 _ID_RE = re.compile(r"S[0-9]{2}")
-# A digit run glued to a letter, digit, '_', '.' or ',' on its left is not a new number (R3, v5.2.1, HOLD_V531_GATE,
-# a hash); the one exception is the currency prefix RM (RM250), which is not itself glued to a letter.
-_NUM_RE = re.compile(r"(?:(?<![A-Za-z0-9_.,])|(?<=(?<![A-Za-z])RM))[0-9]+(?:[.,][0-9]+)*")
+# A digit run glued to a letter, digit or '_' on its left is not a new number (R3, HOLD_V531_GATE, a hash), nor is a
+# digit run after "<digit>." (the 2 and 1 of v5.2.1). A leading dot or a comma does not hide a number: .999,
+# accuracy.999, score,99.9 and R3,79 all yield numbers. The one exception is the currency prefix RM (RM250), which is
+# not itself glued to a letter.
+_NUM_RE = re.compile(r"(?:(?<![A-Za-z0-9_])(?<![0-9]\.)|(?<=(?<![A-Za-z])RM))[0-9]+(?:[.,][0-9]+)*")
+_FENCE_RE = re.compile(r"^```[ \t]*json[ \t]*\r?$", re.IGNORECASE | re.MULTILINE)
+_HWS_RE = re.compile(r"[^\S\n]+")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}")
 _SRT_T = r"([0-9]{2}):([0-9]{2}):([0-9]{2}),([0-9]{3})"
 _SRT_TIME_RE = re.compile(_SRT_T + " --> " + _SRT_T)
@@ -190,10 +211,58 @@ class ScriptError(Exception):
 
 # ------------------------------------------------------------------------------------------- io
 
+def _system_alias(d):
+    """True for a top-level system symlink such as macOS /tmp -> private/tmp or /var -> private/var."""
+    if os.path.dirname(d) != os.sep:
+        return False
+    try:
+        target = os.readlink(d)
+    except OSError:
+        return False
+    name = os.path.basename(d)
+    return target in ("private/" + name, "/private/" + name)
+
+
+def check_parent_dirs(path):
+    """Refuse a path any of whose existing parent directories is a symlink (system aliases such as /tmp and /var on
+    macOS excepted). The path must be absolute and free of '.' / '..' segments."""
+    if not os.path.isabs(path):
+        raise Unsafe("path must be absolute")
+    parts = path.split(os.sep)
+    if any(p in (".", "..") for p in parts):
+        raise Unsafe("path must not contain '.' or '..' segments")
+    d = os.path.dirname(path)
+    chain = []
+    while True:
+        chain.append(d)
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+    for d in reversed(chain):
+        try:
+            st = os.lstat(d)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(st.st_mode) and not _system_alias(d):
+            raise Unsafe("refusing symlinked directory in path: %s" % os.path.basename(d))
+
+
 def _read_bytes(path, limit=MAX_FILE_BYTES):
-    if os.path.islink(path):
+    """Read a regular file: no symlink leaf or symlinked parent, no FIFO / device / directory (checked by lstat before
+    opening and by fstat after a non-blocking, no-follow open, so a FIFO can never block)."""
+    check_parent_dirs(path)
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
         raise Unsafe("refusing symlink: %s" % os.path.basename(path))
-    with open(path, "rb") as f:
+    if not stat.S_ISREG(st.st_mode):
+        raise Unsafe("refusing non-regular file: %s" % os.path.basename(path))
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as f:
+        fst = os.fstat(f.fileno())
+        if not stat.S_ISREG(fst.st_mode) or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+            raise Unsafe("file changed while opening: %s" % os.path.basename(path))
         data = f.read(limit + 1)
     if len(data) > limit:
         raise Unsafe("file too large: %s" % os.path.basename(path))
@@ -218,9 +287,22 @@ def _check(name, ok, detail, status=None):
 
 # ------------------------------------------------------------------------------------------- text helpers
 
+def _cf_to_space(text):
+    if text.isascii():
+        return text
+    return "".join(" " if unicodedata.category(c) == "Cf" else c for c in text)
+
+
 def word_count(text):
-    """Number of \\S+ runs (str.split uses the same whitespace rule)."""
-    return len(text.split())
+    """Number of \\S+ runs (str.split uses the same whitespace rule); Unicode format characters (Cf, such as a
+    zero-width space) also separate words."""
+    return len(_cf_to_space(text).split())
+
+
+def cf_count(text):
+    if text.isascii():
+        return 0
+    return sum(1 for c in text if unicodedata.category(c) == "Cf")
 
 
 def number_tokens(text):
@@ -266,8 +348,9 @@ def non_ascii_count(text):
     return sum(1 for c in text if ord(c) > 126 or (ord(c) < 32 and c not in "\n\t"))
 
 
-def url_hits(text):
-    """Every '://' occurrence expanded to the surrounding URL token (bounded scans)."""
+def url_hits(text, cap=MAX_URLS):
+    """Every '://' occurrence expanded to the surrounding URL token (bounded scans). At most cap + 1 tokens are
+    returned: a caller seeing more than cap must fail closed rather than trust a truncated list."""
     out = []
     i = text.find("://")
     stop = " \t\r\n<>()[]{}`\"'|"
@@ -279,7 +362,7 @@ def url_hits(text):
         while b < len(text) and b - i < 2048 and text[b] not in stop:
             b += 1
         out.append(text[a:b].rstrip(".,;:"))
-        if len(out) >= 50:
+        if len(out) > cap:
             break
         i = text.find("://", i + 3)
     return out
@@ -376,17 +459,46 @@ def _bad_constant(name):
 
 
 def extract_json_block(md):
-    marker = "```json\n"
-    first = md.find(marker)
-    if first == -1:
+    """The single ```json fence. Fences are counted case-insensitively and with optional spaces (```JSON, ```json  ,
+    ``` json); there must be exactly one and it must be the plain lower-case ```json line."""
+    fences = []
+    for m in _FENCE_RE.finditer(md):
+        fences.append(m)
+        if len(fences) > 1:
+            raise ScriptError("more than one ```json block")
+    if not fences:
         raise ScriptError("no ```json block")
-    if md.find(marker, first + 1) != -1:
-        raise ScriptError("more than one ```json block")
-    body_start = first + len(marker)
+    if fences[0].group(0) != "```json":
+        raise ScriptError("the ```json fence line must be exactly ```json")
+    body_start = fences[0].end() + 1
+    if md[fences[0].end():body_start] != "\n":
+        raise ScriptError("unterminated ```json block")
     end = md.find("\n```", body_start)
     if end == -1:
         raise ScriptError("unterminated ```json block")
     return md[body_start:end]
+
+
+def _printable(s):
+    return all(32 <= ord(c) <= 126 for c in s)
+
+
+def _first_unprintable(data):
+    """The first decoded JSON string (key or value, at any depth) holding a character outside printable ASCII
+    32-126, as an ASCII-escaped repr; None when every string is printable. Iterative, so depth cannot recurse."""
+    stack = [data]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            if not _printable(v):
+                return ascii(v)
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                stack.append(k)
+                stack.append(x)
+        elif isinstance(v, list):
+            stack.extend(v)
+    return None
 
 
 def _tenths(s, where):
@@ -403,16 +515,23 @@ def fmt_tenths(t):
 def parse_script(md):
     """Parse and type-check the JSON block. Returns a dict with shots carrying integer tenths."""
     raw = extract_json_block(md)
+    if "\\u" in raw:
+        raise ScriptError("JSON block must not use \\u escapes (write printable ASCII directly)")
     try:
         data = json.loads(raw, object_pairs_hook=_no_dupes, parse_constant=_bad_constant)
     except (ValueError, RecursionError) as e:
         raise ScriptError("JSON block does not parse: %s" % str(e)[:120]) from None
     if not isinstance(data, dict) or tuple(sorted(data)) != TOP_KEYS:
         raise ScriptError("top-level keys must be exactly %s" % (TOP_KEYS,))
+    bad = _first_unprintable(data)
+    if bad is not None:
+        raise ScriptError("JSON string %r has a character outside printable ASCII" % bad[:40])
     if data["schema"] != SCRIPT_SCHEMA:
         raise ScriptError("schema must be %s" % SCRIPT_SCHEMA)
-    if not isinstance(data["title"], str) or not data["title"]:
-        raise ScriptError("title must be a non-empty string")
+    t = data["title"]
+    if not isinstance(t, str) or not t or t != t.strip() or len(t) > MAX_TITLE_CHARS:
+        raise ScriptError("title must be a non-empty string of at most %d characters without outer spaces"
+                          % MAX_TITLE_CHARS)
     shots = data["shots"]
     if not isinstance(shots, list) or not shots or len(shots) > MAX_SHOTS:
         raise ScriptError("shots must be a list of 1-%d shots" % MAX_SHOTS)
@@ -479,11 +598,17 @@ def check_timing(shots):
                 bad.append("%s starts before the previous shot (non-monotonic)" % s["id"])
             elif s["start"] < prev_end:
                 bad.append("%s overlaps the previous shot" % s["id"])
+            elif s["start"] != prev_end:
+                bad.append("%s leaves a %s s gap after the previous shot" % (
+                    s["id"], fmt_tenths(s["start"] - prev_end)))
         prev_start, prev_end = s["start"], s["end"]
-    res.append(_check("shot_timing", not bad, "; ".join(bad[:5]) or "%d shots, monotonic, no overlap" % len(shots)))
+    res.append(_check("shot_timing", not bad, "; ".join(bad[:5]) or "%d shots, contiguous: no gap, no overlap"
+                      % len(shots)))
     tot = max(s["end"] for s in shots)
-    res.append(_check("duration", tot <= MAX_TOTAL_TENTHS and tot == total_tenths(shots),
-                      "%s s (max %s s)" % (fmt_tenths(tot), fmt_tenths(MAX_TOTAL_TENTHS))))
+    covered = sum(s["end"] - s["start"] for s in shots)
+    ok = tot <= MAX_TOTAL_TENTHS and tot == total_tenths(shots) and covered == total_tenths(shots)
+    res.append(_check("duration", ok, "%s s (max %s s), shot durations sum to %s s" % (
+        fmt_tenths(tot), fmt_tenths(MAX_TOTAL_TENTHS), fmt_tenths(covered) if covered >= 0 else "-")))
     return res
 
 
@@ -501,7 +626,9 @@ def check_wpm(shots):
         if w == 0:
             if d > MAX_SILENT_TENTHS:
                 bad.append("%s silent for %s s (max %s s)" % (s["id"], fmt_tenths(d), fmt_tenths(MAX_SILENT_TENTHS)))
-        elif d > 0 and not (WPM_LO * d <= w * 600 <= WPM_HI * d):
+        elif d <= 0:
+            bad.append("%s has %d words in %s s" % (s["id"], w, "0.0" if d == 0 else "negative time"))
+        elif not (WPM_LO * d <= w * 600 <= WPM_HI * d):
             bad.append("%s %s wpm" % (s["id"], fmt_wpm(wpm_tenths(w, d))))
     words, tenths = narration_stats(shots)
     if words == 0 or tenths == 0 or not (WPM_LO * tenths <= words * 600 <= WPM_HI * tenths):
@@ -530,13 +657,17 @@ def check_doc_mirror(md, script):
     title = "# AI Fur Good v5.2.1 demo video script (%s s, under 3:00)" % tot
     if md.split("\n", 1)[0] != title:
         bad.append("H1 must be %r" % title)
-    if ("-t %s " % tot) not in (section(md, "Offline assembly recipe") or ""):
-        bad.append("recipe must cap the cut with -t %s" % tot)
+    recipe = section(md, "Offline assembly recipe") or ""
+    cmds = [ln for ln in recipe.split("\n") if ln.lstrip().startswith("ffmpeg ")]
+    final = cmds[-1] if cmds else ""
+    if (not final.endswith(' "$WORK/v521_demo.mp4"') or final.count(" -t ") != 1
+            or (" -t %s " % tot) not in final):
+        bad.append("the final ffmpeg command must write v521_demo.mp4 capped with -t %s" % tot)
     board = section(md, "Storyboard")
-    rows = [] if board is None else [ln for ln in board.split("\n")
-                                     if ln.startswith("| S") and _ID_RE.fullmatch(ln[2:5])]
-    want = ["| %s | %s | %s | %s | %s |" % (s["id"], fmt_tenths(s["start"]), fmt_tenths(s["end"]), s["chapter"],
-                                             s["visual"]) for s in shots]
+    rows = [] if board is None else [ln for ln in board.split("\n") if ln.strip()]
+    want = [STORYBOARD_HEADER, STORYBOARD_RULE]
+    want += ["| %s | %s | %s | %s | %s |" % (s["id"], fmt_tenths(s["start"]), fmt_tenths(s["end"]), s["chapter"],
+                                              s["visual"]) for s in shots]
     if rows != want:
         diff = [w for r, w in zip(rows, want) if r != w][:1] or ["row count %d vs %d" % (len(rows), len(want))]
         bad.append("storyboard table differs from JSON (%s)" % diff[0][:60])
@@ -571,9 +702,19 @@ def source_numbers(sources):
     return nums
 
 
-def check_numbers(shots, sources):
+def _shown_text(shots, title=""):
+    """Everything spoken, shown or described, plus the title."""
+    return title + "\n" + _corpus(shots, keys=("narration", "onscreen", "visual"))
+
+
+def _norm_ws(text):
+    """Casefolded, with every whitespace run collapsed to one ASCII space."""
+    return " ".join(text.split()).casefold()
+
+
+def check_numbers(shots, sources, title=""):
     allowed = source_numbers(sources)
-    corpus = _corpus(shots, keys=("narration", "onscreen", "visual"))
+    corpus = _shown_text(shots, title)
     toks = number_tokens(corpus)
     unsourced = sorted(set(t for t in toks if t not in allowed))
     return [_check("numbers_sourced", bool(toks) and not unsourced,
@@ -581,18 +722,21 @@ def check_numbers(shots, sources):
                    "or walkthrough" % len(toks))]
 
 
-def check_phrases(shots):
+def check_phrases(shots, title=""):
     bad = []
     for ch, phrases in sorted(CHAPTER_PHRASES.items()):
-        text = _corpus(shots, ch).casefold()
+        text = _norm_ws(_corpus(shots, ch))
         for p in phrases:
             if p not in text:
                 bad.append("%s lacks %r" % (ch, p))
-    all_text = _corpus(shots, keys=("narration", "onscreen", "visual")).casefold()
+    shown = _shown_text(shots, title)
+    all_text = _norm_ws(shown)
     for p in FORBIDDEN_PHRASES:
         if p in all_text:
             bad.append("forbidden %r" % p)
-    toks = set(number_tokens(_corpus(shots, keys=("narration", "onscreen", "visual"))))
+    if _SLASH_100_RE.search(all_text):
+        bad.append("forbidden '/100'")
+    toks = set(number_tokens(shown))
     for n in FORBIDDEN_NUMBERS:
         if n in toks:
             bad.append("rubric number %s shown" % n)
@@ -606,21 +750,40 @@ def check_judge_leap(jl):
                    else "judge_leap must equal %s" % canonical_json(JUDGE_LEAP).strip())]
 
 
-def check_urls(md, writeup):
+def url_problems(text, where=""):
+    """Unpinned '://' links (failing closed past MAX_URLS), forbidden schemes (also when split by spaces or tabs, as
+    in 'java script:' or 'data :x') and protocol-relative '//' links. Returns (problems, urls)."""
     bad = []
-    urls = url_hits(md)
-    for u in urls:
+    urls = url_hits(text)
+    if len(urls) > MAX_URLS:
+        bad.append("%smore than %d '://' links" % (where, MAX_URLS))
+    for u in urls[:MAX_URLS]:
         if u not in PINNED_URLS:
-            bad.append("unpinned url %r" % u[:80])
+            bad.append("%sunpinned url %r" % (where, u[:80]))
+    squeezed = _HWS_RE.sub("", text).casefold()
+    for s in BAD_SCHEMES:
+        if s in squeezed:
+            bad.append("%sscheme %r" % (where, s))
+    i = text.find("//")
+    while i != -1:
+        if i == 0 or text[i - 1] != ":":
+            bad.append("%sprotocol-relative or stray '//'" % where)
+            break
+        i = text.find("//", i + 2)
+    return bad, urls
+
+
+def check_urls(md, writeup, extra=()):
+    """The script must carry both pinned links and nothing else; extra texts (the title, the rendered SRT and
+    manifest) may carry only pinned links."""
+    bad, urls = url_problems(md)
     for u in PINNED_URLS:
         if u not in writeup:
             bad.append("pinned url not in Writeup draft")
         if u not in urls:
             bad.append("pinned url missing from script")
-    low = md.casefold()
-    for s in BAD_SCHEMES:
-        if s in low:
-            bad.append("scheme %r" % s)
+    for name, text in extra:
+        bad += url_problems(text, "%s: " % name)[0]
     return [_check("urls", not bad, "; ".join(bad[:5]) or "%d urls, all pinned https links" % len(urls))]
 
 
@@ -698,7 +861,9 @@ def check_hygiene(texts):
     for rel, t in sorted(texts.items()):
         n = non_ascii_count(t)
         if n:
-            bad.append("%s: %d non-ASCII/control characters" % (rel, n))
+            bad.append("%s: %d non-ASCII/control characters (%d format)" % (rel, n, cf_count(t)))
+        if rel == RENDERED_MANIFEST and "\\u" in t:
+            bad.append("%s: escaped non-ASCII character" % rel)
     return [_check("hygiene", not bad, "; ".join(bad[:6]) or "%d Python files: 0 assert, 0 process/network "
                    "imports; %d files ASCII only" % (len([r for r in ADDED_PY if r in texts]), len(texts)))]
 
@@ -780,7 +945,12 @@ def caption_cues(shots):
     return cues
 
 
+SRT_MAX_MS = 100 * 3600000
+
+
 def fmt_ms(ms):
+    if not isinstance(ms, int) or not 0 <= ms < SRT_MAX_MS:
+        raise ScriptError("srt time %r out of range" % (ms,))
     h, rem = divmod(ms, 3600000)
     m, rem = divmod(rem, 60000)
     s, ms = divmod(rem, 1000)
@@ -804,7 +974,9 @@ def parse_srt(text):
         if not m:
             raise ScriptError("srt cue %d bad time line" % n)
         g = [int(x) for x in m.groups()]
-        a = ((g[0] * 60 + g[1]) * 60 + g[2]) * 1000 + g[3]
+        if g[1] >= 60 or g[2] >= 60 or g[5] >= 60 or g[6] >= 60:
+            raise ScriptError("srt cue %d minutes or seconds out of range" % n)
+        a =((g[0] * 60 + g[1]) * 60 + g[2]) * 1000 + g[3]
         b = ((g[4] * 60 + g[5]) * 60 + g[6]) * 1000 + g[7]
         cues.append((a, b, lines[2:]))
     return cues
@@ -822,7 +994,7 @@ def check_captions(shots, srt):
             bad.append("cue %d not monotonic" % n)
         prev = b
         for ln in lines:
-            if len(ln) > MAX_LINE and " " in ln:
+            if len(ln) > MAX_LINE:
                 bad.append("cue %d line over %d chars" % (n, MAX_LINE))
         if len(lines) > 2:
             bad.append("cue %d has %d lines" % (n, len(lines)))
@@ -891,8 +1063,9 @@ def load_repo(comp):
     return texts, digests
 
 
-def check_script_doc(md, texts):
-    """Every check that reads only the script and its two sources. Returns (checks, parsed script or None)."""
+def check_script_doc(md, texts, rendered=()):
+    """Every check that reads only the script and its two sources (and, for the url scan, the rendered outputs).
+    Returns (checks, parsed script or None)."""
     checks = []
     script = None
     try:
@@ -907,10 +1080,13 @@ def check_script_doc(md, texts):
         checks += check_chapters(shots)
         checks += check_doc_mirror(md, script)
         checks += check_metric_pins(shots, texts)
-        checks += check_numbers(shots, texts)
-        checks += check_phrases(shots)
+        checks += check_numbers(shots, texts, script["title"])
+        checks += check_phrases(shots, script["title"])
         checks += check_judge_leap(script["judge_leap"])
-    checks += check_urls(md, texts[WRITEUP_REL])
+    extra = list(rendered)
+    if script is not None:
+        extra.insert(0, ("title", script["title"]))
+    checks += check_urls(md, texts[WRITEUP_REL], extra)
     return checks, script
 
 
@@ -922,15 +1098,26 @@ def run(comp, ids_by_len=None):
     w_checks, w_info = check_writeup(texts, digests)
     f_checks, tree = check_frozen(comp, digests)
     checks, script = check_script_doc(md, texts)
+    rendered = {}
+    cap_checks = []
+    if script is not None:
+        try:
+            srt = build_srt(script["shots"])
+        except ScriptError as e:
+            cap_checks = [_check("captions", False, str(e))]
+        else:
+            cap_checks = check_captions(script["shots"], srt)
+            manifest = build_manifest(script, srt, digests, w_info, tree)
+            rendered = {RENDERED_SRT: srt, RENDERED_MANIFEST: canonical_json(manifest)}
+            # Second pass of the script checks with the url scan also reading the rendered outputs.
+            checks, script = check_script_doc(md, texts, sorted(rendered.items()))
     checks += w_checks
     checks += f_checks
     added = {rel: texts[rel] for rel in ADDED_FILES}
+    added.update(rendered)
     checks += check_hygiene(added)
     checks += check_leaks(added, ids_by_len)
-    if script is not None:
-        srt = build_srt(script["shots"])
-        checks += check_captions(script["shots"], srt)
-        manifest = build_manifest(script, srt, digests, w_info, tree)
+    checks += cap_checks
     counts = {k: sum(1 for c in checks if c["status"] == k) for k in ("pass", "fail", "not_run")}
     code = 1 if counts["fail"] else (3 if counts["not_run"] else 0)
     verdict = {0: "V521_DEMO_PACK_GO", 1: "V521_DEMO_PACK_HOLD", 3: "V521_DEMO_PACK_INCOMPLETE"}[code]
@@ -1002,6 +1189,9 @@ def redos_report(kib=72):
         "long_word": "x" * n, "srt_like": "1\n00:00:00,000 --> 00:00:01,000\nx\n\n" * (n // 40),
         "newlines": "\n" * n, "pipes": "|" * n, "home": "/" + "Users/" * (n // 7), "nonascii": "\u00e9" * n,
         "colons": ":" * n, "time_like": "12.5" * (n // 4), "hash_like": "bf84f90a4bc8 " * (n // 13),
+        "zero_width": "a\u200b" * (n // 2), "slashes": "/" * n, "slash_space": "/ " * (n // 2),
+        "slash_100": "/ 100" * (n // 5), "tabs": "\t" * n, "dot_digits": ".9" * (n // 2),
+        "fence_upper": "```JSON \n" * (n // 9), "split_scheme": "java\tscript :" * (n // 13),
     }
     ids = {32: {"0123456789abcdef0123456789abcdef"}, 9: {"abcdefghi"}}
     fns = {
@@ -1039,6 +1229,8 @@ class _Parser(argparse.ArgumentParser):
 def _path(v):
     if not v or any(ord(c) < 32 for c in v):
         raise argparse.ArgumentTypeError("bad path")
+    if ".." in v.replace("\\", "/").split("/"):
+        raise argparse.ArgumentTypeError("path must not contain '..' segments")
     return os.path.abspath(v)
 
 
@@ -1073,6 +1265,7 @@ def repo_top(comp):
 
 
 def safe_out(out, comp):
+    check_parent_dirs(out)
     if os.path.lexists(out):
         raise Unsafe("--out exists; refusing to overwrite")
     parent = os.path.realpath(os.path.dirname(out))
