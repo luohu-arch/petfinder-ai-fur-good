@@ -1029,5 +1029,46 @@ class TestN3N4(unittest.TestCase):
         self.assertIn('"-threads", "1"', src)
 
 
+class TestDelta2(unittest.TestCase):
+    PROBES = (
+        "drawtext" + " " * 72000 + "x",
+        "drawtext@" + " " * 72000 + "]",
+        "subtitles" + " " * 72000 + "x",
+        "ass@" + " " * 72000 + "]",
+        "fps=1," + "drawtext" + " " * 72000 + "]",
+        "[0:v]" + "drawtext@" + "\t" * 72000 + "x",
+    )
+
+    def test_forbidden_re_linear_on_whitespace_runs(self):
+        import time
+        worst = 0.0
+        for probe in self.PROBES:
+            t0 = time.process_time()
+            try:
+                R.guard_filters(["-vf", probe])
+            except R.RenderFail:
+                pass
+            worst = max(worst, time.process_time() - t0)
+        self.assertLess(worst, 0.25, "guard_filters took %.3f s on a 72 KiB probe" % worst)
+
+    def test_forbidden_re_still_catches_spaced_forms(self):
+        for bad in ("drawtext" + " " * 5000 + "=text=x", "drawtext@" + " " * 5000 + "=x",
+                    "fps=1,drawtext" + " " * 5000, "drawtext" + " " * 5000 + ",fps=1"):
+            with self.assertRaises(R.RenderFail):
+                R.guard_filters(["-vf", bad])
+
+    def test_ztxt_method_byte_must_be_zero(self):
+        good = b"Comment\x00\x00" + zlib.compress(b"hello")
+        self.assertIn("hello", R.png_info(_png(1, 1, [(b"zTXt", good)]))[2][0])
+        with self.assertRaises(R.RenderFail):
+            R.png_info(_png(1, 1, [(b"zTXt", b"Comment\x00\x01" + zlib.compress(b"hello"))]))
+
+    def test_truncated_zlib_stream_refused(self):
+        cut = zlib.compress(b"hello world")[:-4]
+        for chunk in ((b"zTXt", b"Comment\x00\x00" + cut), (b"iTXt", b"Comment\x00\x01\x00en\x00\x00" + cut)):
+            with self.assertRaises(R.RenderFail, msg=chunk[0]):
+                R.png_info(_png(1, 1, [chunk]))
+
+
 if __name__ == "__main__":
     unittest.main()

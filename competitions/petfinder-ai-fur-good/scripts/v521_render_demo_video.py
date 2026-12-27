@@ -551,7 +551,7 @@ def mp4_top_atoms(data):
 
 def mp4_atoms_file(path, max_moov=None):
     """(types, moov_bytes) walking the file box by box without reading mdat. Fails closed (RenderFail) on a truncated
-    or malformed box, trailing bytes, a missing or repeated moov, or a moov too large to leak-scan."""
+    or malformed box, trailing bytes, a repeated moov, or a moov too large to leak-scan."""
     cap = MAX_MOOV if max_moov is None else max_moov
     types = []
     moov = None
@@ -616,7 +616,7 @@ def png_info(data):
             texts.append(body.decode("latin-1"))
         elif typ == b"zTXt":
             k, sep, rest = body.partition(b"\x00")
-            if not sep or not rest:
+            if not sep or not rest or rest[0] != 0:
                 raise RenderFail("bad PNG zTXt")
             texts.append(k.decode("latin-1") + " " + _inflate(rest[1:]).decode("latin-1"))
         elif typ == b"iTXt":
@@ -643,6 +643,8 @@ def _inflate(blob, cap=None):
         out += d.flush()
     except zlib.error:
         raise RenderFail("PNG text chunk is not valid zlib data") from None
+    if not d.eof:
+        raise RenderFail("PNG text chunk zlib stream is truncated")
     if len(out) > cap:
         raise RenderFail("PNG text chunk inflates past %d B" % cap)
     return out
@@ -806,7 +808,7 @@ def measure_caption_band(buf, n_frames):
                                                FOOTER_TOP), measured
 
 
-_FORBIDDEN_RE = re.compile(r"(?:^|[,;\[\]])\s*(?:%s)\s*(?:@[^=,;\[\]]*)?\s*(?:=|,|;|\[|$)" % "|".join(
+_FORBIDDEN_RE = re.compile(r"(?:^|[,;\[\]])\s*(?:%s)(?:\s*@[^=,;\[\]]*|\s*)(?:=|,|;|\[|$)" % "|".join(
     FORBIDDEN_FILTERS), re.IGNORECASE)
 
 

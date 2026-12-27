@@ -71,7 +71,7 @@ such as `name@x=...`, or the bare name).
 Card layout rules: `|` separates bullets in the sealed on-screen text, except that a run of bare two-letter language
 codes stays with the item after it (S04 shows one bullet `EN | BM | ZH poster`, not three). The body font steps down
 from 60 px to 32 px until the wrapped bullets fit the card both vertically (y 180 to 800) and horizontally (every line
-inside the 1,520 px text column, x 200 to 1720); a single word that is too wide at 32 px fails the render closed instead of being
+inside the 1,570 px text column, x 200 to 1770); a single word that is too wide at 32 px fails the render closed instead of being
 clipped (S10 drops to 48 px so the notebook link stays inside the column). The title card fails closed on an empty or
 too-wide line, and a caption line that is empty or blank is refused.
 
