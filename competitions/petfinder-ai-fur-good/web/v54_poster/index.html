@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; font-src 'none'; object-src 'none'; media-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="title">AI Fur Good v5.4 offline poster and photo studio</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+<h1 data-i18n="title">AI Fur Good v5.4 offline poster and photo studio</h1>
+<p class="banner" data-i18n="banner">[simulated] Everything runs on this device. Photos are never uploaded and no money moves through this page.</p>
+<div class="langs" role="group" data-i18n-aria="lang_label" aria-label="Language">
+<button type="button" class="lang" data-locale="en">EN</button>
+<button type="button" class="lang" data-locale="ms">BM</button>
+<button type="button" class="lang" data-locale="zh">ZH</button>
+</div>
+</header>
+<main>
+<section class="panel" aria-labelledby="photo-h">
+<h2 id="photo-h" data-i18n="photo_h">1. Photo (stays on this device)</h2>
+<label for="photo" data-i18n="photo_label">Choose a pet photo</label>
+<input id="photo" type="file" accept="image/png,image/jpeg,image/webp">
+<p class="note" id="photo-status" data-i18n="no_photo">No photo yet: a placeholder is used.</p>
+<label for="rotate" data-i18n="rotate_label">Rotate</label>
+<select id="rotate">
+<option value="0">0</option>
+<option value="90">90</option>
+<option value="180">180</option>
+<option value="270">270</option>
+</select>
+<label for="zoom" data-i18n="zoom_label">Zoom</label>
+<input id="zoom" type="range" min="100" max="300" step="5" value="100">
+<label for="panx" data-i18n="panx_label">Move left or right</label>
+<input id="panx" type="range" min="-100" max="100" step="1" value="0">
+<label for="pany" data-i18n="pany_label">Move up or down</label>
+<input id="pany" type="range" min="-100" max="100" step="1" value="0">
+<label for="bright" data-i18n="bright_label">Brightness</label>
+<input id="bright" type="range" min="-80" max="80" step="1" value="0">
+<label for="contrast" data-i18n="contrast_label">Contrast</label>
+<input id="contrast" type="range" min="-50" max="80" step="1" value="0">
+<button type="button" id="reset" data-i18n="reset">Reset photo edits</button>
+</section>
+<section class="panel" aria-labelledby="poster-h">
+<h2 id="poster-h" data-i18n="poster_h">2. Poster</h2>
+<label for="preset" data-i18n="preset_label">Size</label>
+<select id="preset">
+<option value="wa_portrait" data-i18n="preset_wa_portrait">WhatsApp portrait 1080 x 1350</option>
+<option value="wa_square" data-i18n="preset_wa_square">WhatsApp square 1080 x 1080</option>
+<option value="ig_portrait" data-i18n="preset_ig_portrait">Instagram portrait 1080 x 1350</option>
+<option value="ig_story" data-i18n="preset_ig_story">Instagram story 1080 x 1920</option>
+</select>
+<label for="badge" data-i18n="badge_label">Badge</label>
+<select id="badge">
+<option value="adopt" data-i18n="badge_adopt">Ready for adoption</option>
+<option value="urgent" data-i18n="badge_urgent">Urgent: waiting over a month</option>
+<option value="fund" data-i18n="badge_fund">Shelter fundraising [simulated]</option>
+</select>
+<label for="pet-name" data-i18n="pet_name_label">Pet name</label>
+<input id="pet-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" value="Mochi">
+<label for="shelter" data-i18n="shelter_label">Shelter name</label>
+<input id="shelter" type="text" maxlength="24" autocomplete="off" spellcheck="false" value="Demo Shelter">
+<label for="raised" data-i18n="raised_label">Raised so far [simulated]</label>
+<input id="raised" type="number" min="0" max="100000" step="10" value="320">
+<label for="goal" data-i18n="goal_label">Goal [simulated]</label>
+<input id="goal" type="number" min="1" max="100000" step="10" value="1000">
+</section>
+<section class="panel" aria-labelledby="out-h">
+<h2 id="out-h" data-i18n="out_h">3. Preview and download</h2>
+<canvas id="canvas" width="1080" height="1350" data-i18n-aria="canvas_label" aria-label="Poster preview"></canvas>
+<div class="row">
+<button type="button" id="dl-poster" data-i18n="dl_poster">Download poster (PNG)</button>
+<button type="button" id="dl-photo" data-i18n="dl_photo">Download edited photo (PNG)</button>
+</div>
+<p class="note" data-i18n="privacy">Nothing leaves this device: no upload, no server, no tracking. Downloads are created in the browser.</p>
+</section>
+</main>
+</body>
+</html>

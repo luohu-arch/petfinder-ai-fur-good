@@ -1,0 +1,416 @@
+{
+  "data": {
+    "groups": 5595,
+    "positives": 7456,
+    "rows": 14993,
+    "train_csv_sha256": "589f0edc5cac690b64e123528025f7a5a571ffa096f620260187917b1c7c6e2b"
+  },
+  "elapsed_s_cpu_wall": 271.7,
+  "gate": {
+    "calibration_candidates": {
+      "student_isotonic": {
+        "folds_improved": 1,
+        "per_fold_logloss_gain": [
+          -0.001076,
+          9.4e-05,
+          -0.002212,
+          -0.006753,
+          -0.003018
+        ],
+        "pooled_ece_gain": -0.0041,
+        "pooled_logloss_gain": -0.002592,
+        "recommended": false
+      },
+      "student_platt_forced": {
+        "folds_improved": 0,
+        "per_fold_logloss_gain": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "pooled_ece_gain": 0.0,
+        "pooled_logloss_gain": 0.0,
+        "recommended": false
+      }
+    },
+    "recommended": [],
+    "student_candidates": {
+      "x54_student": {
+        "folds_improved": 0,
+        "per_fold_auc_delta": [
+          -0.0027,
+          -0.0023,
+          -0.0008,
+          -0.0012,
+          0.0
+        ],
+        "pooled_auc_delta": -0.0015,
+        "recommended": false
+      },
+      "x54_student_base_teacher": {
+        "folds_improved": 1,
+        "per_fold_auc_delta": [
+          -0.0012,
+          -0.0009,
+          -0.0001,
+          -0.0012,
+          0.0007
+        ],
+        "pooled_auc_delta": -0.0007,
+        "recommended": false
+      }
+    },
+    "verdict": "KEEP_BASELINE_V522"
+  },
+  "gate_rule": {
+    "min_auc_gain": 0.001,
+    "min_folds_improved": 4
+  },
+  "gpu_hours": 0.0,
+  "identity": "luohu-arch",
+  "metric": "ROC-AUC of P(AdoptionSpeed>=3), pooled out-of-fold over 5 outer RescuerID-disjoint folds (src/v2_train.outer_splits 'group' -> src/model_pipeline.stratified_group_kfold_indices, seed 42)",
+  "overlap_proof": [
+    {
+      "fold": 1,
+      "inner_shared_groups_max": 0,
+      "n_train": 11993,
+      "n_val": 3000,
+      "shared_groups": 0,
+      "train_groups": 4476,
+      "val_groups": 1119
+    },
+    {
+      "fold": 2,
+      "inner_shared_groups_max": 0,
+      "n_train": 11994,
+      "n_val": 2999,
+      "shared_groups": 0,
+      "train_groups": 4475,
+      "val_groups": 1120
+    },
+    {
+      "fold": 3,
+      "inner_shared_groups_max": 0,
+      "n_train": 11995,
+      "n_val": 2998,
+      "shared_groups": 0,
+      "train_groups": 4476,
+      "val_groups": 1119
+    },
+    {
+      "fold": 4,
+      "inner_shared_groups_max": 0,
+      "n_train": 11995,
+      "n_val": 2998,
+      "shared_groups": 0,
+      "train_groups": 4476,
+      "val_groups": 1119
+    },
+    {
+      "fold": 5,
+      "inner_shared_groups_max": 0,
+      "n_train": 11995,
+      "n_val": 2998,
+      "shared_groups": 0,
+      "train_groups": 4477,
+      "val_groups": 1118
+    }
+  ],
+  "per_fold": {
+    "base_student": [
+      {
+        "auc": 0.6748,
+        "brier": 0.228,
+        "ece": 0.0333,
+        "logloss": 0.648336
+      },
+      {
+        "auc": 0.7044,
+        "brier": 0.2184,
+        "ece": 0.0121,
+        "logloss": 0.626585
+      },
+      {
+        "auc": 0.6794,
+        "brier": 0.2276,
+        "ece": 0.0335,
+        "logloss": 0.648756
+      },
+      {
+        "auc": 0.7108,
+        "brier": 0.2161,
+        "ece": 0.0195,
+        "logloss": 0.621972
+      },
+      {
+        "auc": 0.7522,
+        "brier": 0.2029,
+        "ece": 0.0303,
+        "logloss": 0.592501
+      }
+    ],
+    "base_teacher": [
+      {
+        "auc": 0.6801,
+        "brier": 0.2249,
+        "ece": 0.029,
+        "logloss": 0.640558
+      },
+      {
+        "auc": 0.7025,
+        "brier": 0.2189,
+        "ece": 0.0107,
+        "logloss": 0.627507
+      },
+      {
+        "auc": 0.6878,
+        "brier": 0.2238,
+        "ece": 0.0167,
+        "logloss": 0.639467
+      },
+      {
+        "auc": 0.713,
+        "brier": 0.2159,
+        "ece": 0.0242,
+        "logloss": 0.621891
+      },
+      {
+        "auc": 0.7577,
+        "brier": 0.2037,
+        "ece": 0.0604,
+        "logloss": 0.595002
+      }
+    ],
+    "student_isotonic": [
+      {
+        "auc": 0.6746,
+        "brier": 0.2283,
+        "ece": 0.0424,
+        "logloss": 0.649412
+      },
+      {
+        "auc": 0.7041,
+        "brier": 0.2184,
+        "ece": 0.0136,
+        "logloss": 0.626491
+      },
+      {
+        "auc": 0.6792,
+        "brier": 0.2282,
+        "ece": 0.0352,
+        "logloss": 0.650968
+      },
+      {
+        "auc": 0.7108,
+        "brier": 0.2158,
+        "ece": 0.02,
+        "logloss": 0.628725
+      },
+      {
+        "auc": 0.7507,
+        "brier": 0.2037,
+        "ece": 0.0346,
+        "logloss": 0.595519
+      }
+    ],
+    "student_platt_forced": [
+      {
+        "auc": 0.6748,
+        "brier": 0.228,
+        "ece": 0.0333,
+        "logloss": 0.648336
+      },
+      {
+        "auc": 0.7044,
+        "brier": 0.2184,
+        "ece": 0.0121,
+        "logloss": 0.626585
+      },
+      {
+        "auc": 0.6794,
+        "brier": 0.2276,
+        "ece": 0.0335,
+        "logloss": 0.648756
+      },
+      {
+        "auc": 0.7108,
+        "brier": 0.2161,
+        "ece": 0.0195,
+        "logloss": 0.621972
+      },
+      {
+        "auc": 0.7522,
+        "brier": 0.2029,
+        "ece": 0.0303,
+        "logloss": 0.592501
+      }
+    ],
+    "x54_student": [
+      {
+        "auc": 0.6721,
+        "brier": 0.229,
+        "ece": 0.0389,
+        "logloss": 0.650741
+      },
+      {
+        "auc": 0.7021,
+        "brier": 0.2191,
+        "ece": 0.0169,
+        "logloss": 0.62781
+      },
+      {
+        "auc": 0.6786,
+        "brier": 0.2281,
+        "ece": 0.0369,
+        "logloss": 0.650164
+      },
+      {
+        "auc": 0.7096,
+        "brier": 0.2167,
+        "ece": 0.0218,
+        "logloss": 0.62331
+      },
+      {
+        "auc": 0.7522,
+        "brier": 0.2027,
+        "ece": 0.0295,
+        "logloss": 0.592165
+      }
+    ],
+    "x54_student_base_teacher": [
+      {
+        "auc": 0.6736,
+        "brier": 0.2283,
+        "ece": 0.0379,
+        "logloss": 0.649071
+      },
+      {
+        "auc": 0.7035,
+        "brier": 0.2187,
+        "ece": 0.01,
+        "logloss": 0.627105
+      },
+      {
+        "auc": 0.6793,
+        "brier": 0.2276,
+        "ece": 0.0347,
+        "logloss": 0.64925
+      },
+      {
+        "auc": 0.7096,
+        "brier": 0.2166,
+        "ece": 0.0217,
+        "logloss": 0.623102
+      },
+      {
+        "auc": 0.7529,
+        "brier": 0.2029,
+        "ece": 0.0348,
+        "logloss": 0.592599
+      }
+    ],
+    "x54_teacher": [
+      {
+        "auc": 0.681,
+        "brier": 0.2246,
+        "ece": 0.0281,
+        "logloss": 0.640005
+      },
+      {
+        "auc": 0.7032,
+        "brier": 0.2188,
+        "ece": 0.0166,
+        "logloss": 0.627377
+      },
+      {
+        "auc": 0.6868,
+        "brier": 0.2242,
+        "ece": 0.0179,
+        "logloss": 0.640467
+      },
+      {
+        "auc": 0.7139,
+        "brier": 0.2156,
+        "ece": 0.0227,
+        "logloss": 0.621188
+      },
+      {
+        "auc": 0.7553,
+        "brier": 0.2037,
+        "ece": 0.0507,
+        "logloss": 0.594792
+      }
+    ]
+  },
+  "pooled": {
+    "base_student": {
+      "auc": 0.7038,
+      "brier": 0.2186,
+      "ece": 0.0124,
+      "logloss": 0.627633
+    },
+    "base_teacher": {
+      "auc": 0.7072,
+      "brier": 0.2174,
+      "ece": 0.0097,
+      "logloss": 0.624887
+    },
+    "student_isotonic": {
+      "auc": 0.7033,
+      "brier": 0.2189,
+      "ece": 0.0165,
+      "logloss": 0.630225
+    },
+    "student_platt_forced": {
+      "auc": 0.7038,
+      "brier": 0.2186,
+      "ece": 0.0124,
+      "logloss": 0.627633
+    },
+    "x54_student": {
+      "auc": 0.7023,
+      "brier": 0.2191,
+      "ece": 0.0138,
+      "logloss": 0.628841
+    },
+    "x54_student_base_teacher": {
+      "auc": 0.7031,
+      "brier": 0.2188,
+      "ece": 0.0119,
+      "logloss": 0.628228
+    },
+    "x54_teacher": {
+      "auc": 0.7073,
+      "brier": 0.2174,
+      "ece": 0.0067,
+      "logloss": 0.624768
+    }
+  },
+  "published_v522": {
+    "v5_student": 0.7038,
+    "v5_teacher": 0.7072
+  },
+  "schema": "petfinder-v54-groupcv-ablation/1",
+  "task_quoted_baseline_note": "The figures 0.7065 / 0.7021 quoted in the task brief do not appear in repo code, docs or Writeups; the repo-defined v5.2.2 heads are 0.7072 / 0.7038.",
+  "versions": {
+    "numpy": "2.0.2",
+    "python": "3.9.6",
+    "sklearn": "1.6.1"
+  },
+  "x54_features": [
+    "x54_age_whole_years",
+    "x54_age_under_3m",
+    "x54_care_yes_count",
+    "x54_care_unsure_count",
+    "x54_young_sterilised",
+    "x54_photo_x_video",
+    "x54_multi_free",
+    "x54_fee_per_photo_log",
+    "x54_name_missing",
+    "x54_desc_digit_share",
+    "x54_photos_ge_5",
+    "x54_same_breed_pair"
+  ]
+}

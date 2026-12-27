@@ -1,0 +1,19 @@
+{
+  "files": {
+    "app.css": {
+      "bytes": 969,
+      "sha256": "12967029266009d4eb62763b3cf817d7a0c9796c54f0e9b91dbb62dc73f3fa06"
+    },
+    "app.js": {
+      "bytes": 18097,
+      "sha256": "0c43f28833071d1f6ff88736264f0dabb6ee9b67e0f7c064b3f5623ab9fd8e00"
+    },
+    "index.html": {
+      "bytes": 4711,
+      "sha256": "657e5562347f2a746b01af1f29f19fb5ac22856cc4da7c3632b90fb1de66cc2e"
+    }
+  },
+  "identity": "luohu-arch",
+  "kit": "petfinder-v54-poster-crop-addendum",
+  "version": "1.0.0"
+}

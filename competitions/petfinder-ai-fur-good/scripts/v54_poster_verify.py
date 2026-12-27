@@ -1,0 +1,485 @@
+"""Fail-closed offline verifier for the v5.4 poster/crop addendum and the v5.4 GroupCV ablation report.
+
+Never writes into the repository and never opens a socket. Checks, in place:
+
+- web/v54_poster/ holds exactly index.html, app.css, app.js, MANIFEST.json (regular files, no symlink on
+  any path component, opened with O_NOFOLLOW|O_NONBLOCK);
+- every added file is pure ASCII (< 128), LF only (0 CR), 0 TAB, single trailing LF;
+- MANIFEST.json is strict JSON (no duplicate keys, no NaN/Infinity) with exact keys, and its per-file
+  byte sizes and SHA-256 match; MANIFEST.json itself is pinned;
+- index.html carries exactly one CSP meta tag with the exact policy before any link/script, only
+  allow-listed tags, no inline handler, style attribute, style tag, inline script or comment, and exactly
+  two local asset references (app.css, app.js);
+- zero external URLs (scheme separators, www hosts, protocol-relative strings) and zero network, storage, dynamic-code
+  or raw-HTML APIs in the bundle, checked on a whitespace-compacted lowercase view of the raw text and of
+  a decoded view (JS \\uXXXX / \\xXX / \\u{...} escapes and HTML numeric/named entities);
+- trilingual dictionary (en, ms, zh) parsed from app.js as strict JSON: identical key sets, identical
+  {placeholders} per key, every data-i18n key present, Chinese strings actually CJK;
+- the four WhatsApp/Instagram canvas presets and the three badge templates are exact;
+- on-device crop/rotate/brightness/contrast uses the 2D canvas API only (token invariants);
+- zero emails, home paths, commercial identity tokens and secret-looking tokens in ALL added files and,
+  with --train-csv, zero training PetID/RescuerID values (case-insensitive, raw and decoded views);
+- frozen v5.4 UX bundle, its verifier/test/doc and the live /v52/ files are byte-identical to their pins;
+- the committed GroupCV ablation report passes scripts/v54_groupcv_ablation.py check-report.
+
+All regular expressions are linear time with bounded quantifiers.
+
+Usage (stdlib only, Python 3.9+):
+    python3 -I -B scripts/v54_poster_verify.py check [--train-csv P]
+    python3 -I -B scripts/v54_poster_verify.py manifest
+
+Prints one sorted ASCII JSON document. Exit 0 = V54_POSTER_GO, 1 = V54_POSTER_NO_GO, 2 = refused.
+"""
+
+import csv
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+COMP = Path(__file__).resolve().parent.parent
+BUNDLE_REL = "web/v54_poster"
+BUNDLE_FILES = ("index.html", "app.css", "app.js")
+KIT = "petfinder-v54-poster-crop-addendum"
+VERSION = "1.0.0"
+IDENTITY = "luohu-arch"
+MANIFEST_SHA256 = "0896630293f75075577a38515ce67343b3980a569f29cc0f14e3985422173614"
+REPORT_REL = "docs/v54_groupcv_ablation_report.json"
+ADDED = (
+    "web/v54_poster/index.html",
+    "web/v54_poster/app.css",
+    "web/v54_poster/app.js",
+    "web/v54_poster/MANIFEST.json",
+    "scripts/v54_poster_verify.py",
+    "scripts/v54_groupcv_ablation.py",
+    "tests/test_v54_poster_bundle.py",
+    "docs/v54_groupcv_poster_addendum.md",
+    REPORT_REL,
+)
+FROZEN = {
+    "web/v54/index.html": "de9467e2ae0b1a5ccbf9d358242e2e2258c9dc8b2fa2ab3b7637a2614bb30ff1",
+    "web/v54/app.css": "b14f8833b464b42489e9b863348081e3afb091733d90e131f32629037f51ca51",
+    "web/v54/app.js": "15c355e9e8b5d3593bf74d1d131d31ffcef7a7d9f67502c79f2de4cef9741a1f",
+    "web/v54/MANIFEST.json": "aabee314896ac9d8f76917e215032aa5222dd268ae7496a549b59f493890831a",
+    "scripts/v54_ux_verify.py": "8b5c3b583dffaeae8adce7024a45b4b93a48918227df77334f390011c80e4dc7",
+    "tests/test_v54_ux_bundle.py": "0c0a51eab06a3aca430fdeeaac3b3d502ef6d097e33130299123e03346e3c956",
+    "docs/v54_judge_killer_ux.md": "c2c047799fd4f2331fa0498edba37e2e227aafe4dfafd7564aa35912cf732ab6",
+    "web/v52/app_v52.js": "47e56fafa8acc1c663c35dc78a6dbf2b4aa8af0476545e5099eb3654a3e3762f",
+    "web/v52/evidence_v52.js": "3e56c81a5a3c73cfdd2b020046b0c9a7ac942f77f1057b77cd64edd8360157ad",
+    "web/v52/i18n_v52_app.js": "3fc580cf80e4ffb05e36b649fd4fa0e886f51495b8965d3ab557d64c223e6acc",
+    "web/v52/index.html": "88cb66e2add70575de0a22f80bab461e9b24b2c1a9d0d3a0c72200adbae1b287",
+    "web/v52/offline.html": "fdc17fbfd704a4b1b69d86d2010f0c750c9e21aa75dbff79ac5513e9291e5d9e",
+    "web/v52/offline_v52.js": "b6161d035ec6323d2bc838a43e5c691e278a8fffa3680ab608c9058e206a686d",
+    "web/v52/precache_v52.json": "e0a3d666f439db3349e7b06c1f5701cbf3564ec86f1a47294a3edea26a0f06e7",
+    "web/v52/styles_v52.css": "e4d2702f6d077abd4375fdfaaf74f5121d13589b18f2a9b069b27c84c3583dd6",
+    "web/v52/sw_v52.js": "d58f4d32001343b4912a2e026bca42f4b3417ac722cd68490f930698422499df",
+}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; "
+       "font-src 'none'; object-src 'none'; media-src 'none'; frame-src 'none'; worker-src 'none'; "
+       "manifest-src 'none'; base-uri 'none'; form-action 'none'")
+CSP_TAG = '<meta http-equiv="Content-Security-Policy" content="' + CSP + '">'
+LINK_TAG = '<link rel="stylesheet" href="app.css">'
+SCRIPT_TAG = '<script src="app.js" defer></script>'
+LOCALES = ("en", "ms", "zh")
+PRESETS = {
+    "wa_portrait": {"w": 1080, "h": 1350, "platform": "whatsapp", "photo": 0.6},
+    "wa_square": {"w": 1080, "h": 1080, "platform": "whatsapp", "photo": 0.56},
+    "ig_portrait": {"w": 1080, "h": 1350, "platform": "instagram", "photo": 0.6},
+    "ig_story": {"w": 1080, "h": 1920, "platform": "instagram", "photo": 0.62},
+}
+BADGE_KEYS = ("adopt", "fund", "urgent")
+ALLOWED_TAGS = frozenset(("!doctype", "html", "head", "meta", "title", "link", "script", "body", "header", "h1",
+                          "h2", "p", "div", "button", "main", "section", "label", "input", "select", "option",
+                          "canvas"))
+CANVAS_TOKENS = ('getcontext("2d")', "getimagedata(", "putimagedata(", "drawimage(", ".rotate(", "toblob(",
+                 "url.createobjecturl(", "url.revokeobjecturl(", "textcontent", "uint8clampedarray(")
+# Built by concatenation so this file and the tests stay clean under their own scans.
+BANNED_BUNDLE = (
+    "fet" + "ch(", "xmlhttp" + "request", "web" + "socket", "event" + "source", "ev" + "al(", "new" + "function",
+    "inner" + "html", "outer" + "html", "insertadjacent" + "html", "document." + "write", "window." + "open",
+    ".op" + "en(", "document." + "cookie", "local" + "storage", "session" + "storage", "indexed" + "db",
+    "send" + "beacon", "import" + "scripts", "imp" + "ort(", "@imp" + "ort", "service" + "worker",
+    "post" + "message", "java" + "script:", "vb" + "script:", "src" + "doc", "xml" + "ns", "settimeout(" + '"',
+    "settimeout(" + "'", "setinterval(", "<if" + "rame", "<obj" + "ect", "<emb" + "ed", "<fo" + "rm",
+    "navigator.", "location.", "document.domain", "@font-face", "srcset", "<base", "<style", "<svg",
+)
+SECRETS = ("begin " + "private key", "gh" + "p_", "sk" + "-ant", "sk" + "-proj", "ak" + "ia", "xo" + "xb-",
+           "api" + "_key=", "pass" + "word=", "bear" + "er ")
+DENY_IDENTITY = ("xu" + "luohu",)
+HOME_TOKENS = ("/us" + "ers/", "/ho" + "me/", "c:\\" + "users", "~" + "/")
+SL2 = "/" * 2
+URL_TOKENS = (":" + SL2, "www" + ".", ":\\/\\/", '"' + SL2, "'" + SL2, "(" + SL2, "=" + SL2)
+MAX_READ = 4 * 1024 * 1024
+
+_TAG_RE = re.compile(r"<(/?)(!DOCTYPE|[A-Za-z][A-Za-z0-9\-]{0,30})")
+_HANDLER_RE = re.compile(r"\son[a-z]{1,30}\s{0,8}=", re.I)
+_JS_ESC_RE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f]{1,6})\})")
+_ENT_RE = re.compile(r"&#(?:[xX]([0-9A-Fa-f]{1,6})|([0-9]{1,7}));?")
+_NAMED_ENT = {"&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'", "&colon;": ":",
+              "&sol;": "/", "&lpar;": "(", "&period;": ".", "&nbsp;": " "}
+_NAMED_RE = re.compile(r"&(?:amp|lt|gt|quot|apos|colon|sol|lpar|period|nbsp);")
+_WS_RE = re.compile(r"[\s\x00-\x20\x7f]+")
+_EMAIL_RE = re.compile(r"(?<=[A-Za-z0-9._%+\-])@[A-Za-z0-9\-]{1,63}\.[A-Za-z]{2,24}")
+_RUN_RE = re.compile(r"[0-9a-z]+")
+_PH_RE = re.compile(r"\{([a-z]{1,16})\}")
+_ATTR_URL_RE = re.compile(r"\s(?:src|href|action|formaction|poster|data|srcset|xlink:href)\s{0,8}=", re.I)
+_I18N_ATTR_RE = re.compile(r'data-i18n(?:-aria)?="([a-z_]{1,40})"')
+_COLOR_RE = re.compile(r"#[0-9a-f]{6}")
+
+
+class Refuse(Exception):
+    pass
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_regular(rel, base=None):
+    """Read COMP/rel refusing symlinks on every component, non-regular files and oversize files."""
+    root = Path(base) if base is not None else COMP
+    cur = Path(root.anchor)
+    for part in (root / rel).parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(str(cur))
+        except OSError:
+            raise Refuse("missing")
+        if stat.S_ISLNK(st.st_mode):
+            raise Refuse("symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(root / rel), flags)
+    except OSError:
+        raise Refuse("open")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_READ:
+            raise Refuse("not regular")
+        chunks = []
+        while True:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                break
+            chunks.append(b)
+            if sum(len(c) for c in chunks) > MAX_READ:
+                raise Refuse("oversize")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def text_hygiene(data):
+    """ASCII < 128, no CR, no TAB, single trailing LF."""
+    return (all(b < 128 for b in data) and b"\r" not in data and b"\t" not in data and data.endswith(b"\n")
+            and not data.endswith(b"\n\n") and len(data) > 1)
+
+
+def _reject_constant(name):
+    raise ValueError("non-finite constant")
+
+
+def _no_dupes(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate key")
+        out[k] = v
+    return out
+
+
+def strict_json(text):
+    return json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_no_dupes)
+
+
+def _cp(m):
+    h = m.group(1) or m.group(2) or m.group(3)
+    try:
+        v = int(h, 16)
+        return chr(v) if v <= 0x10FFFF else "?"
+    except ValueError:
+        return "?"
+
+
+def _ent(m):
+    try:
+        v = int(m.group(1), 16) if m.group(1) is not None else int(m.group(2))
+        return chr(v) if v <= 0x10FFFF else "?"
+    except ValueError:
+        return "?"
+
+
+def decoded_view(text):
+    t = _JS_ESC_RE.sub(_cp, text)
+    t = _ENT_RE.sub(_ent, t)
+    return _NAMED_RE.sub(lambda m: _NAMED_ENT[m.group(0)], t)
+
+
+def compact(text):
+    return _WS_RE.sub("", text).lower()
+
+
+def views(text):
+    dec = decoded_view(text)
+    return (text.lower(), dec.lower(), compact(text), compact(dec))
+
+
+def count_tokens(text, tokens):
+    n = 0
+    for v in views(text):
+        for tok in tokens:
+            n += v.count(tok)
+    return n
+
+
+def count_external_urls(text):
+    return count_tokens(text, URL_TOKENS)
+
+
+def count_banned(text):
+    return count_tokens(text, BANNED_BUNDLE)
+
+
+def count_privacy(text):
+    """Emails, home paths, commercial identity and secret-looking tokens."""
+    n = count_tokens(text, HOME_TOKENS + DENY_IDENTITY + SECRETS)
+    n += len(_EMAIL_RE.findall(text)) + len(_EMAIL_RE.findall(decoded_view(text)))
+    return n
+
+
+def id_hits(text, ids, lengths):
+    """Number of training IDs found as substrings (case-insensitive) of raw or decoded alphanumeric runs."""
+    hits = 0
+    raw = text.lower()
+    dec = decoded_view(text).lower()
+    for v in ((raw,) if dec == raw else (raw, dec)):
+        for m in _RUN_RE.finditer(v):
+            run = m.group(0)
+            for n in lengths:
+                if len(run) == n:
+                    hits += 1 if run in ids else 0
+                elif len(run) > n:
+                    hits += len({run[i:i + n] for i in range(len(run) - n + 1)} & ids)
+    return hits
+
+
+def load_train_ids(path):
+    p = Path(path)
+    if os.path.islink(str(p)):
+        raise Refuse("train csv symlink")
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        raise Refuse("train csv unreadable")
+    if not raw or b"\x00" in raw:
+        raise Refuse("train csv empty or NUL")
+    try:
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline="")))
+    except (UnicodeDecodeError, csv.Error):
+        raise Refuse("train csv invalid")
+    if len(rows) < 2:
+        raise Refuse("train csv header only")
+    head = rows[0]
+    if len(set(head)) != len(head) or "PetID" not in head or "RescuerID" not in head:
+        raise Refuse("train csv columns")
+    ip, ir = head.index("PetID"), head.index("RescuerID")
+    ids = set()
+    for r in rows[1:]:
+        for i in (ip, ir):
+            if i < len(r) and r[i].strip():
+                ids.add(r[i].strip().lower())
+    return ids
+
+
+def extract_json_block(js, name):
+    b, e = "/*" + name + "-BEGIN*/", "/*" + name + "-END*/"
+    if js.count(b) != 1 or js.count(e) != 1:
+        raise ValueError("marker")
+    i, j = js.index(b) + len(b), js.index(e)
+    if j <= i:
+        raise ValueError("marker order")
+    return strict_json(js[i:j])
+
+
+def check_i18n(d, html):
+    errs = []
+    if not isinstance(d, dict) or tuple(sorted(d)) != tuple(sorted(LOCALES)):
+        return ["locales"]
+    keys = set(d["en"])
+    for loc in LOCALES:
+        if not isinstance(d[loc], dict) or set(d[loc]) != keys:
+            errs.append("keys_" + loc)
+            continue
+        for k, v in d[loc].items():
+            if not isinstance(v, str) or not v.strip() or "<" in v or ">" in v:
+                errs.append("value_%s_%s" % (loc, k))
+            elif sorted(_PH_RE.findall(v)) != sorted(_PH_RE.findall(d["en"][k])):
+                errs.append("placeholder_%s_%s" % (loc, k))
+    if errs:
+        return errs
+    cjk = sum(1 for v in d["zh"].values() if any("\u3000" <= ch <= "\u9fff" or "\uff00" <= ch <= "\uffef"
+                                                 for ch in v))
+    if cjk < len(keys) - 2:
+        errs.append("zh_not_cjk")
+    if sum(1 for k in keys if d["ms"][k] != d["en"][k]) < len(keys) - 4:
+        errs.append("ms_not_translated")
+    for k in _I18N_ATTR_RE.findall(html):
+        if k not in keys:
+            errs.append("missing_key_" + k)
+    return errs
+
+
+def check_badges(badges, i18n_keys):
+    if not isinstance(badges, dict) or tuple(sorted(badges)) != BADGE_KEYS:
+        return False
+    for b in badges.values():
+        if not isinstance(b, dict) or set(b) != {"accent", "bg", "head", "label", "sub"}:
+            return False
+        if not all(isinstance(b[k], str) and _COLOR_RE.fullmatch(b[k]) for k in ("accent", "bg")):
+            return False
+        if not all(b[k] in i18n_keys for k in ("head", "label", "sub")):
+            return False
+    return True
+
+
+def check_html(html):
+    errs = []
+    if html.count(CSP_TAG) != 1 or html.lower().count("content-security-policy") != 1:
+        errs.append("csp")
+    elif not (html.index(CSP_TAG) < html.index(LINK_TAG) < html.index(SCRIPT_TAG) < html.index("</head>")):
+        errs.append("csp_order")
+    if html.count(LINK_TAG) != 1 or html.count(SCRIPT_TAG) != 1:
+        errs.append("assets")
+    if html.lower().count("<script") != 1 or html.lower().count("<link") != 1:
+        errs.append("asset_count")
+    if len(_ATTR_URL_RE.findall(html)) != 2:
+        errs.append("url_attrs")
+    if _HANDLER_RE.search(html) or " style=" in html.lower() or "<!--" in html:
+        errs.append("inline")
+    if html.lower().count("data:") != 1 or html.lower().count("blob:") != 1:
+        errs.append("data_blob_outside_csp")
+    for m in _TAG_RE.finditer(html):
+        if m.group(2).lower() not in ALLOWED_TAGS:
+            errs.append("tag_" + m.group(2).lower())
+    if not html.startswith("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"):
+        errs.append("prologue")
+    if not html.endswith("</body>\n</html>\n"):
+        errs.append("epilogue")
+    return errs
+
+
+def manifest_text(files):
+    m = {"files": {n: {"bytes": len(files[n]), "sha256": sha256_bytes(files[n])} for n in BUNDLE_FILES},
+         "identity": IDENTITY, "kit": KIT, "version": VERSION}
+    return json.dumps(m, indent=2, sort_keys=True) + "\n"
+
+
+def _load_ablation():
+    spec = importlib.util.spec_from_file_location("v54_groupcv_ablation_chk", str(COMP / "scripts" /
+                                                                                "v54_groupcv_ablation.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_check(train_csv=None):
+    checks = {}
+    entries = sorted(os.listdir(str(COMP / BUNDLE_REL)))
+    checks["bundle_file_set"] = entries == sorted(BUNDLE_FILES + ("MANIFEST.json",))
+    added = {rel: read_regular(rel) for rel in ADDED}
+    checks["ascii_lf_no_tab_single_trailing_lf"] = all(text_hygiene(b) for b in added.values())
+    texts = {rel: b.decode("ascii", "replace") for rel, b in added.items()}
+    files = {n: added[BUNDLE_REL + "/" + n] for n in BUNDLE_FILES}
+    man_raw = added[BUNDLE_REL + "/MANIFEST.json"]
+    checks["manifest_pinned"] = sha256_bytes(man_raw) == MANIFEST_SHA256
+    try:
+        man = strict_json(man_raw.decode("ascii"))
+        checks["manifest_parity"] = (man_raw.decode("ascii") == manifest_text(files) and man.get("identity") ==
+                                     IDENTITY and set(man) == {"files", "identity", "kit", "version"})
+    except ValueError:
+        checks["manifest_parity"] = False
+    html, css, js = (texts[BUNDLE_REL + "/" + n] for n in BUNDLE_FILES)
+    html_errs = check_html(html)
+    checks["html_csp_structure"] = not html_errs
+    checks["external_urls_zero"] = sum(count_external_urls(t) for t in texts.values()) == 0
+    checks["bundle_banned_api_zero"] = sum(count_banned(texts[BUNDLE_REL + "/" + n]) for n in
+                                           BUNDLE_FILES + ("MANIFEST.json",)) == 0
+    checks["css_js_no_data_blob_scheme"] = all(("data" + ":") not in v.lower() and ("blob" + ":") not in v.lower()
+                                               for v in (css, decoded_view(js)))
+    checks["css_no_url_or_import"] = all(tok not in compact(decoded_view(css)) for tok in ("ur" + "l(", "@" + "import"))
+    checks["privacy_leaks_zero"] = sum(count_privacy(t) for t in texts.values()) == 0
+    i18n_errs = ["i18n_parse"]
+    try:
+        i18n = extract_json_block(js, "I18N")
+        i18n_errs = check_i18n(i18n, html)
+        checks["presets_exact"] = extract_json_block(js, "PRESETS") == PRESETS
+        checks["badges_exact"] = check_badges(extract_json_block(js, "BADGES"), set(i18n.get("en", {})))
+    except (ValueError, AttributeError):
+        checks["presets_exact"] = False
+        checks["badges_exact"] = False
+    checks["trilingual_i18n"] = not i18n_errs
+    low = compact(js)
+    checks["canvas_crop_retouch_tokens"] = all(tok.replace(" ", "") in low for tok in CANVAS_TOKENS)
+    checks["single_blob_image_src"] = low.count(".src=") == 1 and "img.src=url" in low
+    frozen_ok = True
+    for rel, pin in sorted(FROZEN.items()):
+        try:
+            frozen_ok = frozen_ok and sha256_bytes(read_regular(rel)) == pin
+        except Refuse:
+            frozen_ok = False
+    checks["frozen_files_unchanged"] = frozen_ok
+    try:
+        abl = _load_ablation()
+        rep = abl.check_report(abl.load_report(str(COMP / REPORT_REL)))
+        checks["groupcv_report"] = bool(rep["ok"])
+        verdict = rep["verdict"]
+    except (OSError, ValueError, KeyError, AttributeError):
+        checks["groupcv_report"] = False
+        verdict = None
+    out = {"added_files": len(ADDED), "checks": checks, "html_errors": html_errs, "i18n_errors": i18n_errs,
+           "groupcv_verdict": verdict, "kit": KIT, "version": VERSION,
+           "bytes": {rel: len(b) for rel, b in added.items()},
+           "sha256": {rel: sha256_bytes(b) for rel, b in added.items()}}
+    if train_csv is not None:
+        ids = load_train_ids(train_csv)
+        lengths = sorted({len(i) for i in ids})
+        hits = sum(id_hits(t, ids, lengths) for t in texts.values())
+        out["train_ids_checked"] = len(ids)
+        out["train_id_hits"] = hits
+        checks["train_id_leaks_zero"] = hits == 0
+    ok = all(checks.values())
+    out["status"] = "V54_POSTER_GO" if ok else "V54_POSTER_NO_GO"
+    return ok, out
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ["manifest"]:
+        files = {n: read_regular(BUNDLE_REL + "/" + n) for n in BUNDLE_FILES}
+        sys.stdout.write(manifest_text(files))
+        return 0
+    if not argv or argv[0] != "check" or len(argv) not in (1, 3) or (len(argv) == 3 and argv[1] != "--train-csv"):
+        sys.stderr.write("usage: v54_poster_verify.py check [--train-csv P] | manifest\n")
+        return 2
+    train = argv[2] if len(argv) == 3 else None
+    if train is not None and not train:
+        sys.stderr.write("refused: empty --train-csv\n")
+        return 2
+    try:
+        ok, out = run_check(train)
+    except Refuse as exc:
+        sys.stderr.write("refused: %s\n" % exc)
+        return 2
+    sys.stdout.write(json.dumps(out, indent=1, sort_keys=True) + "\n")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
