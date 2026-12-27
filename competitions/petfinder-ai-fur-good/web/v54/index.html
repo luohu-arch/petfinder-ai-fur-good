@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src &#x27;none&#x27;; script-src &#x27;self&#x27;; style-src &#x27;self&#x27;; img-src &#x27;self&#x27; blob:; connect-src &#x27;none&#x27;; font-src &#x27;none&#x27;; object-src &#x27;none&#x27;; media-src &#x27;none&#x27;; frame-src &#x27;none&#x27;; worker-src &#x27;none&#x27;; base-uri &#x27;none&#x27;; form-action &#x27;none&#x27;">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="title">AI Fur Good v5.4 shelter UX demo</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+<h1 data-i18n="title">AI Fur Good v5.4 shelter UX demo</h1>
+<p class="banner" id="banner" data-i18n="banner">[simulated] Offline demo with a synthetic demo pet only. No money moves through this app; donors use the shelter&#x27;s own existing payment page.</p>
+<div class="langs" role="group" aria-label="Language">
+<button type="button" class="lang" data-locale="en">EN</button>
+<button type="button" class="lang" data-locale="ms">BM</button>
+<button type="button" class="lang" data-locale="zh-Hans">ZH</button>
+</div>
+</header>
+<main>
+<section id="poster" aria-labelledby="poster-h">
+<h2 id="poster-h" data-i18n="poster_h">One-click WhatsApp and Instagram poster</h2>
+<label for="pet-name" data-i18n="pet_name_label">Demo pet name (synthetic)</label>
+<input id="pet-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" value="Mochi">
+<label for="variant" data-i18n="variant_label">Poster type</label>
+<select id="variant">
+<option value="adoption" data-i18n="variant_adoption">Adoption</option>
+<option value="fund" data-i18n="variant_fund">Fundraising [simulated]</option>
+</select>
+<div class="channels" role="group">
+<button type="button" class="channel" data-channel="wa_status" data-w="1080" data-h="1920" data-q="0.90" data-i18n="ch_wa_status">WhatsApp status</button>
+<button type="button" class="channel" data-channel="wa_card" data-w="1080" data-h="1080" data-q="0.90" data-i18n="ch_wa_card">WhatsApp chat card</button>
+<button type="button" class="channel" data-channel="ig_portrait" data-w="1080" data-h="1350" data-q="0.92" data-i18n="ch_ig_portrait">Instagram portrait</button>
+</div>
+<canvas id="poster-canvas" width="360" height="640" role="img" aria-label="Poster preview"></canvas>
+<div class="row">
+<button type="button" id="share-btn" data-i18n="share_btn">Share or save image</button>
+<button type="button" id="copy-btn" data-i18n="copy_btn">Copy caption</button>
+</div>
+<label for="caption" data-i18n="caption_label">Caption</label>
+<textarea id="caption" rows="3" readonly></textarea>
+<p class="note" data-i18n="share_note">Instagram has no web share link: on phones the share sheet opens, on desktop the image is downloaded.</p>
+<p id="poster-status" class="note" role="status"></p>
+</section>
+<section id="enhance" aria-labelledby="enhance-h">
+<h2 id="enhance-h" data-i18n="enhance_h">Photo enhancement A/B comparator</h2>
+<label for="photo-file" data-i18n="upload_label">Choose a local photo (stays on this device)</label>
+<input id="photo-file" type="file" accept="image/png,image/jpeg">
+<button type="button" id="demo-photo" data-i18n="demo_photo_btn">Use synthetic demo photo</button>
+<canvas id="ab-canvas" width="480" height="360" role="img" aria-label="Before and after comparison"></canvas>
+<label for="ab-slider" data-i18n="slider_label">Before / after split</label>
+<input id="ab-slider" type="range" min="0" max="100" step="1" value="50" aria-valuetext="50">
+<p><span data-i18n="quality_label">Photo quality score</span>: <output id="quality-out">-</output></p>
+<p class="note" data-i18n="quality_note">Photo guidance only. The adoption model does not use pixels.</p>
+</section>
+<section id="abuse" aria-labelledby="abuse-h">
+<h2 id="abuse-h" data-i18n="abuse_h">Anti-abuse controls C1-C7</h2>
+<ol>
+<li data-control="C1" data-i18n="c1">C1 No money through the app: donors only use the shelter&#x27;s own existing payment page.</li>
+<li data-control="C2" data-i18n="c2">C2 Fundraising posters carry a baked-in [simulated] watermark.</li>
+<li data-control="C3" data-i18n="c3">C3 No payment payload in any QR code or share text; captions are text only.</li>
+<li data-control="C4" data-i18n="c4">C4 Similar-text check flags duplicate campaign drafts (word 3-gram Jaccard at least 0.80).</li>
+<li data-control="C5" data-i18n="c5">C5 Local rate limit: at most 20 poster renders per minute on this device.</li>
+<li data-control="C6" data-i18n="c6">C6 Personal data guard: emails and phone numbers are removed from captions.</li>
+<li data-control="C7" data-i18n="c7">C7 Every number is labelled [simulated]; images stay digital (no print or document export).</li>
+</ol>
+<label for="dup-a" data-i18n="dup_label">Campaign drafts to compare</label>
+<textarea id="dup-a" rows="2" maxlength="600"></textarea>
+<textarea id="dup-b" rows="2" maxlength="600" aria-label="Second draft"></textarea>
+<button type="button" id="dup-btn" data-i18n="dup_btn">Run similar-text check</button>
+<p id="dup-out" class="note" role="status"></p>
+</section>
+<section id="roi" aria-labelledby="roi-h">
+<h2 id="roi-h" data-i18n="roi_h">Shelter ROI economics at 1,000 MAU [simulated]</h2>
+<table>
+<tbody>
+<tr><th scope="row" data-i18n="roi_donors">Donors x average gift</th><td data-econ="donors">25 x $12.00</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_gross">Gross donations</th><td data-econ="gross_usd">$300.00</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_fees">Payment processing fees</th><td data-econ="fees_usd">$16.20</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_host_cons">Hosting, conservative budget (used for margin)</th><td data-econ="hosting_conservative">$1.50</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_host_cdn">Hosting, paid CDN per 1,000 MAU</th><td data-econ="hosting_cdn">$0.0847</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_host_pages">Hosting, GitHub Pages</th><td data-econ="hosting_pages">$0.00</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_net">Net to shelters (margin)</th><td data-econ="net_usd">$282.30 (94.1%)</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_break_even">Break-even donors</th><td data-econ="break_even_donors">1</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_match">Sponsor match</th><td data-econ="match_usd">15% = $45.00</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_fees_match">Fees with match</th><td data-econ="fees_with_match_usd">$17.81</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+<tr><th scope="row" data-i18n="roi_net_match">Net with match (margin)</th><td data-econ="net_with_match_usd">$325.69 (94.4%)</td><td data-i18n="sim_tag" class="sim">[simulated]</td></tr>
+</tbody>
+</table>
+<p class="note" data-i18n="roi_note">[simulated] Source: frozen cost_summary.json (static cached classical target). The margin uses the conservative $1.50 hosting line.</p>
+</section>
+<section id="awards" aria-labelledby="awards-h">
+<h2 id="awards-h" data-i18n="awards_h">Award map (real awards only)</h2>
+<ul>
+<li data-award="Main 1st"><strong>Main 1st</strong>: <span data-i18n="award_main">Full shelter workflow: poster, photo, ROI</span></li>
+<li data-award="Main 2nd"><strong>Main 2nd</strong>: <span data-i18n="award_main">Full shelter workflow: poster, photo, ROI</span></li>
+<li data-award="Main 3rd"><strong>Main 3rd</strong>: <span data-i18n="award_main">Full shelter workflow: poster, photo, ROI</span></li>
+<li data-award="Budget Deployment"><strong>Budget Deployment</strong>: <span data-i18n="award_budget">Client-side only, $1.50 per 1,000 MAU conservative</span></li>
+<li data-award="Community Engagement"><strong>Community Engagement</strong>: <span data-i18n="award_community">EN, BM and Chinese posters for WhatsApp and Instagram</span></li>
+<li data-award="Premium Feature"><strong>Premium Feature</strong>: <span data-i18n="award_premium">Sponsor match card [simulated], money never moves through the app</span></li>
+</ul>
+</section>
+</main>
+</body>
+</html>

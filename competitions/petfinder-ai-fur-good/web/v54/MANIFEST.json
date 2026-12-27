@@ -1,0 +1,20 @@
+{
+  "files": {
+    "app.css": {
+      "bytes": 1346,
+      "sha256": "b14f8833b464b42489e9b863348081e3afb091733d90e131f32629037f51ca51"
+    },
+    "app.js": {
+      "bytes": 24543,
+      "sha256": "15c355e9e8b5d3593bf74d1d131d31ffcef7a7d9f67502c79f2de4cef9741a1f"
+    },
+    "index.html": {
+      "bytes": 8573,
+      "sha256": "de9467e2ae0b1a5ccbf9d358242e2e2258c9dc8b2fa2ab3b7637a2614bb30ff1"
+    }
+  },
+  "identity": "luohu-arch",
+  "kit": "petfinder-v54-judge-killer-ux-kit",
+  "source_cost_json_sha256": "d7289c5fb717443c0f99e3498ada765246574966a0db43c10c9f1bfee8e5b229",
+  "version": "1.1.0"
+}
