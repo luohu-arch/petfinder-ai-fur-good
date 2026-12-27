@@ -78,8 +78,8 @@ Hardening (Delta-1, Item 576 R0 `I-1..I-5`, `N-1..N-4`):
   25 ms on Python 3.9, 3.12 and 3.13, and the tests assert that budget.
 - URL, banned-token, privacy and training-ID scans run on the raw text and on a decoded view (HTML
   entities, JS/JSON `\uXXXX`, `\u{...}` and `\xXX` escapes, CSS escapes), case-insensitively; `//` is
-  counted in every file, including `app.js`. Oversized numeric references and more than 8,192 escapes in
-  one file fail closed.
+  counted in every file, including `app.js`. Oversized numeric references and more than 1,024 `&` in
+  HTML or 2,048 `\` in JS/CSS in one file fail closed.
 - Empty or whitespace-only `--train-csv`/`--kit` values, and empty or header-only training CSVs, are
   refused (exit 2), never a silent GO.
 - Every path is checked with `lstat` on each component (no symlink anywhere, including `web/`, `web/v52/`

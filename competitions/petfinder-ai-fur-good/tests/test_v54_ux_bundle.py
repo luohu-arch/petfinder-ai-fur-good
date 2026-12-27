@@ -746,7 +746,7 @@ class TestD1I2LineContinuationAndImport(unittest.TestCase):
 
     def test_compact_view(self):
         self.assertEqual(V._compact("a /* b */ c\n.d"), "ac.d")
-        self.assertEqual(V._compact("a /* never closed import("), "a")
+        self.assertEqual(V._compact("a /* never closed import("), "a/*neverclosedimport(")
         self.assertEqual(V._compact("x*/y/*z*/w"), "x*/yw")
 
     def test_committed_bundle_still_clean(self):
@@ -914,6 +914,152 @@ class TestD1Notes(unittest.TestCase):
         files = _mut("app.js", "\n", '\nvar s = "%s\\u0061bc123def";\n' % ("\\n" * 8200))
         self.assertGreaterEqual(V.count_id_hits(files, {"abc123def"}), 1)
         self.assertEqual(V.count_id_hits(_files(), {"abc123def"}), 0)
+
+
+class TestD2I1CompactViews(unittest.TestCase):
+    """D2-I-1: a "/*" inside a string (or a quote inside a regex literal) no longer blinds BANNED_COMPACT;
+    an unterminated "/*" never discards the code after it; // line comments are stripped."""
+
+    POCS = (
+        'var s = "/*"; window .open("/exfil");',
+        'var s = "/*"; var c = document .cookie;',
+        'var a = "/*"; window\n.open("/exfil"); var c = document\n.cookie; var b = "*/";',
+        'var a = "/*"; window/*x*/.open("/exfil");',
+        'var r = /"/; var a = "/*"; window/*x*/.open("/exfil");',
+        "var r = /'/; var a = '/*'; document/*y*/.cookie;",
+        'var t = `/*`; window/*x*/.open("/exfil");',
+        'window//x\n.open("/exfil")',
+        'window//x\r.open("/exfil")',
+        'window//x\\u2028.open("/exfil")',
+        'window\\u00a0.open("/exfil"); var c = document\\ufeff.cookie;',
+        'window /*x*/ .open("/exfil");',
+        '/* never closed window.open("/exfil");',
+        '/* never closed var c = document.cookie;',
+        '/* never closed window .open("/exfil");',
+        'var a = "x"; /* unterminated\nwindow .open("/exfil");',
+    )
+
+    def _with(self, src):
+        return _mut("app.js", "\n", "\n" + src + "\n")
+
+    def test_d2_i1_pocs_fail_closed(self):
+        for src in self.POCS:
+            files = self._with(src)
+            errs = V.check_offline(files)
+            self.assertTrue(any("window.open" in e or "document.cookie" in e for e in errs), (src, errs))
+
+    def test_string_aware_view(self):
+        f = V._strip_comments_string_aware
+        self.assertEqual(f('a = "/*"; b/*x*/c'), 'a = "/*"; bc')
+        self.assertEqual(f("a = '//'; b//c\nd"), "a = '//'; b\nd")
+        self.assertEqual(f("a = `/*\n*/`; b"), "a = `/*\n*/`; b")
+        self.assertEqual(f('a = "\\"/*"; b/**/c'), 'a = "\\"/*"; bc')
+        self.assertEqual(f("x /* open\nwindow.open"), "x /* open\nwindow.open")
+        self.assertEqual(f("x//y\u2029z"), "x\u2029z")
+        self.assertEqual(f("a/b/**/c"), "a/bc")
+
+    def test_innermost_view(self):
+        f = V._strip_comments_innermost
+        self.assertEqual(f('var r = /"/; var a = "/*"; w/*x*/.o'), 'var r = /"/; var a = "/*"; w.o')
+        self.assertEqual(f("/* a /* b */ c */"), "/* a  c */")
+        self.assertEqual(f("x*/y/*z*/w"), "x*/yw")
+        self.assertEqual(f("a /* tail window.open"), "a /* tail window.open")
+        self.assertEqual(f("/*/"), "/*/")
+        self.assertEqual(f("/**/"), "")
+
+    def test_compact_views_strip_whitespace(self):
+        for v in V._compact_views('window /*x*/ .open("/a")\nwindow//x\n.open'):
+            self.assertNotIn(" ", v)
+            self.assertNotIn("\n", v)
+        views = V._compact_views("window //x\n.open")
+        self.assertIn("window.open", views[1])
+
+    def test_committed_bundle_no_false_positive(self):
+        self.assertEqual(V.check_offline(_files()), [])
+        low = _files()["app.js"].decode("ascii").lower()
+        for v in V._compact_views(low):
+            for tok in V.BANNED_COMPACT:
+                self.assertNotIn(tok, v)
+
+    PROBES = {
+        "dense_open": _pad("", "/*"),
+        "dense_close": _pad("", "*/"),
+        "dense_open_space": _pad("", "/* "),
+        "dense_close_x": _pad("", "x*/"),
+        "dense_slash": _pad("", "/"),
+        "dense_line_comments": _pad("", "//\n"),
+        "dense_sq": _pad("", "'"),
+        "dense_dq": _pad("", '"'),
+        "dense_bt": _pad("", "`"),
+        "dense_bs": _pad("", "\\\\"),
+        "dense_esc_sq": _pad("", "\\'"),
+        "dense_esc_dq": _pad("", '\\"'),
+        "dense_esc_bt": _pad("", "\\`"),
+        "mix_a": _pad("", "/*'\"`*/"),
+        "mix_b": _pad("", "'/*\"*/`"),
+        "mix_c": _pad("", "\"/*\"*/"),
+        "mix_d": _pad("", "/\"/*/"),
+        "unterminated_comment": _pad("/*", "a"),
+        "unterminated_comment_stars": _pad("/*", "*"),
+        "unterminated_dq": _pad('"', "a"),
+        "unterminated_bt_esc": _pad("`", "\\a"),
+        "one_long_comment": _pad("/*", "a")[:-2] + "*/",
+        "nested_opens_one_close": _pad("", "/*a")[:-2] + "*/",
+    }
+
+    def test_72k_compact_probes_within_budget_cpu_and_wall(self):
+        fns = (V._compact_views, V._strip_comments_string_aware, V._strip_comments_innermost)
+        for key, text in sorted(self.PROBES.items()):
+            self.assertLessEqual(len(text), N72K, key)
+            for fn in fns:
+                cpu, wall = _time_ms(fn, text)
+                self.assertLessEqual(cpu, BUDGET_MS, (key, fn.__name__, "cpu", cpu))
+                self.assertLessEqual(wall, BUDGET_MS, (key, fn.__name__, "wall", wall))
+            for name in ("index.html", "app.js", "app.css"):
+                files = {name: text.encode("ascii")}
+                for fn in (V.check_offline, V.check_privacy, V.count_external_urls):
+                    cpu, wall = _time_ms(fn, files)
+                    self.assertLessEqual(cpu, BUDGET_MS, (key, name, fn.__name__, "cpu", cpu))
+                    self.assertLessEqual(wall, BUDGET_MS, (key, name, fn.__name__, "wall", wall))
+
+
+class TestD2I2CssHexCrlf(unittest.TestCase):
+    """D2-I-2: a CSS hex escape consumes a following CRLF as one whitespace."""
+
+    def test_decode(self):
+        self.assertEqual(V.decode_view("app.css", "\\75\r\nrl(")[0], "url(")
+        self.assertEqual(V.decode_view("app.css", "\\75\nrl(")[0], "url(")
+        self.assertEqual(V.decode_view("app.css", "\\75 rl(")[0], "url(")
+        self.assertEqual(V.decode_view("app.css", "\\75\r\n\nrl(")[0], "u\nrl(")
+
+    def test_url_poc(self):
+        files = _mut("app.css", "\n", "\nb{background:\\75\r\nrl(x)}\n")
+        self.assertTrue(any("url(" in e for e in V.check_offline(files)))
+        files = _mut("app.css", "\n", "\nb{background:\\75\r\nrl(e\\2e\r\nru)}\n")
+        self.assertGreaterEqual(V.count_external_urls(files), 1)
+        self.assertTrue(V.check_offline(files))
+
+    def test_identity_poc(self):
+        files = _mut("app.css", "\n", '\nb::after{content:"xu\\6c\r\nuohu-alt"}\n')
+        self.assertTrue(any("identity" in e for e in V.check_privacy(files)))
+
+    def test_email_poc(self):
+        files = _mut("app.css", "\n", '\nb::after{content:"a\\40\r\nb.org"}\n')
+        self.assertTrue(any("email" in e for e in V.check_privacy(files)))
+
+
+class TestD2N1CountUrlsFailsClosed(unittest.TestCase):
+    def test_escape_overflow_counts(self):
+        files = _mut("app.js", "\n", '\nvar s = "%s";\n' % ("\\" * 2049))
+        self.assertGreaterEqual(V.count_external_urls(files), 1)
+        files = _mut("app.js", "\n", '\nvar s = "%sht%stps:/%s/evil%s.ru";\n' % ("\\n" * 2049, LC, LC, LC))
+        self.assertGreaterEqual(V.count_external_urls(files), 1)
+        self.assertEqual(V.count_external_urls(_files()), 0)
+
+    def test_doc_caps_current(self):
+        doc = DOC.read_text(encoding="ascii")
+        self.assertNotIn("8,192", doc)
+        self.assertIn("1,024 `&` in\n  HTML or 2,048 `\\` in JS/CSS", doc)
 
 
 class TestHygiene(unittest.TestCase):

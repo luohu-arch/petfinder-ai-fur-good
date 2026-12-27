@@ -124,8 +124,9 @@ BANNED = ("cdnjs", "googleapis", "gstatic", "jsdelivr", "unpkg", "cloudflare", "
           "javascript:", "vbscript:", "data:", "postmessage", "window.open", "document.cookie",
           "serviceworker", "indexeddb")
 BANNED_CSS = ("url(", "expression(")
-# Checked on a compact view (/* */ comments and all whitespace/control characters removed), so
-# `import ("x")`, `import/**/("x")`, `window .open` and `document\n.cookie` are seen as well.
+# Checked on three compact views (all whitespace/control characters removed; see _compact_views), so
+# `import ("x")`, `import/**/("x")`, `window .open`, `window//x<LF>.open` and `document\n.cookie` are
+# seen as well, even after a "/*" inside a string or a quote inside a regex literal.
 BANNED_COMPACT = ("import(", "window.open", "document.cookie", "fetch(")
 # The bare word "import" (static or dynamic, import.meta) never appears in the bundle; fixed-width
 # lookarounds keep this linear.
@@ -143,10 +144,14 @@ _BIG_JS_ESC_RE = re.compile(r"\\u\{0*[0-9A-Fa-f]{7}")
 # A backslash before a line terminator (\<LF>, \<CR>, \<CRLF>, and \<FF> in CSS) is a LineContinuation
 # and decodes to the empty string, exactly as in JS and CSS strings.
 _JS_ESC_RE = re.compile(r"\\(u\{[0-9A-Fa-f]{1,6}\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|\r\n|.)", re.S)
-_CSS_ESC_RE = re.compile(r"\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|(\r\n|.))", re.S)
+# After a hex escape one whitespace is consumed; CRLF counts as one (CSS Syntax 3, sections 3.3/4.3.7).
+_CSS_ESC_RE = re.compile(r"\\(?:([0-9A-Fa-f]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|.))", re.S)
 _JS_LINE_CONT = frozenset(("\n", "\r", "\r\n", "\u2028", "\u2029"))
 _CSS_LINE_CONT = frozenset(("\n", "\r", "\r\n", "\f"))
 _WS_CTRL_RE = re.compile(r"[\x00-\x20\x7f]+")
+# Compact views also drop C1 controls and every JS WhiteSpace/LineTerminator outside ASCII (NBSP, BOM,
+# U+1680, U+2000..U+200B, U+2028/U+2029, U+202F, U+205F, U+3000), e.g. a decoded `window//x\u2028.open`.
+_COMPACT_WS_RE = re.compile(r"[\x00-\x20\x7f-\xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]+")
 
 # index.html tokenizer pieces (each matched at a fixed position, no backtracking across tokens).
 _TAG_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9\-]*")
@@ -366,24 +371,59 @@ def _css_sub(m):
     return "" if g in _CSS_LINE_CONT else g
 
 
+# String-aware comment strip in ONE linear pass (re.findall + join, no Python per-token work). The
+# alternatives, in order:
+#   - a terminated outside-string /* ... */ (dropped); its body alternatives are disjoint;
+#   - a // line comment up to LF/CR/U+2028/U+2029 (dropped);
+#   - the kept group: either a non-empty code run, where quoted and template literals (backslash escapes
+#     honoured; '...' and "..." also end at a line terminator) are consumed whole with an optional
+#     closing quote, so a "/*" or "//" inside a literal is never taken for a comment; or an unterminated
+#     outside-string /* with the whole remainder intact (reached only once, after the terminated form
+#     failed by running to the end, so the scan stays linear).
+_STRIP_STRING_AWARE_RE = re.compile(
+    r"""/\*(?:[^*]|\*(?!/))*\*/"""
+    r"""|//[^\n\r\u2028\u2029]*"""
+    r"""|((?:[^"'`/]+"""
+    r"""|"(?:[^"\\\n\r\u2028\u2029]|\\[\s\S])*"?"""
+    r"""|'(?:[^'\\\n\r\u2028\u2029]|\\[\s\S])*'?"""
+    r"""|`(?:[^`\\]|\\[\s\S])*`?"""
+    r"""|/(?![*/]))+"""
+    r"""|/\*[\s\S]*)""")
+# Innermost-pair strip: a "/*" matches up to the first "*/" only if no other "/*" starts in between, so
+# every "*/" pairs with the nearest "/*" before it (after the last removed pair). Quotes are ignored
+# entirely (a quote in a regex literal cannot desync it) and an unterminated "/*" is left in place. A
+# failed attempt stops at the next "/*", so the scan is linear.
+_STRIP_INNERMOST_RE = re.compile(r"/\*(?:(?!/\*)[\s\S])*?\*/")
+
+
+def _strip_comments_string_aware(text):
+    """Drop outside-string /* */ and // comments, skipping '...', "..." and `...` literals; an
+    unterminated /* and everything after it are kept intact. One linear pass."""
+    if "/" not in text:
+        return text
+    return "".join(_STRIP_STRING_AWARE_RE.findall(text))
+
+
+def _strip_comments_innermost(text):
+    """Strip each "*/" together with the innermost "/*" before it; ignores quotes; keeps any
+    unterminated "/*" tail. One linear pass."""
+    if "/*" not in text or "*/" not in text:
+        return text
+    return _STRIP_INNERMOST_RE.sub("", text)
+
+
 def _compact(text):
-    """Drop /* */ comments (an unterminated one runs to the end) and all whitespace/control characters.
-    Linear: one forward find per comment boundary."""
-    if "/*" in text:
-        parts = []
-        i = 0
-        while True:
-            j = text.find("/*", i)
-            if j < 0:
-                parts.append(text[i:])
-                break
-            parts.append(text[i:j])
-            k = text.find("*/", j + 2)
-            if k < 0:
-                break
-            i = k + 2
-        text = "".join(parts)
-    return _WS_CTRL_RE.sub("", text)
+    """Innermost-pair comment strip, then all whitespace/control characters (_COMPACT_WS_RE) removed."""
+    return _COMPACT_WS_RE.sub("", _strip_comments_innermost(text))
+
+
+def _compact_views(text):
+    """Three linear views for BANNED_COMPACT: whitespace/control-stripped only (immune to any quote,
+    regex or comment desync), string-aware comment strip, and innermost-pair comment strip; the last two
+    are whitespace/control-stripped too."""
+    return (_COMPACT_WS_RE.sub("", text),
+            _COMPACT_WS_RE.sub("", _strip_comments_string_aware(text)),
+            _compact(text))
 
 
 def decode_view(name, text):
@@ -432,8 +472,8 @@ def _count_urls_views(views):
 def count_external_urls(files):
     """Count URL schemes, protocol-relative '//', www. hosts, public host names and IPv4 literals in all
     files (app.js included), on the raw text and on the decoded view."""
-    views, _ = _views(files)
-    return _count_urls_views(views)
+    views, verrs = _views(files)
+    return _count_urls_views(views) + len(verrs)
 
 
 # ---------------------------------------------------------------- linear HTML tokenizer
@@ -691,10 +731,10 @@ def check_offline(files):
                 if tok not in seen and tok in low:
                     seen.add(tok)
                     errs.append("%s: banned token %r" % (name, tok))
-            compact = _compact(low)
+            compacts = _compact_views(low)
             for tok in BANNED_COMPACT:
                 key = "compact:" + tok
-                if key not in seen and tok in compact:
+                if key not in seen and any(tok in c for c in compacts):
                     seen.add(key)
                     errs.append("%s: banned token %r (whitespace/comment split)" % (name, tok))
             if "import" not in seen and "import" in low and IMPORT_WORD_RE.search(low):
