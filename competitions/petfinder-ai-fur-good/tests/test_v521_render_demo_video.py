@@ -1355,5 +1355,224 @@ class TestB1Cli(unittest.TestCase):
             self.assertFalse(os.path.exists(out_dir), argv)
 
 
+class TestDelta1EmailScanner(unittest.TestCase):
+    """R0 I-5: leak_hits counts e-mails with a linear at-sign-anchored scanner that equals _EMAIL_RE.findall."""
+
+    _CASES = ("", "a#b.org", "a" + "#" + "b", "x#y.z#w.v", "a#b.c.d.e.f.g.h.i.j.k", "#b.org", "a#.org", "a#b.",
+             "a#-.-", "a.b%c+d-e_f#x-y.z1", "u#" + "a" * 63 + ".org", "u#" + "a" * 64 + ".org",
+             "u#ab." + "c" * 70, "q" * 70 + "#x.io", "a#b.org#c.net", "a##b.org", "a#b..org", "a#b.org.",
+             "1#2.3 4#5.6", "a#b.c" + ".d" * 12, "x" + "#" + "y.z" + "#" + "q.r")
+    CASES = tuple(c.replace("#", chr(64)) for c in _CASES)
+
+    def test_equals_regex_on_cases(self):
+        for s in self.CASES:
+            self.assertEqual(R.email_count(s), len(R._EMAIL_RE.findall(s)), s)
+
+    def test_equals_regex_fuzz(self):
+        import random
+        rnd = random.Random(537)
+        alphabet = "ab9.-_%+# ##..".replace("#", chr(64))
+        for _ in range(3000):
+            s = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 30)))
+            self.assertEqual(R.email_count(s), len(R._EMAIL_RE.findall(s)), s)
+        for _ in range(200):
+            parts = ["a" * rnd.randint(1, 70), ".", chr(64), "-", " "]
+            s = "".join(rnd.choice(parts) for _ in range(rnd.randint(1, 12)))
+            self.assertEqual(R.email_count(s), len(R._EMAIL_RE.findall(s)), s)
+
+    def test_leak_hits_uses_scanner(self):
+        self.assertEqual(R.leak_hits("contact a" + chr(64) + "b.org now", None, ())["emails"], 1)
+        self.assertEqual(R.leak_hits("no address here", None, ())["emails"], 0)
+
+    def test_72kib_timing(self):
+        import time
+        at = chr(64)
+        probes = (("a" * 60 + at) * 1208, at * (72 * 1024), ("a" * 63 + at + "b" * 63 + ".") * 570,
+                  ("a" + at + "b." * 8 + "c") * 3600, ("." + at) * (36 * 1024), "a" * (72 * 1024))
+        for probe in probes:
+            best = None
+            for _ in range(3):
+                t0 = time.process_time()
+                R.leak_hits(probe, None, PACK._COMMERCIAL)
+                dt = (time.process_time() - t0) * 1000.0
+                best = dt if best is None else min(best, dt)
+            self.assertLess(best, 40.0, (probe[:8], best))
+
+
+class TestDelta1QaVerdict(unittest.TestCase):
+    """R0 N-2: an ASR failure records verdict V521_RENDER_QA_HOLD, never GO beside a held upload gate."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="v521d1-"))
+        with open(os.path.join(self.tmp, R.OUT_MP4), "wb") as h:
+            h.write(_box(b"ftyp", b"isom") + _box(b"moov", b"x" * 20) + _box(b"free") + _box(b"mdat", b"y" * 50))
+        with open(os.path.join(self.tmp, R.OUT_SRT), "wb") as h:
+            h.write(plan()["plan"]["srt"].encode("utf-8"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_qa(self, asr):
+        info = {"video": {"caption_box_bottom_max_y": 988}, "voice": {"backend": R.AUDIO_BACKEND_KOKORO},
+                "asr": asr}
+        ok, qa = R.run_qa(FakeTools(lambda n: _band(n)), self.tmp, plan()["plan"], PACK, {12: {"zz" * 6}}, info)
+        with open(os.path.join(self.tmp, R.OUT_QA), encoding="ascii") as h:
+            on_disk = json.load(h)
+        os.remove(os.path.join(self.tmp, R.OUT_QA))
+        os.remove(os.path.join(self.tmp, R.OUT_SHEET))
+        return ok, qa, on_disk
+
+    def test_asr_fail_is_hold(self):
+        ok, qa, disk = self.run_qa({"status": R.ASR_FAIL, "wer": 0.05, "edits": 23, "ref_words": 461})
+        self.assertFalse(ok)
+        self.assertEqual(qa["verdict"], "V521_RENDER_QA_HOLD")
+        self.assertEqual(disk["verdict"], "V521_RENDER_QA_HOLD")
+        self.assertEqual(qa["upload_gate"]["status"], R.GATE_HOLD)
+        self.assertEqual(qa["counts"]["fail"], 0)
+
+    def test_asr_pass_stays_go(self):
+        ok, qa, disk = self.run_qa({"status": R.ASR_PASS, "wer": 0.026, "edits": 12, "ref_words": 461})
+        self.assertTrue(ok)
+        self.assertEqual(disk["verdict"], "V521_RENDER_QA_GO")
+
+
+class TestDelta1KokoroDir(unittest.TestCase):
+    """R0 N-3: the Kokoro model directory and its parents are checked like every other input path."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="v521k-")
+        self.real = os.path.join(self.tmp, "real")
+        os.mkdir(self.real)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_unsafe_dirs(self):
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.real, link)
+        parent_link = os.path.join(self.tmp, "plink")
+        os.symlink(self.tmp, parent_link)
+        for bad in (link, link + "/", os.path.join(parent_link, "real"), os.path.join(self.real, "..", "real"),
+                    os.path.join(self.real, "."), self.real + "\x7f", self.real + "\x01", "relative/dir", "/", ""):
+            with self.assertRaises(R.Unsafe, msg=repr(bad)):
+                R.check_kokoro_files(bad)
+
+    def test_real_dir_reaches_file_checks(self):
+        with self.assertRaises(R.RenderFail):
+            R.check_kokoro_files(self.real + "/")
+        self.assertEqual(R.strict_model_dir(self.real + "/", "--x"), self.real)
+
+
+def _load_asr():
+    spec = importlib.util.spec_from_file_location("v521_asr_roundtrip_ut", str(COMP / "scripts" / R.ASR_HELPER))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestDelta1AsrHelper(unittest.TestCase):
+    """R0 N-3: the ASR helper refuses unsafe paths and malformed or oversized WAVs with exit 2 and empty stdout."""
+
+    def setUp(self):
+        self.A = _load_asr()
+        self.tmp = tempfile.mkdtemp(prefix="v521a-")
+        self.model = os.path.join(self.tmp, "model")
+        os.mkdir(self.model)
+        with open(os.path.join(self.model, "model.bin"), "wb") as h:
+            h.write(b"not a model")
+        self.wav = os.path.join(self.tmp, "s01.wav")
+        import wave
+        w = wave.open(self.wav, "wb")
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 160)
+        w.close()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def main(self, model, wavs):
+        argv = ["--model-dir", model]
+        for w in wavs:
+            argv += ["--wav", w]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = self.A.main(argv)
+        self.assertNotIn("Traceback", err.getvalue())
+        self.last_err = err.getvalue()
+        return rc, out.getvalue()
+
+    def assert_refused_early(self, model, wavs):
+        """Exit 2, empty stdout, and refused before the optional imports (numpy, faster-whisper)."""
+        self.assertEqual(self.main(model, wavs), (2, ""), (model, wavs))
+        self.assertNotIn("module", self.last_err, (model, wavs))
+
+    def test_malformed_wav(self):
+        bad = os.path.join(self.tmp, "bad.wav")
+        for blob in (b"RIFF\x00\x00\x00\x00WAVEjunk", b"", b"not a wav at all"):
+            with open(bad, "wb") as h:
+                h.write(blob)
+            self.assert_refused_early(self.model, ["S01=" + bad])
+        with self.assertRaises(Exception):
+            self.A.read_pcm16(bad)
+
+    def test_wrong_format_wav(self):
+        import wave
+        bad = os.path.join(self.tmp, "st.wav")
+        w = wave.open(bad, "wb")
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 320)
+        w.close()
+        self.assert_refused_early(self.model, ["S01=" + bad])
+
+    def test_wav_byte_cap(self):
+        big = os.path.join(self.tmp, "big.wav")
+        with open(big, "wb") as h:
+            h.truncate(self.A.MAX_WAV_BYTES + 1)
+        self.assert_refused_early(self.model, ["S01=" + big])
+        with self.assertRaises(ValueError):
+            self.A.strict_path(big, "--wav", "wav")
+
+    def test_unsafe_paths(self):
+        mlink = os.path.join(self.tmp, "mlink")
+        os.symlink(self.model, mlink)
+        plink = os.path.join(self.tmp, "plink")
+        os.symlink(self.tmp, plink)
+        wlink = os.path.join(self.tmp, "wlink.wav")
+        os.symlink(self.wav, wlink)
+        good_wav = "S01=" + self.wav
+        for model, wavs in ((mlink, [good_wav]), (mlink + "/", [good_wav]), (os.path.join(plink, "model"), [good_wav]),
+                            (self.model + "/../model", [good_wav]), (self.model + "\x7f", [good_wav]),
+                            ("model", [good_wav]), (self.tmp, [good_wav]),
+                            (self.model, ["S01=" + wlink]), (self.model, ["S01=" + os.path.join(plink, "s01.wav")]),
+                            (self.model, ["S01=" + self.tmp + "/../" + os.path.basename(self.tmp) + "/s01.wav"]),
+                            (self.model, ["S01=" + self.wav + "\x01"]), (self.model, ["S01=s01.wav"]),
+                            (self.model, ["S01=" + self.wav + "/"])):
+            self.assert_refused_early(model, wavs)
+        binreal = os.path.join(self.tmp, "real.bin")
+        os.rename(os.path.join(self.model, "model.bin"), binreal)
+        os.symlink(binreal, os.path.join(self.model, "model.bin"))
+        self.assert_refused_early(self.model, [good_wav])
+
+    def test_valid_inputs_reach_the_model_import(self):
+        rc, out = self.main(self.model, ["S01=" + self.wav])
+        # faster-whisper (and maybe numpy) is absent here, so the clean exit 2 happens at the import, after the
+        # path and WAV checks passed.
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("module", self.last_err)
+        self.assertEqual(self.A.strict_path(self.model + "/", "--model-dir", "dir"), self.model)
+
+
+class TestDelta1Docstrings(unittest.TestCase):
+    """R0 N-1: the module docstring states the current 40 caption cues."""
+
+    def test_cue_count(self):
+        self.assertIn("the %d caption" % R.EXPECT_CUES, " ".join(R.__doc__.split()))
+        self.assertNotIn("41 caption", " ".join(R.__doc__.split()))
+
+
 if __name__ == "__main__":
     unittest.main()

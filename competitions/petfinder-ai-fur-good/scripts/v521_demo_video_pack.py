@@ -30,7 +30,7 @@ Source of truth: the single ```json block in docs/v521_demo_video_script.md
   urls               every "://" in the script is one of the two https links of the Writeup draft (more than 50 fails);
                      no other scheme (javascript, vbscript, file, data, blob, mailto, ftp, also split by spaces) and no
                      protocol-relative "//"; the title and the rendered SRT and manifest carry no other link either.
-  writeup            WRITEUP_V521_DRAFT.md: pinned SHA-256, exactly 1,481 words (at most 1,500), and the word-level
+  writeup            WRITEUP_V521_DRAFT.md: pinned SHA-256, exactly 1,489 words (at most 1,500), and the word-level
                      diff from the launched v5.2 Writeup is at most 1,500 words (exact value pinned).
   frozen             the v5.2 launch surface (web/ 46-file tree, Writeup, launch card, preflight, bundle 249,087 B)
                      and the v5.2.1 files (poster, Writeup draft, judge-leap verifier, walkthrough, tests)

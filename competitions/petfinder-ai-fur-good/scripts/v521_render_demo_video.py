@@ -5,7 +5,7 @@ Academic entry. 0 network, 0 GPU. It never writes into the repository: every out
 --out-dir that must lie outside the checkout, and scratch work happens in a private temp dir that is removed on exit.
 
 Inputs are read through scripts/v521_demo_video_pack.py (imported, not copied): the preflight runs the full pack
-check and refuses to render unless the SRT and manifest hashes, the 11 contiguous shots (172.5 s) and the 41 caption
+check and refuses to render unless the SRT and manifest hashes, the 11 contiguous shots (172.5 s) and the 40 caption
 cues (<= 2 lines of <= 42 characters) match the sealed release pack.
 
   preflight  --repo-root <comp> [--train-csv <csv>]        pack check plus render pins; prints one JSON report
@@ -908,12 +908,46 @@ def path_view(low):
     return low.replace(bs + "/", "/")
 
 
+_EMAIL_LOCAL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
+_EMAIL_LABEL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-")
+
+
+def _label_end(text, i):
+    """End of a domain label ([A-Za-z0-9-]{1,63}, greedy, at most 63 characters) starting at i."""
+    j, n = i, min(len(text), i + 63)
+    while j < n and text[j] in _EMAIL_LABEL:
+        j += 1
+    return j
+
+
+def email_count(text):
+    """The number of non-overlapping _EMAIL_RE matches, found by scanning around each '@' (bounded windows, linear
+    in the text; the regex itself backtracks up to 64 local-part starts per '@')."""
+    hits, end = 0, 0
+    pos = text.find("@")
+    while pos >= 0:
+        if pos - 1 >= end and text[pos - 1] in _EMAIL_LOCAL:
+            j = _label_end(text, pos + 1)
+            first_ok = j > pos + 1 and (j >= len(text) or text[j] not in _EMAIL_LABEL)
+            labels = 0
+            while first_ok and labels < 8 and j + 1 < len(text) and text[j] == "." and text[j + 1] in _EMAIL_LABEL:
+                j = _label_end(text, j + 1)
+                labels += 1
+            if labels:
+                hits += 1
+                end = j
+                pos = text.find("@", j)
+                continue
+        pos = text.find("@", pos + 1)
+    return hits
+
+
 def leak_hits(text, ids_by_len=None, commercial=()):
     """Counts of leak classes in text. Path markers are matched on path_view(), so JSON-escaped paths count."""
     low = text.casefold()
     view = path_view(low)
     out = {
-        "emails": len(_EMAIL_RE.findall(text)),
+        "emails": email_count(text),
         "home_paths": sum(view.count(m.casefold()) for m in _HOME_MARKERS),
         "temp_paths": sum(view.count(m.casefold()) for m in _TEMP_MARKERS),
         "commercial_terms": sum(low.count(t.casefold()) for t in commercial),
@@ -1084,10 +1118,52 @@ def kokoro_gpl_guard(find_spec=None, which=None):
     return found
 
 
+def _system_alias(d):
+    """True for the top-level macOS aliases /tmp -> private/tmp and /var -> private/var."""
+    if os.path.dirname(d) != os.sep or os.path.basename(d) not in ("tmp", "var"):
+        return False
+    try:
+        target = os.readlink(d)
+    except OSError:
+        return False
+    return target in ("private/" + os.path.basename(d), "/" + "private/" + os.path.basename(d))
+
+
+def strict_model_dir(path, flag):
+    """An absolute model directory: no control/DEL characters, no raw '.'/'..' segments, no symlinked parent (the
+    macOS /tmp and /var aliases excepted) and no symlinked leaf (trailing '/' stripped). Raises Unsafe; returns the
+    path without a trailing '/'."""
+    if not isinstance(path, str) or not path or any(ord(c) < 0x20 or ord(c) == 0x7f for c in path):
+        raise Unsafe("%s: bad path" % flag)
+    if not os.path.isabs(path):
+        raise Unsafe("%s must be absolute" % flag)
+    if any(p in (".", "..") for p in path.split(os.sep)):
+        raise Unsafe("%s must not contain '.' or '..' segments" % flag)
+    p = path.rstrip(os.sep)
+    if not p:
+        raise Unsafe("%s must not be the filesystem root" % flag)
+    d, chain = os.path.dirname(p), []
+    while True:
+        chain.append(d)
+        if os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    for d in reversed(chain):
+        try:
+            st = os.lstat(d)
+        except OSError:
+            break
+        if stat.S_ISLNK(st.st_mode) and not _system_alias(d):
+            raise Unsafe("%s: refusing a symlinked parent directory" % flag)
+    if os.path.islink(p):
+        raise Unsafe("%s is a symlink" % flag)
+    return p
+
+
 def check_kokoro_files(model_dir):
-    """Full SHA-256 of the three pinned Kokoro files (regular files, no symlinks). Raises RenderFail on a mismatch."""
-    if not isinstance(model_dir, str) or not os.path.isabs(model_dir):
-        raise Unsafe("--kokoro-model-dir must be absolute")
+    """Full SHA-256 of the three pinned Kokoro files (regular files, no symlinks; the directory itself and its
+    parents pass strict_model_dir). Raises RenderFail on a mismatch, Unsafe on an unsafe directory path."""
+    model_dir = strict_model_dir(model_dir, "--kokoro-model-dir")
     got = {}
     for name, want in KOKORO_FILES:
         p = os.path.join(model_dir, name)
@@ -1740,7 +1816,10 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
         close = [x["onscreen"] for x in plan["slots"] if x["chapter"] == "close"]
         qa["upload_gate"] = upload_gate(backend, close[0] if close else "", qa["verdict"] == "V521_RENDER_QA_GO",
                                         asr)
-    ok = ok and not (asr or {}).get("status") == ASR_FAIL
+    if (asr or {}).get("status") == ASR_FAIL:
+        # An ASR failure folds into ok=False, so the recorded verdict says HOLD too (never GO beside a held gate).
+        ok = False
+        qa["verdict"] = "V521_RENDER_QA_HOLD"
     text = json.dumps(qa, sort_keys=True, indent=1, ensure_ascii=True) + "\n"
     final_hits = leak_hits(text, ids_by_len, commercial)
     decoded_hits = leak_hits("\n".join(pack.string_leaves(qa)), ids_by_len, commercial)

@@ -960,5 +960,14 @@ class DeltaNits(unittest.TestCase):
         self.assertIn("S00 has 2 words in 0.0 s", c["detail"])
 
 
+class TestDelta1Docstring(unittest.TestCase):
+    """R0 N-1: the module docstring states the pinned Writeup word count."""
+
+    def test_word_count(self):
+        doc = " ".join(P.__doc__.split())
+        self.assertIn("exactly {:,} words".format(P.WRITEUP_WORDS), doc)
+        self.assertNotIn("1,481", doc)
+
+
 if __name__ == "__main__":
     unittest.main()

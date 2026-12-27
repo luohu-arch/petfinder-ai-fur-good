@@ -7,22 +7,33 @@ It reads, and never writes, the v5.2.1 launch surfaces and checks that they agre
                 bundle web/data/model_weights_v51.json are byte-pinned (the v5.2 record stays unchanged).
   draft         writeup/WRITEUP_V521_DRAFT.md is byte-pinned; its header names the unchanged v5.2 Writeup, the
                 demo video placeholder and the code commit placeholder, each placeholder exactly once; every line
-                that names v5.3 also says "0 export bytes" and none calls it shipped or on.
-  card          docs/v521_launch_card.md is byte-pinned; each superseded value follows the word "superseded";
-                v5.3 appears only as held back with 0 export bytes; "Pages /v52/ green" is a hard gate.
+                that names v5.3 also says "0 export bytes" (no other export byte count) and none calls it
+                shipped or on.
+  card          docs/v521_launch_card.md is byte-pinned; each superseded value follows the word "superseded"
+                (never negated: "not superseded" fails); v5.3 appears only as held back with 0 export bytes
+                and no other export byte count; "Pages /v52/ green" is a hard gate.
   render        the render folder holds exactly the 4 pinned files (MP4, SRT, QA JSON, contact sheet), each
-                re-hashed; the QA JSON says V521_RENDER_QA_GO 22/0/0, audio backend kokoro, ASR WER <= 3% and an
-                upload_gate of UPLOAD_READY_*; the SRT pin equals the renderer's EXPECT_SRT12.
+                re-hashed; the QA JSON (strict: no duplicate keys, NaN/Infinity or -0.0) says V521_RENDER_QA_GO
+                22/0/0, audio backend kokoro, render.voice kokoro / Apache-2.0 with the verified Kokoro model pins,
+                artifacts equal to the pinned bytes and SHA-256, ASR WER <= 3% (wer == round(edits / ref_words, 4))
+                and an upload_gate of UPLOAD_READY_*; the SRT pin equals the renderer's EXPECT_SRT12.
 
 Launch gates (fail closed, all required for exit 0):
-  --blind-review-pass <ref>        a cross-model blind review of this delta and the MP4 passed
+  --blind-review-pass <ref>        a cross-model blind review of this delta and the MP4 passed (a reference naming a
+                                   fail / no-go / hold / fixes / reject / blocked / error verdict exits 2)
   --pages-v52-green                Pages /v52/ is green (hard gate before any paste or link)
   --video-url https://youtu.be/<11 chars>
-  --code-commit <12-40 hex>        not the branch base and not a v5.2 commit
+  --code-commit <12-40 hex>        not the branch base, a v5.2 commit, a superseded v5.2.1 commit or the R0 NO-GO
+                                   commit (nor one sharing its first 7 hex digits)
   --owner-listen-signoff <sha12>   only when upload_gate is UPLOAD_READY_PENDING_OWNER_LISTEN
 
 Exit codes: 0 LAUNCH_GO; 1 a machine check failed; 2 bad command line or unsafe input; 5 HOLD (a launch gate is
 missing or invalid). A machine failure (1) wins over 5.
+
+Paths: --repo-root, --render-dir and --out must be absolute, free of control/DEL characters and raw '.'/'..'
+segments, with no symlinked leaf (trailing '/' stripped) or parent directory (the macOS /tmp and /var aliases
+excepted); --out must be a new file outside every git checkout, created with O_EXCL | O_NOFOLLOW. Any unsafe path
+or OS error exits 2 with empty stdout.
 
   v521_launch_preflight.py pins
   v521_launch_preflight.py preflight --repo-root <competitions/petfinder-ai-fur-good> --render-dir <dir>
@@ -37,6 +48,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -84,14 +96,41 @@ CARD_CURRENT = ("3a222087eca2", "8e29b8774057", "ecaa5cdbbd94", "254c719f5f0f", 
 CARD_REQUIRED_PHRASES = ("the v5.2 writeup in the repository (`97dedcfb770a`) is unchanged",
                          "pages /v52/ green", "this is a hard gate", "kokoro-82m (apache-2.0",
                          "0 export bytes", "blind review")
-# Commits that may not fill [[PENDING_V521_CODE_COMMIT]]: the branch base (Item 530) and the v5.2 commits.
-REFUSED_COMMITS = ("7f131671d676", "fb9a08d6fccb", "98bddabe2d60", "11b49a27979a", "7c36f0e1dc9c",
-                   "f77461eeaa53", "bb04c28c3c21")
+# Commits that may not fill [[PENDING_V521_CODE_COMMIT]]: the branch base (Item 530), the v5.2 commits, every
+# superseded pre-Kokoro v5.2.1 commit and the Kokoro commit that failed its R0 blind review.
+REFUSED_COMMITS = (
+    # branch base and earlier v5.2 commits
+    "7f131671d676", "fb9a08d6fccb", "98bddabe2d60", "11b49a27979a", "7c36f0e1dc9c", "f77461eeaa53", "bb04c28c3c21",
+    "83e04d538173", "df2341600ed1", "d31ffe259296", "06a1b4a1d950",
+    # superseded pre-Kokoro v5.2.1 commits
+    "84719e9582f4", "aa481b489e93", "242c6a72228f", "3d94909c0976", "35e70a3067fa", "830963d00782",
+    "6c90e0f78778", "50bcb2d7ff40", "18ad8315df0e", "56073de35f3a",
+    # Kokoro re-voice commit with an R0 NO-GO
+    "fbcc0a9a7945",
+)
+# A candidate sharing this many leading hex digits with a refused commit is refused too (git short-hash length).
+REFUSED_PREFIX = 7
 V53_BAD = re.compile(r"\b(shipped|default-on|enabled|is on|turned on|exported to|now live)\b")
+ZERO_EXPORT_RE = re.compile(r"(?<![0-9.,])0 export bytes\b")
+EXPORT_NUM_RE = re.compile(r"(?<![0-9.,])([0-9][0-9.,]*) ?export bytes\b")
+NEGATIONS = ("not", "never", "no", "non", "nor", "isn't", "wasn't", "aren't", "un", "longer", "neither", "without")
+
+# Verified Kokoro-82M v1.0 pins (the renderer's KOKORO_FILES).
+KOKORO_SHA256 = {
+    "kokoro-v1.0.int8.onnx": "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb",
+    "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+    "config.json": "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f",
+}
+VOICE_BACKEND = "kokoro"
+VOICE_LICENSE = "Apache-2.0"
+QA_FILE = "v521_render_qa.json"
 
 YOUTU_RE = re.compile(r"\Ahttps://youtu\.be/[A-Za-z0-9_-]{11}\Z")
 COMMIT_RE = re.compile(r"\A[0-9a-f]{12,40}\Z")
 REF_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:-]{3,63}\Z")
+# A blind-review reference naming a negative or conditional verdict is refused (exit 2).
+REF_NEGATIVE_RE = re.compile(r"fail|no[-_.:]?go|hold|fix|reject|block|error|deny|denied|refus|abort|pending|wip",
+                             re.I)
 SHA12_RE = re.compile(r"\A[0-9a-f]{12}\Z")
 _INVISIBLE = {"Cf", "Cc", "Zl", "Zp"}
 
@@ -103,12 +142,55 @@ class Unsafe(Exception):
     """Bad command line or unsafe input (exit 2)."""
 
 
+_ASCII_INVISIBLE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+_SPACE_RE = re.compile(r"[ \t\n\r]{2,}|[\t\n\r]")
+
+
+_SECONDS = []
+
+
+def _composition_seconds():
+    """Characters that can be the second half of a canonical composition (built once from this Python's
+    unicodedata: the second code point of every two-element canonical decomposition, plus the Hangul V and T jamo)."""
+    if not _SECONDS:
+        found = {chr(c) for c in range(0x1161, 0x1176)} | {chr(c) for c in range(0x11a8, 0x11c3)}
+        for cp in range(0x30000):
+            d = unicodedata.decomposition(chr(cp))
+            if d and d[0] != "<":
+                parts = d.split()
+                if len(parts) == 2:
+                    found.add(chr(int(parts[1], 16)))
+        _SECONDS.append(frozenset(found))
+    return _SECONDS[0]
+
+
 def fold(text):
-    """NFKC, invisible characters removed, dash look-alikes folded, whitespace collapsed, lower case."""
-    t = unicodedata.normalize("NFKC", text)
-    t = "".join(" " if c in "\t\n\r" else c for c in t if c in "\t\n\r" or unicodedata.category(c) not in _INVISIBLE)
-    t = re.sub(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]", "-", t)
-    return re.sub(r"[ \u00a0]+", " ", t).lower()
+    """NFKC, invisible characters removed, dash look-alikes folded, whitespace collapsed, lower case.
+
+    No per-character Python loop over the (up to 18x NFKC-expanded) text. ASCII text skips NFKC. When no NFKD piece
+    of any distinct input character can reorder (combining class 0) or compose (not the second half of a canonical
+    pair), NFKC is the plain per-character mapping, applied by one str.translate built from the distinct characters;
+    otherwise unicodedata.normalize runs once. Invisible characters are looked up only among the distinct input
+    characters and their NFKD pieces (a composite built by NFKC is never Cf/Cc/Zl/Zp) and removed by one class."""
+    if text.isascii():
+        t = _ASCII_INVISIBLE_RE.sub("", text)
+    else:
+        chars = set(text)
+        pieces = set(unicodedata.normalize("NFKD", "".join(chars)))
+        if unicodedata.is_normalized("NFKC", text):
+            t = text
+        elif any(unicodedata.combining(c) or c in _composition_seconds() for c in pieces):
+            t = unicodedata.normalize("NFKC", text)
+        else:
+            t = text.translate({ord(c): unicodedata.normalize("NFKC", c) for c in chars})
+        cand = chars | pieces
+        bad = sorted(c for c in cand if c not in "\t\n\r" and unicodedata.category(c) in _INVISIBLE)
+        if bad:
+            t = re.sub("[%s]+" % "".join(re.escape(c) for c in bad), "", t)
+        t = _DASH_RE.sub("-", t)
+    # NFKC already maps U+00A0 to a space; tabs and line breaks become one space, space runs collapse to one.
+    return _SPACE_RE.sub(" ", t).lower()
 
 
 def _read_regular(path, limit):
@@ -178,11 +260,26 @@ def check_draft_text(text):
     for i, line in enumerate(lines, 1):
         f = fold(line)
         if "v5.3" in f:
-            if "0 export bytes" not in f:
-                problems.append("line %d names v5.3 without 0 export bytes" % i)
+            problems.extend(_v53_export_problems(f, i))
             if V53_BAD.search(f):
                 problems.append("line %d calls v5.3 shipped or on" % i)
     return problems
+
+
+def _v53_export_problems(fl, i):
+    """A folded v5.3 line must say "0 export bytes" (not 10, not 0.5) and may give no other export byte count."""
+    problems = []
+    if not ZERO_EXPORT_RE.search(fl):
+        problems.append("line %d names v5.3 without 0 export bytes" % i)
+    if any(m.group(1) != "0" for m in EXPORT_NUM_RE.finditer(fl)):
+        problems.append("line %d gives v5.3 a non-zero export byte count" % i)
+    return problems
+
+
+def _negated(before):
+    """True when one of the (up to) three words before "superseded" negates it ("not superseded", "non-")."""
+    words = re.findall(r"[a-z']+", before[-32:])
+    return any(w in NEGATIONS for w in words[-3:])
 
 
 def check_card_text(text):
@@ -191,8 +288,9 @@ def check_card_text(text):
     f = fold(text)
     for value in SUPERSEDED:
         for m in re.finditer(re.escape(value), f):
-            before = f[max(0, m.start() - 40):m.start()]
-            if not re.search(r"superseded:? `?\Z", before):
+            before = f[max(0, m.start() - 80):m.start()]
+            mark = re.search(r"([a-z'-]*)superseded:? `?\Z", before)
+            if not mark or mark.group(1) or _negated(before[:mark.start()]):
                 problems.append("superseded value %s not marked superseded" % value)
                 break
     for value in CARD_CURRENT:
@@ -204,8 +302,8 @@ def check_card_text(text):
     for i, line in enumerate(text.split("\n"), 1):
         fl = fold(line)
         if "v5.3" in fl and not fl.startswith("#"):
-            if "held back" not in fl and "0 export bytes" not in fl:
-                problems.append("line %d names v5.3 without held back / 0 export bytes" % i)
+            # "held back" never excuses an export byte count: every v5.3 line says 0 export bytes and no other count.
+            problems.extend(_v53_export_problems(fl, i))
             if V53_BAD.search(fl):
                 problems.append("line %d calls v5.3 shipped or on" % i)
     if "held back" not in f:
@@ -237,20 +335,92 @@ def check_qa(qa):
         problems.append("ASR record missing")
     elif asr.get("status") == "ASR_PASS":
         edits, ref = asr.get("edits"), asr.get("ref_words")
-        ok_nums = (isinstance(edits, int) and not isinstance(edits, bool) and isinstance(ref, int)
-                   and not isinstance(ref, bool) and ref > 0 and edits >= 0)
+        ok_nums = _is_int(edits) and _is_int(ref) and ref > 0 and edits >= 0
         if not ok_nums or edits / ref > ASR_WER_MAX:
             problems.append("ASR WER above 3% or malformed")
+        wer = asr.get("wer")
+        if not _is_num(wer) or wer < 0 or wer > ASR_WER_MAX:
+            problems.append("ASR wer missing, non-finite, negative or above 3%")
+        elif ok_nums and wer != round(edits / float(ref), 4):
+            problems.append("ASR wer disagrees with edits / ref_words")
         if status != GATE_READY:
             problems.append("ASR passed but upload_gate is not %s" % GATE_READY)
     elif asr.get("status") == "ASR_PENDING_OWNER_LISTEN":
+        if "wer" in asr and asr["wer"] is not None:
+            problems.append("ASR pending but a wer is recorded")
         if status != GATE_LISTEN:
             problems.append("ASR pending but upload_gate is not %s" % GATE_LISTEN)
     else:
         problems.append("ASR status is not a pass")
     if status not in (GATE_READY, GATE_LISTEN):
         problems.append("upload_gate is not ready")
+    problems.extend(_voice_problems(qa.get("render")))
+    problems.extend(_artifact_problems(qa.get("artifacts")))
     return problems, status
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_num(v):
+    return (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            and math.copysign(1.0, v) > 0)
+
+
+def _voice_problems(render):
+    """render.voice must name the Apache-2.0 Kokoro backend with exactly the verified model pins."""
+    voice = render.get("voice") if isinstance(render, dict) else None
+    if not isinstance(voice, dict):
+        return ["render.voice record missing"]
+    problems = []
+    if voice.get("backend") != VOICE_BACKEND:
+        problems.append("render.voice.backend is not kokoro")
+    if voice.get("license") != VOICE_LICENSE:
+        problems.append("render.voice.license is not Apache-2.0")
+    if voice.get("model_sha256") != KOKORO_SHA256:
+        problems.append("render.voice.model_sha256 does not match the verified Kokoro pins")
+    return problems
+
+
+def _artifact_problems(arts):
+    """artifacts must list every pinned render file except the QA JSON itself, with the pinned bytes and SHA-256."""
+    want = {k: v for k, v in RENDER_FILES.items() if k != QA_FILE}
+    if not isinstance(arts, dict) or sorted(arts) != sorted(want):
+        return ["artifacts must list exactly %s" % ", ".join(sorted(want))]
+    problems = []
+    for name, (size, sha) in sorted(want.items()):
+        rec = arts[name]
+        if not isinstance(rec, dict) or not _is_int(rec.get("bytes")) or rec.get("bytes") != size \
+                or rec.get("sha256") != sha:
+            problems.append("artifacts %s does not match its pin" % name)
+    return problems
+
+
+def _no_dup_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate JSON key")
+        out[k] = v
+    return out
+
+
+def _no_constant(name):
+    raise ValueError("non-finite JSON constant %s" % name[:12])
+
+
+def _strict_float(tok):
+    v = float(tok)
+    if not math.isfinite(v) or (v == 0.0 and tok.lstrip().startswith("-")):
+        raise ValueError("non-finite or negative-zero JSON number")
+    return v
+
+
+def load_qa_json(data):
+    """Strict QA JSON: UTF-8, no duplicate keys, no NaN/Infinity, no -0.0 (ValueError otherwise)."""
+    return json.loads(data.decode("utf-8"), object_pairs_hook=_no_dup_keys, parse_constant=_no_constant,
+                      parse_float=_strict_float)
 
 
 def renderer_srt_pin(text):
@@ -265,6 +435,8 @@ def gate_problems(args, upload_status):
         missing.append("blind review pass not attested")
     elif not REF_RE.match(args.blind_review_pass):
         raise Unsafe("--blind-review-pass must be a short reference")
+    elif REF_NEGATIVE_RE.search(args.blind_review_pass):
+        raise Unsafe("--blind-review-pass names a negative or conditional verdict")
     if not args.pages_v52_green:
         missing.append("Pages /v52/ green not attested (hard gate)")
     if args.video_url is None:
@@ -275,8 +447,8 @@ def gate_problems(args, upload_status):
         missing.append("code commit missing")
     elif not COMMIT_RE.match(args.code_commit):
         missing.append("code commit must be 12-40 lower-case hex")
-    elif any(args.code_commit.startswith(r) or r.startswith(args.code_commit) for r in REFUSED_COMMITS):
-        missing.append("code commit is the branch base or a v5.2 commit")
+    elif any(len(os.path.commonprefix([args.code_commit, r])) >= REFUSED_PREFIX for r in REFUSED_COMMITS):
+        missing.append("code commit is the branch base, a v5.2 commit or a superseded v5.2.1 commit")
     if upload_status == GATE_LISTEN:
         mp4_12 = RENDER_FILES["v521_demo.mp4"][1][:12]
         if args.owner_listen_signoff != mp4_12:
@@ -286,13 +458,101 @@ def gate_problems(args, upload_status):
     return missing
 
 
+def _system_alias(d):
+    """True for a top-level system symlink such as macOS /tmp -> private/tmp or /var -> private/var."""
+    if os.path.dirname(d) != os.sep:
+        return False
+    try:
+        target = os.readlink(d)
+    except OSError:
+        return False
+    name = os.path.basename(d)
+    return name in ("tmp", "var") and target in ("private/" + name, "/" + "private/" + name)
+
+
+def _path_text(path, flag):
+    """Absolute, no control/DEL characters, no raw '.'/'..' segments, not the root. Returns it without trailing '/'."""
+    if not isinstance(path, str) or not path or any(ord(c) < 0x20 or ord(c) == 0x7f for c in path):
+        raise Unsafe("%s: bad path" % flag)
+    if not os.path.isabs(path):
+        raise Unsafe("%s must be absolute" % flag)
+    if any(p in (".", "..") for p in path.split(os.sep)):
+        raise Unsafe("%s must not contain '.' or '..' segments" % flag)
+    p = path.rstrip(os.sep)
+    if not p:
+        raise Unsafe("%s must not be the filesystem root" % flag)
+    return p
+
+
+def _check_ancestors(p, flag):
+    """Every ancestor directory must exist and be a real directory (no symlink but the macOS /tmp and /var aliases)."""
+    chain = []
+    d = os.path.dirname(p)
+    while True:
+        chain.append(d)
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+    for d in reversed(chain):
+        try:
+            st = os.lstat(d)
+        except OSError:
+            raise Unsafe("%s: a parent directory does not exist" % flag) from None
+        if stat.S_ISLNK(st.st_mode):
+            if not _system_alias(d):
+                raise Unsafe("%s: refusing a symlinked parent directory" % flag)
+        elif not stat.S_ISDIR(st.st_mode):
+            raise Unsafe("%s: a parent is not a directory" % flag)
+
+
+def check_input_dir(path, flag):
+    """A real existing directory: strict path text, no symlinked leaf (trailing '/' stripped) or parent."""
+    p = _path_text(path, flag)
+    _check_ancestors(p, flag)
+    try:
+        st = os.lstat(p)
+    except OSError:
+        raise Unsafe("%s must be a real directory" % flag) from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise Unsafe("%s must be a real directory" % flag)
+    return p
+
+
+def repo_top(path):
+    """Nearest ancestor of a real path holding .git, or None."""
+    d = os.path.realpath(path)
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+
+
+def check_out_file(path, root):
+    """--out: a new file, absolute, strict path text, no trailing '/', real parent chain, outside every git checkout
+    (and outside --repo-root). Returns the path."""
+    p = _path_text(path, "--out")
+    if p != path:
+        raise Unsafe("--out must name a file")
+    _check_ancestors(p, "--out")
+    parent = os.path.realpath(os.path.dirname(p))
+    real = os.path.join(parent, os.path.basename(p))
+    rroot = os.path.realpath(root)
+    if real == rroot or real.startswith(rroot.rstrip(os.sep) + os.sep) or repo_top(parent) is not None:
+        raise Unsafe("--out must lie outside any git checkout")
+    if os.path.lexists(p):
+        raise Unsafe("--out must not exist")
+    return p
+
+
 def run_preflight(args):
-    root = os.path.abspath(args.repo_root)
-    rdir = os.path.abspath(args.render_dir)
-    if not os.path.isdir(root) or os.path.islink(args.repo_root):
-        raise Unsafe("--repo-root must be a real directory")
-    if not os.path.isdir(rdir) or os.path.islink(args.render_dir):
-        raise Unsafe("--render-dir must be a real directory")
+    root = check_input_dir(args.repo_root, "--repo-root")
+    rdir = check_input_dir(args.render_dir, "--render-dir")
+    if args.out is not None:
+        check_out_file(args.out, root)
     checks = []
     for rel, want in sorted(FROZEN_V52.items()):
         _n, got = sha256_file(os.path.join(root, rel))
@@ -325,11 +585,11 @@ def run_preflight(args):
     for name, (size, sha) in sorted(RENDER_FILES.items()):
         n, got = sha256_file(os.path.join(rdir, name))
         _check(checks, "render:" + name, n == size and got == sha, [n, (got or "missing")[:12]])
-    qa_bytes = _read_regular(os.path.join(rdir, "v521_render_qa.json"), MAX_QA)
+    qa_bytes = _read_regular(os.path.join(rdir, QA_FILE), MAX_QA)
     status = None
     try:
-        qa = json.loads(qa_bytes.decode("utf-8")) if qa_bytes is not None else None
-    except ValueError:
+        qa = load_qa_json(qa_bytes) if qa_bytes is not None else None
+    except (ValueError, RecursionError):
         qa = None
     if qa is None:
         _check(checks, "render:qa", False, "unreadable")
@@ -370,10 +630,13 @@ def pins():
     }
 
 
-def _write_new(path, payload):
-    if os.path.lexists(path):
-        raise Unsafe("--out must not exist")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+def _write_new(path, payload, root):
+    """Create --out exclusively without following a symlink (re-validated just before the open)."""
+    p = check_out_file(path, root)
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except OSError as e:
+        raise Unsafe("--out could not be created (%s)" % type(e).__name__) from None
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(payload)
 
@@ -409,14 +672,17 @@ def main(argv=None):
             return 2
         rc, report = run_preflight(args)
         payload = json.dumps(report, sort_keys=True, indent=1) + "\n"
-        if args.out:
-            _write_new(args.out, payload)
+        if args.out is not None:
+            _write_new(args.out, payload, args.repo_root.rstrip(os.sep))
         summary = {k: report[k] for k in ("verdict", "exit_code", "counts", "failed", "gates_missing",
                                           "upload_gate")}
         print(json.dumps(summary, sort_keys=True))
         return rc
     except Unsafe as exc:
         print("UNSAFE: %s" % exc, file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print("UNSAFE: %s" % type(exc).__name__, file=sys.stderr)
         return 2
 
 
