@@ -45,6 +45,8 @@ import os
 import re
 import stat
 import sys
+from bisect import bisect_right
+from itertools import compress
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -134,12 +136,20 @@ MAX_READ = 4 * 1024 * 1024
 MAX_TRAIN_READ = 64 * 1024 * 1024
 
 _TAG_RE = re.compile(r"<(/?)(!DOCTYPE|[A-Za-z][A-Za-z0-9\-]{0,30})")
-_HANDLER_RE = re.compile(r"[\s/]on[a-z]{1,30}\s{0,8}=", re.I)
-_STYLE_ATTR_RE = re.compile(r"[\s/]style\s{0,8}=", re.I)
+_HANDLER_RE = re.compile(r"[\s/\"']on[a-z]{1,30}\s*=", re.I)
+_STYLE_ATTR_RE = re.compile(r"[\s/\"']style\s*=", re.I)
 _JS_ESC_RE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f]{1,6})\})")
 _CSS_ESC_RE = re.compile(r"\\([0-9A-Fa-f]{1,6})[ \t\f]?")
 _FOLD_RE = re.compile(r"['\"`]\+['\"`]")
-_COMMENT_RE = re.compile(r"/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)")
+# Group 1: a JS double-quoted, single-quoted or backtick literal (backslash escapes, unterminated allowed),
+# matched before any comment so that "x//" or "x/*" inside a literal never opens a comment. Every branch is an
+# unrolled loop over disjoint character classes, so the whole pass stays linear-time.
+_COMMENT_RE = re.compile(r'("[^"\\\n]*(?:\\[\s\S][^"\\\n]*)*"?'
+                         r"|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'?"
+                         r"|`[^`\\]*(?:\\[\s\S][^`\\]*)*`?)"
+                         r"|/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)")
+# Literal-unaware variant, kept as an extra view (defence in depth against literal-tracking desync).
+_NAIVE_COMMENT_RE = re.compile(r"/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)")
 _ENT_RE = re.compile(r"&#(?:[xX]([0-9A-Fa-f]{1,6})|([0-9]{1,7}));?")
 _NAMED_ENT = {"&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'", "&colon;": ":",
               "&sol;": "/", "&lpar;": "(", "&period;": ".", "&nbsp;": " "}
@@ -148,7 +158,7 @@ _WS_RE = re.compile(r"[\s\x00-\x20\x7f]+")
 _EMAIL_RE = re.compile(r"(?<=[A-Za-z0-9._%+\-])@[A-Za-z0-9\-]{1,63}\.[A-Za-z]{2,24}")
 _RUN_RE = re.compile(r"[0-9a-z]+")
 _PH_RE = re.compile(r"\{([a-z]{1,16})\}")
-_ATTR_URL_RE = re.compile(r"[\s/](?:src|href|action|formaction|poster|data|srcset|xlink:href)\s{0,8}=", re.I)
+_ATTR_URL_RE = re.compile(r"[\s/\"'](?:src|href|action|formaction|poster|data|srcset|xlink:href)\s*=", re.I)
 _I18N_ATTR_RE = re.compile(r'data-i18n(?:-aria)?="([a-z_]{1,40})"')
 _COLOR_RE = re.compile(r"#[0-9a-f]{6}")
 
@@ -271,10 +281,20 @@ def decoded_view(text):
     return _NAMED_RE.sub(lambda m: _NAMED_ENT[m.group(0)], t)
 
 
+def _keep_literal(m):
+    return m.group(1) or " "
+
+
 def strip_comments(text):
     """Replace every //... (up to, not including, the newline) and /*...*/ comment (an unclosed one runs to
-    the end) with one space, in a single linear-time regex pass (unrolled-loop block-comment pattern)."""
-    return _COMMENT_RE.sub(" ", text)
+    the end) with one space, in a single linear-time regex pass. JS string and template literals are matched
+    first and kept verbatim, so comment openers inside a literal are not treated as comments."""
+    return _COMMENT_RE.sub(_keep_literal, text)
+
+
+def strip_comments_naive(text):
+    """Literal-unaware comment strip (every // and /* opens a comment), used as an additional view."""
+    return _NAIVE_COMMENT_RE.sub(" ", text)
 
 
 def compact(text):
@@ -304,9 +324,11 @@ def case_views(text, dec=None, deep=True):
             joined = base.replace("\\\n", "") if "\\\n" in base else base
             cj = c0 if joined is base else _WS_RE.sub("", joined)
             _add(out, _fold(cj))
-            stripped = strip_comments(joined) if (_C_OPEN in joined or SL2 in joined) else joined
-            cs = cj if stripped is joined else _WS_RE.sub("", stripped)
-            _add(out, _fold(cs))
+            if _C_OPEN in joined or SL2 in joined:
+                for strip in (strip_comments, strip_comments_naive):
+                    _add(out, _fold(_WS_RE.sub("", strip(joined))))
+            else:
+                _add(out, _fold(cj))
     return out
 
 
@@ -354,7 +376,7 @@ def count_privacy(text, deep=True):
 
 
 _ID_INDEX = {}
-_START_BUDGET = 2048
+_START_BUDGET = 64
 
 
 def _id_index(ids, lengths):
@@ -392,45 +414,37 @@ def _common_affix(a, b):
 
 
 def _run_hits(run, ids, lengths, m, pref):
-    """Distinct training IDs that occur in one alphanumeric run. One C-level pass over the min-length
-    windows against the prefix index keeps only matching windows (no set of every window is built). Longer
-    IDs are then checked only at the start positions of those candidate windows; if there are more than
-    _START_BUDGET such starts (highly repetitive input) the longer windows are walked once instead."""
+    """Distinct training IDs that occur in one alphanumeric run. One C-level pass slices the min-length
+    windows and marks those in the prefix index, which yields both the candidate windows and their start
+    positions (no repeated run.find() scans). Longer IDs are then checked only at those starts: a short Python
+    loop for at most _START_BUDGET starts, one more C-level pass over just those starts otherwise, or a single
+    pass over every longer window when most positions are candidates (highly repetitive input). Prefix floods
+    and repetitive input therefore stay linear in the run length."""
     size = len(run)
     if size < m:
         return 0
     if size == m:
         return 1 if run in ids else 0
-
-    def windows(n):
-        return map(run.__getitem__, map(slice, range(size - n + 1), range(n, size + 1)))
-
-    cand = pref.intersection(windows(m))
+    get = run.__getitem__
+    ws = list(map(get, map(slice, range(size - m + 1), range(m, size + 1))))
+    mask = list(map(pref.__contains__, ws))
+    cand = set(compress(ws, mask))
     if not cand:
         return 0
-    found = set(cand & ids)
-    longer = [n for n in lengths if m < n <= size]
-    if not longer:
-        return len(found)
-    starts = []
-    budget = _START_BUDGET
-    for c in cand:
-        st = run.find(c)
-        while st != -1 and budget > 0:
-            starts.append(st)
-            budget -= 1
-            st = run.find(c, st + 1)
-        if budget <= 0:
-            break
-    if budget <= 0:
-        for n in longer:
-            found |= ids.intersection(windows(n))
-        return len(found)
-    for st in starts:
-        for n in longer:
-            w = run[st:st + n]
-            if len(w) == n and w in ids:
-                found.add(w)
+    found = cand & ids
+    pos = None
+    for n in lengths:
+        if not m < n <= size:
+            continue
+        if pos is None:
+            pos = list(compress(range(size - m + 1), mask))
+        pn = pos[:bisect_right(pos, size - n)]
+        if len(pn) <= _START_BUDGET:
+            found.update(w for w in (run[st:st + n] for st in pn) if w in ids)
+        elif 4 * len(pn) > size:
+            found |= ids.intersection(map(get, map(slice, range(size - n + 1), range(n, size + 1))))
+        else:
+            found |= ids.intersection(map(get, map(slice, pn, map(n.__add__, pn))))
     return len(found)
 
 

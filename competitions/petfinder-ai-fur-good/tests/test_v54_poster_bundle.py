@@ -611,6 +611,144 @@ class GroupCVTests(unittest.TestCase):
         self.assertEqual(A.gate(per_fold, pooled)["verdict"], "KEEP_BASELINE_V522")
 
 
+_O, _C = "/" + "*", "*" + "/"
+D2_JS_POCS = (
+    "var a = \"x" + SL2 + "\"; el['inner' + " + _O + "c" + _C + " 'HTML'] = s;",
+    "var a = \"x" + SL2 + "\"; document" + _O + "c" + _C + ".write('x');",
+    "var a = \"x" + SL2 + "\"; var u = 'ht' + " + _O + "c" + _C + " 'tps:' + '/' + " + _O + "c" + _C + " '/" + EVIL +
+    "/a';",
+    "var a = \"x" + SL2 + "\"; var d = 'da' + " + _O + "c" + _C + " 'ta:text/html,1';",
+    "var a = \"x" + SL2 + "\"; var d = 'bl' + " + _O + "c" + _C + " 'ob:x';",
+    "var a = \"x" + _O + "\";\nel['inner' + " + _O + "c" + _C + " 'HTML'] = s;\nvar b = \"" + _C + "\";",
+)
+D2_HTML_POCS = (
+    "<button id=\"x\"onclick=\"x()\">", "<button id='x'onclick='x()'>", "<div class=\"a\"style=\"color:red\">",
+    "<button type=\"button\"formaction=\"/evil\">", "<div style" + " " * 9 + "=\"color:red\">",
+    "<button onclick" + " " * 9 + "=\"x()\">", "<button formaction" + " " * 9 + "=\"/evil\">",
+    "<div style" + " " * 40 + "=\"color:red\">", "<p class='a'onmouseover='x()'>",
+)
+
+
+def _flood_ids(ids, n):
+    return sorted(i for i in ids if len(i) == 9)[:n]
+
+
+def _flood_cases(ids, lengths, tag):
+    """72 KiB prefix floods (D1-I-1): 2048 / 1500 distinct 9-char ID prefixes at start, end, and both ends
+    behind JS escapes (which forces a second, decoded-view scan of the whole run)."""
+    p2048, p1500 = "".join(_flood_ids(ids, 2048)), "".join(_flood_ids(ids, 1500))
+    fn = (lambda s: V.id_hits(s, ids, lengths))
+    return {
+        tag + "_2048_start": (fn, p2048 + "z" * (KIB72 - len(p2048))),
+        tag + "_2048_end": (fn, "z" * (KIB72 - len(p2048)) + p2048),
+        tag + "_1500_end": (fn, "z" * (KIB72 - len(p1500)) + p1500),
+        tag + "_2048_both_ends_esc": (fn, "\\u0061" + "z" * (KIB72 - len(p2048) - 12) + p2048 + "\\u0062"),
+        tag + "_2048_twice_both_esc": (fn, "\\u0061" + p2048 + "z" * (KIB72 - 2 * len(p2048) - 12) + p2048 +
+                                       "\\u0062"),
+    }
+
+
+def _sandbox(case, js_extra="", html_extra=""):
+    """Private copy of every file run_check reads, with optional JS / HTML injections and a re-pinned
+    manifest, so that only the scanners decide the verdict."""
+    tmp = _tmpdir(case)
+    for rel in tuple(V.ADDED) + tuple(V.FROZEN):
+        dst = tmp / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(V.read_regular(rel))
+    bdir = tmp / "web" / "v54_poster"
+    if js_extra:
+        (bdir / "app.js").write_bytes((_bundle_text("app.js") + js_extra + "\n").encode("ascii"))
+    if html_extra:
+        html = _bundle_text("index.html")
+        (bdir / "index.html").write_bytes(html.replace("<main>", "<main>" + html_extra, 1).encode("ascii"))
+    files = {n: (bdir / n).read_bytes() for n in V.BUNDLE_FILES}
+    man = V.manifest_text(files).encode("ascii")
+    (bdir / "MANIFEST.json").write_bytes(man)
+    return tmp, V.sha256_bytes(man)
+
+
+class Delta2VerifierTests(unittest.TestCase):
+    """Regression tests for every Delta-1 PoC of D1-I-1..D1-I-3 (Item 594 Delta-2)."""
+
+    def test_d1_i2_string_aware_strip_comments(self):
+        self.assertEqual(V.strip_comments("var a = \"x" + SL2 + "\"; b" + _O + "c" + _C + "d"), "var a = \"x" + SL2 +
+                         "\"; b d")
+        self.assertEqual(V.strip_comments("'a" + _O + "' + b" + SL2 + "c\nz"), "'a" + _O + "' + b \nz")
+        self.assertEqual(V.strip_comments("`t" + SL2 + "\n" + _O + "`x" + _O + "y" + _C), "`t" + SL2 + "\n" + _O +
+                         "`x ")
+        self.assertEqual(V.strip_comments("\"a\\\"" + SL2 + "\" q" + SL2 + "r"), "\"a\\\"" + SL2 + "\" q ")
+        self.assertEqual(V.strip_comments("'a\\\n" + SL2 + "' q"), "'a\\\n" + SL2 + "' q")
+        # Unterminated literals stop at the newline (quotes) or run to the end (backtick); comments resume.
+        self.assertEqual(V.strip_comments("\"open\n" + _O + "c" + _C + "x"), "\"open\n x")
+        self.assertEqual(V.strip_comments("`open " + _O + "c" + _C), "`open " + _O + "c" + _C)
+        self.assertEqual(V.strip_comments(_O + "\"" + _C + "z\""), " z\"")
+        self.assertEqual(V.strip_comments_naive("\"x" + SL2 + "\"; y"), "\"x ")
+
+    def test_d1_i2_js_pocs_blocked(self):
+        css, js = _bundle_text("app.css"), _bundle_text("app.js")
+        self.assertEqual(V.scan_css_js(css, js), [])
+        self.assertEqual((V.count_banned(js), V.count_external_urls(js)), (0, 0))
+        for p in D2_JS_POCS:
+            j = js + "\n" + p + "\n"
+            n = V.count_banned(j) + V.count_external_urls(j) + len(V.scan_css_js(css, j))
+            self.assertGreater(n, 0, p)
+        self.assertGreater(V.count_banned(js + "\n" + D2_JS_POCS[0] + "\n"), 0)
+        self.assertGreater(V.count_banned(js + "\n" + D2_JS_POCS[1] + "\n"), 0)
+        self.assertGreater(V.count_external_urls(js + "\n" + D2_JS_POCS[2] + "\n"), 0)
+        self.assertIn("data_blob_scheme", V.scan_css_js(css, js + "\n" + D2_JS_POCS[3] + "\n"))
+        self.assertIn("data_blob_scheme", V.scan_css_js(css, js + "\n" + D2_JS_POCS[4] + "\n"))
+        self.assertGreater(V.count_banned(js + "\n" + D2_JS_POCS[5] + "\n"), 0)
+
+    def test_d1_i3_html_pocs_refused(self):
+        html = _bundle_text("index.html")
+        self.assertEqual(V.check_html(html), [])
+        for p in D2_HTML_POCS:
+            self.assertNotEqual(V.check_html(html.replace("<main>", "<main>" + p, 1)), [], p)
+
+    def test_d1_i1_prefix_flood_semantics(self):
+        ids = {"%09x" % (i * 7919) for i in range(10294)} | {"%032x" % (i * 104729) for i in range(10294)}
+        p = _flood_ids(ids, 2048)
+        self.assertEqual(V._START_BUDGET, 64)
+
+        def brute(s):
+            """Per distinct alphanumeric run (raw and decoded views), distinct IDs inside it, summed."""
+            runs = set(V._RUN_RE.findall(s.lower())) | set(V._RUN_RE.findall(V.decoded_view(s).lower()))
+            total = 0
+            for r in runs:
+                total += len({w for n in (9, 32) for w in (r[k:k + n] for k in range(len(r) - n + 1)) if w in ids})
+            return total
+
+        long_id = "%032x" % (5 * 104729)
+        probes = ["z" * 100 + "".join(p), "\\u0061" + "".join(p) + "\\u0062", "".join(p[:100]) + long_id,
+                  "".join(p[:10]) + long_id, "q" + long_id[:31], long_id + "".join(p[:64]) + long_id,
+                  "".join(p[:65]) + "-" + long_id, "0" * 200, "\\u0061" + "0" * 200 + long_id + "\\u0062"]
+        for s in probes:
+            self.assertEqual(V.id_hits(s, ids, [9, 32]), brute(s), s[:40])
+        self.assertGreaterEqual(V.id_hits(probes[0], ids, [9, 32]), 2048)
+
+    def test_end_to_end_sandbox(self):
+        tmp, pin = _sandbox(self)
+        with _patched(V, COMP=tmp, MANIFEST_SHA256=pin):
+            ok, out = V.run_check(None)
+        self.assertTrue(ok, out["checks"])
+        bad_js = "\n".join(D2_JS_POCS[1:4])
+        tmp, pin = _sandbox(self, js_extra=bad_js, html_extra="".join(D2_HTML_POCS[:4]))
+        with _patched(V, COMP=tmp, MANIFEST_SHA256=pin):
+            ok, out = V.run_check(None)
+        self.assertFalse(ok)
+        self.assertEqual(out["status"], "V54_POSTER_NO_GO")
+        for k in ("html_csp_structure", "bundle_banned_api_zero", "external_urls_zero", "css_js_no_data_blob_scheme"):
+            self.assertFalse(out["checks"][k], k)
+        self.assertTrue(out["checks"]["manifest_parity"])
+        for i, p in enumerate(D2_JS_POCS + D2_HTML_POCS):
+            kw = {"js_extra": p} if i < len(D2_JS_POCS) else {"html_extra": p}
+            tmp, pin = _sandbox(self, **kw)
+            with _patched(V, COMP=tmp, MANIFEST_SHA256=pin):
+                ok, out = V.run_check(None)
+            self.assertEqual((ok, out["status"]), (False, "V54_POSTER_NO_GO"), p)
+
+
 class ReDoSTests(unittest.TestCase):
     def test_72kib_cpu_and_wall(self):
         ids = {"%09x" % (i * 7919) for i in range(10294)} | {"%032x" % (i * 104729) for i in range(10294)}
@@ -649,13 +787,32 @@ class ReDoSTests(unittest.TestCase):
             "html_solidus": (V.check_html, ("/on/style/src" * KIB72)[:KIB72]),
             "css_js_scan": (lambda s: V.scan_css_js(s, s), ("\\7" + "/" + "*" + "'+'") * (KIB72 // 7)),
             "strip_comments": (V.strip_comments, (("/" + "*" + "/" + "/\n") * KIB72)[:KIB72]),
+            "d2_unclosed_dquote": (V.count_banned, ("\"" + "a" * KIB72)[:KIB72]),
+            "d2_unclosed_squote": (V.count_banned, ("'" + "a" * KIB72)[:KIB72]),
+            "d2_unclosed_backtick": (V.count_banned, ("`" + "a\n" * KIB72)[:KIB72]),
+            "d2_quote_flood": (V.strip_comments, "\"" * KIB72),
+            "d2_backtick_flood": (lambda s: V.scan_css_js(s, s), "`" * KIB72),
+            "d2_escape_flood": (V.count_external_urls, ("\"" + "\\" * KIB72)[:KIB72]),
+            "d2_backtick_escape_flood": (V.count_privacy, ("`" + "\\x" * KIB72)[:KIB72]),
+            "d2_mixed_literals_comments": (lambda s: V.scan_css_js(s, s), (("\"'`" + _O + SL2 + "\\\n") *
+                                                                            KIB72)[:KIB72]),
+            "d2_comment_then_quotes": (V.count_banned, (_O + "\"" * KIB72)[:KIB72]),
+            "d2_squote_newlines": (V.count_banned, ("'a\n" * KIB72)[:KIB72]),
+            "d2_html_quote_on": (V.check_html, ("\"on" * KIB72)[:KIB72]),
+            "d2_html_style_ws": (V.check_html, ("'style" + " " * KIB72)[:KIB72]),
+            "d2_html_src_ws": (V.check_html, (("\"src" + " " * 20) * KIB72)[:KIB72]),
+            "d2_html_onx_ws": (V.check_html, (("'onx" + " " * 30) * KIB72)[:KIB72]),
         }
+        cases.update(_flood_cases(ids, lengths, "ids_syn"))
         csv_path = _train_csv()
         if csv_path is not None:
             real = V.load_train_ids(str(csv_path))
             real_lengths = sorted({len(i) for i in real})
             cases["ids_unique_hex_decoded_real"] = (lambda s: V.id_hits(s, real, real_lengths),
                                                     cases["ids_unique_hex_decoded"][1])
+            cases["ids_unique_hex_decoded_both_ends_real"] = (lambda s: V.id_hits(s, real, real_lengths),
+                                                              cases["ids_unique_hex_decoded_both_ends"][1])
+            cases.update(_flood_cases(real, real_lengths, "ids_real"))
         for name, (fn, arg) in sorted(cases.items()):
             self.assertGreaterEqual(len(arg), KIB72 - 16, name)
             cpu, wall = _timed(fn, arg)
