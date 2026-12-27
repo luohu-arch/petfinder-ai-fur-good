@@ -14,11 +14,13 @@ cues (<= 2 lines of <= 42 characters) match the sealed release pack.
              speech ends at least 0.10 s before its slot ends (fail closed otherwise), 48 kHz stereo PCM, three-pass
              loudness (loudnorm measure, loudnorm linear, exact gain trim) to -16.0 +/- 0.5 LUFS and <= -1.5 dBTP;
              1920x1080 30 fps cards with burned captions drawn by Pillow (never ffmpeg text filters), H.264 High
-             yuv420p crf 20, AAC-LC 48 kHz stereo, +faststart, stripped metadata, -t 172.5; sidecar SRT; then qa.
+             yuv420p crf 20 (1 encoder thread), AAC-LC 48 kHz stereo, +faststart, stripped metadata, -t 172.5; sidecar
+             SRT; then qa.
   qa         --repo-root <comp> --out-dir <dir> [--train-csv <csv>]
              ffprobe stream/format checks, faststart atom order, ebur128 loudness and true peak, volumedetect
              clipping, silencedetect (no silence >= 5 s), blackdetect (no black run > 0.5 s), SRT re-validation,
-             a 6x5 contact sheet, and a leak scan of MP4 metadata, SRT, manifest, contact sheet and the QA JSON.
+             caption layout measured on decoded frames (one per cue), a 6x5 contact sheet, and a leak scan of MP4
+             metadata, SRT, manifest, contact sheet and the QA JSON (raw and decoded).
 
 Exit codes: 0 pass; 1 a check failed (fail closed, nothing is reported as ready); 2 bad command line, unsafe path,
 missing tool or unreadable input (stdout stays empty).
@@ -30,6 +32,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -77,6 +80,16 @@ SILENCE_MAX_S = 5.0
 BLACK_MAX_S = 0.5
 CAPTION_BOTTOM_MAX = 988
 FOOTER_TOP = 1004
+BAND_Y0 = 968
+BAND_ROWS = 40
+DARK_MAX = 80
+LIGHT_MIN = 160
+MAX_MOOV = 64 * 1024 * 1024
+MAX_PNG_TEXT = 1024 * 1024
+CARD_SIZES = (60, 56, 52, 48, 44, 40, 36, 32)
+CARD_TOP, CARD_BOTTOM, CARD_LEFT, CARD_WIDTH = 180, 800, 150, WIDTH - 300
+TEXT_INDENT = 50
+TITLE_MARGIN = 96
 SHEET_COLS, SHEET_ROWS, SHEET_W = 6, 5, 480
 
 AUDIO_BACKEND = "macos_say_fallback"
@@ -199,9 +212,15 @@ def check_out_dir(out, comp, pack):
 
 
 def check_qa_dir(out, comp, pack):
-    """Validate an existing render dir for the standalone qa command."""
-    if not isinstance(out, str) or not os.path.isabs(out) or any(p in (".", "..") for p in out.split(os.sep)):
+    """Validate an existing render dir for the standalone qa command (same path rules as check_out_dir: absolute, no
+    '.'/'..', no control characters, no symlinked leaf or parent, outside this and every other git checkout)."""
+    if not isinstance(out, str) or not out or any(ord(c) < 32 or ord(c) == 127 for c in out):
+        raise Unsafe("--out-dir: bad path")
+    if not os.path.isabs(out) or any(p in (".", "..") for p in out.split(os.sep)):
         raise Unsafe("--out-dir must be absolute without '.'/'..'")
+    out = out.rstrip(os.sep) or os.sep
+    if out == os.sep:
+        raise Unsafe("--out-dir must not be the filesystem root")
     _parents(pack, out)
     st = os.lstat(out)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
@@ -210,6 +229,8 @@ def check_qa_dir(out, comp, pack):
     for t in (repo_top(comp), os.path.realpath(comp)):
         if t and _inside(real, t):
             raise Unsafe("--out-dir must be outside the repository")
+    if repo_top(real) is not None:
+        raise Unsafe("--out-dir must not lie inside any git checkout")
     for name in (OUT_MP4, OUT_SRT):
         p = os.path.join(real, name)
         s = os.lstat(p)
@@ -285,9 +306,15 @@ def fit_shot(synth, budget_ms, start=RATE_START):
     rate = max(RATE_MIN, min(RATE_MAX, int(start)))
     best = None
     tried = {}
+    def run(r):
+        d = synth(r)
+        if not isinstance(d, int) or isinstance(d, bool) or d <= 0:
+            raise RenderFail("synth at %d wpm produced no audio (fail closed)" % r)
+        tried[r] = d
+        return d
+
     for _ in range(FIT_ITERS):
-        d = tried[rate] if rate in tried else synth(rate)
-        tried[rate] = d
+        d = tried[rate] if rate in tried else run(rate)
         if d <= budget_ms and (best is None or d > best[1]):
             best = (rate, d)
         if d <= budget_ms and d >= budget_ms * (FILL_TARGET - 0.05):
@@ -299,6 +326,10 @@ def fit_shot(synth, budget_ms, start=RATE_START):
         if want in tried:
             break
         rate = want
+    if best is None and RATE_MAX not in tried:
+        d = run(RATE_MAX)
+        if d <= budget_ms:
+            best = (RATE_MAX, d)
     if best is not None:
         return best
     raise RenderFail("speech does not fit %d ms even at %d wpm (fail closed)" % (budget_ms, RATE_MAX))
@@ -426,10 +457,26 @@ def parse_loudnorm_json(text):
         d = json.loads(text[start:end + 1])
     except ValueError:
         raise RenderFail("loudnorm JSON unreadable") from None
-    for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset"):
+    if not isinstance(d, dict):
+        raise RenderFail("loudnorm JSON is not an object")
+    for k in LOUDNORM_KEYS:
         if k not in d:
             raise RenderFail("loudnorm JSON lacks %s" % k)
+        v = d[k]
+        if not isinstance(v, str) or not _PLAIN_NUM_RE.fullmatch(v) or not math.isfinite(float(v)):
+            raise RenderFail("loudnorm %s is not a finite number" % k)
     return d
+
+
+LOUDNORM_KEYS = ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
+_PLAIN_NUM_RE = re.compile(r"[+-]?[0-9]{1,4}(?:\.[0-9]{1,6})?")
+
+
+def _finite(s, what):
+    v = float(s)
+    if not math.isfinite(v):
+        raise RenderFail("%s is not finite (%s)" % (what, s))
+    return v
 
 
 def parse_ebur128(text):
@@ -444,7 +491,7 @@ def parse_ebur128(text):
         m = re.search(pat, s)
         if not m:
             raise RenderFail("ebur128 summary lacks %s" % key)
-        out[key] = float(m.group(1))
+        out[key] = _finite(m.group(1), "ebur128 " + key)
     return out
 
 
@@ -455,11 +502,11 @@ def parse_silence(text, total_s=EXPECT_TOTAL_MS / 1000.0):
     for line in text.splitlines():
         m = _SIL_START_RE.search(line)
         if m:
-            pending = float(m.group(1))
+            pending = _finite(m.group(1), "silence_start")
             continue
         m = _SIL_END_RE.search(line)
         if m:
-            end, dur = float(m.group(1)), float(m.group(2))
+            end, dur = _finite(m.group(1), "silence_end"), _finite(m.group(2), "silence_duration")
             runs.append((end - dur, end, dur))
             pending = None
     if pending is not None:
@@ -468,7 +515,7 @@ def parse_silence(text, total_s=EXPECT_TOTAL_MS / 1000.0):
 
 
 def parse_black(text):
-    return [tuple(float(x) for x in m.groups()) for m in _BLACK_RE.finditer(text)]
+    return [tuple(_finite(x, "blackdetect") for x in m.groups()) for m in _BLACK_RE.finditer(text)]
 
 
 def parse_maxvol(text):
@@ -477,7 +524,7 @@ def parse_maxvol(text):
         pass
     if m is None:
         raise RenderFail("volumedetect printed no max_volume")
-    return float(m.group(1))
+    return _finite(m.group(1), "max_volume")
 
 
 def mp4_top_atoms(data):
@@ -502,30 +549,42 @@ def mp4_top_atoms(data):
     return out
 
 
-def mp4_atoms_file(path):
-    """(types, moov_bytes) walking the file box by box without reading mdat."""
+def mp4_atoms_file(path, max_moov=None):
+    """(types, moov_bytes) walking the file box by box without reading mdat. Fails closed (RenderFail) on a truncated
+    or malformed box, trailing bytes, a missing or repeated moov, or a moov too large to leak-scan."""
+    cap = MAX_MOOV if max_moov is None else max_moov
     types = []
-    moov = b""
+    moov = None
     total = os.path.getsize(path)
     with open(path, "rb") as f:
         pos = 0
-        while pos + 8 <= total:
+        while pos < total:
             f.seek(pos)
             h = f.read(16)
+            if len(h) < 8:
+                raise RenderFail("MP4 box header truncated at byte %d" % pos)
             size, typ = struct.unpack(">I4s", h[:8])
+            hdr = 8
             if size == 1:
+                if len(h) < 16:
+                    raise RenderFail("MP4 64-bit box header truncated at byte %d" % pos)
                 size = struct.unpack(">Q", h[8:16])[0]
+                hdr = 16
             elif size == 0:
                 size = total - pos
-            if size < 8:
-                break
+            if size < hdr or pos + size > total:
+                raise RenderFail("malformed MP4 box at byte %d" % pos)
             t = typ.decode("latin-1")
             types.append(t)
-            if t == "moov" and size <= 64 * 1024 * 1024:
+            if t == "moov":
+                if moov is not None:
+                    raise RenderFail("MP4 has more than one moov box")
+                if size > cap:
+                    raise RenderFail("moov box %d B exceeds the %d B leak-scan cap" % (size, cap))
                 f.seek(pos)
                 moov = f.read(size)
             pos += size
-    return types, moov
+    return types, (moov or b"")
 
 
 def faststart_ok(types):
@@ -533,30 +592,75 @@ def faststart_ok(types):
 
 
 def png_info(data):
-    """(width, height, [text chunk payloads]) of a PNG byte string."""
+    """(width, height, [text chunk payloads]) of a PNG byte string. Fails closed (RenderFail) on a truncated chunk, a
+    bad IHDR, a missing IEND, a corrupt or oversized compressed text chunk."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise RenderFail("not a PNG")
     i = 8
+    n = len(data)
     w = h = None
     texts = []
-    while i + 8 <= len(data):
+    ended = False
+    while i < n:
+        if i + 12 > n:
+            raise RenderFail("PNG chunk header truncated at byte %d" % i)
         ln, typ = struct.unpack(">I4s", data[i:i + 8])
+        if i + 12 + ln > n:
+            raise RenderFail("PNG chunk %r truncated" % typ)
         body = data[i + 8:i + 8 + ln]
         if typ == b"IHDR":
+            if ln != 13 or w is not None:
+                raise RenderFail("bad PNG IHDR")
             w, h = struct.unpack(">II", body[:8])
         elif typ == b"tEXt":
             texts.append(body.decode("latin-1"))
         elif typ == b"zTXt":
-            k, _, rest = body.partition(b"\x00")
-            texts.append(k.decode("latin-1") + " " + zlib.decompress(rest[1:]).decode("latin-1"))
+            k, sep, rest = body.partition(b"\x00")
+            if not sep or not rest:
+                raise RenderFail("bad PNG zTXt")
+            texts.append(k.decode("latin-1") + " " + _inflate(rest[1:]).decode("latin-1"))
         elif typ == b"iTXt":
-            texts.append(body.decode("utf-8", "replace"))
+            texts.append(_itxt(body))
         elif typ in (b"eXIf", b"iCCP"):
             texts.append(typ.decode("ascii") + " chunk present")
         i += 12 + ln
         if typ == b"IEND":
+            ended = True
             break
+    if w is None or not ended:
+        raise RenderFail("PNG lacks IHDR or IEND")
     return w, h, texts
+
+
+def _inflate(blob, cap=None):
+    """zlib-decompress at most cap bytes; RenderFail on corrupt data or a decompression bomb."""
+    cap = MAX_PNG_TEXT if cap is None else cap
+    d = zlib.decompressobj()
+    try:
+        out = d.decompress(blob, cap)
+        if d.unconsumed_tail:
+            raise RenderFail("PNG text chunk inflates past %d B" % cap)
+        out += d.flush()
+    except zlib.error:
+        raise RenderFail("PNG text chunk is not valid zlib data") from None
+    if len(out) > cap:
+        raise RenderFail("PNG text chunk inflates past %d B" % cap)
+    return out
+
+
+def _itxt(body):
+    """keyword, language tag, translated keyword and text of an iTXt chunk, decompressing it when flagged."""
+    k, sep, rest = body.partition(b"\x00")
+    if not sep or len(rest) < 2:
+        raise RenderFail("bad PNG iTXt")
+    flag, method, rest = rest[0], rest[1], rest[2:]
+    lang, sep1, rest = rest.partition(b"\x00")
+    tkey, sep2, text = rest.partition(b"\x00")
+    if not sep1 or not sep2 or flag not in (0, 1) or method != 0:
+        raise RenderFail("bad PNG iTXt")
+    if flag == 1:
+        text = _inflate(text)
+    return " ".join(x.decode("utf-8", "replace") for x in (k, lang, tkey, text))
 
 
 def check_probe(probe):
@@ -584,6 +688,9 @@ def check_probe(probe):
         add("video_pix_fmt", v.get("pix_fmt") == "yuv420p", str(v.get("pix_fmt")))
         add("video_fps", v.get("r_frame_rate") == "30/1" and v.get("avg_frame_rate") == "30/1",
             "%s / %s" % (v.get("r_frame_rate"), v.get("avg_frame_rate")))
+        nb = v.get("nb_frames")
+        add("video_frames", isinstance(nb, (str, int)) and not isinstance(nb, bool) and str(nb).isdigit()
+            and int(nb) == frame_count(), "%s frames (expect %d)" % (nb, frame_count()))
     if a:
         a = a[0]
         summary["audio"] = {k: a.get(k) for k in ("codec_name", "profile", "sample_rate", "channels",
@@ -616,13 +723,25 @@ def probe_text(probe):
     return "\n".join(parts)
 
 
+def path_view(low):
+    """Casefolded text with JSON-style escapes undone for path matching, a superset of the release pack's _home_view:
+    \\u002f and \\u005c escapes become '/' and a backslash, runs of backslashes collapse to one, and an escaped slash
+    becomes a plain slash, so raw JSON shows the same home or temp marker as its decoded string."""
+    bs = "\\"
+    low = low.replace(bs + "u002f", "/").replace(bs + "u005c", bs)
+    while bs + bs in low:
+        low = low.replace(bs + bs, bs)
+    return low.replace(bs + "/", "/")
+
+
 def leak_hits(text, ids_by_len=None, commercial=()):
-    """Counts of leak classes in text."""
+    """Counts of leak classes in text. Path markers are matched on path_view(), so JSON-escaped paths count."""
     low = text.casefold()
+    view = path_view(low)
     out = {
         "emails": len(_EMAIL_RE.findall(text)),
-        "home_paths": sum(low.count(m.casefold()) for m in _HOME_MARKERS),
-        "temp_paths": sum(low.count(m.casefold()) for m in _TEMP_MARKERS),
+        "home_paths": sum(view.count(m.casefold()) for m in _HOME_MARKERS),
+        "temp_paths": sum(view.count(m.casefold()) for m in _TEMP_MARKERS),
         "commercial_terms": sum(low.count(t.casefold()) for t in commercial),
         "non_ascii": sum(1 for c in text if ord(c) > 126 or (ord(c) < 32 and c not in "\n\t\r")),
         "ids": 0,
@@ -638,12 +757,57 @@ def leak_hits(text, ids_by_len=None, commercial=()):
 
 
 def guard_filters(argv):
-    """Refuse any ffmpeg command that would use the missing libass/freetype text filters."""
+    """Refuse any ffmpeg command that would use the missing libass/freetype text filters, in any form: with options
+    (name=...), with an instance label (name@x=...) or bare (name at the end of a filter or chain)."""
     for a in argv:
-        for f in FORBIDDEN_FILTERS:
-            if re.search(r"(?:^|[,;\[\]])\s*" + f + r"\s*=", str(a)):
-                raise RenderFail("ffmpeg filter %s= is not available offline here" % f)
+        if _FORBIDDEN_RE.search(str(a)):
+            raise RenderFail("ffmpeg text filters (%s) are not available offline here" % ", ".join(FORBIDDEN_FILTERS))
     return argv
+
+
+def caption_frames(cues):
+    """One frame index per caption cue, at the middle of the cue."""
+    return [((a + b) // 2) * FPS // 1000 for a, b, _ in cues]
+
+
+def measure_caption_band(buf, n_frames):
+    """Measure the decoded caption band. buf holds n_frames gray crops of BAND_ROWS rows from y=BAND_Y0.
+
+    Returns (ok, detail, measured): each frame must show a dark caption box (some pixel < DARK_MAX) whose lowest dark
+    row is at or above CAPTION_BOTTOM_MAX, and every pixel of the rows from CAPTION_BOTTOM_MAX + 1 up to FOOTER_TOP
+    must be light (>= LIGHT_MIN), so no caption ink reaches the footer band."""
+    frame_bytes = WIDTH * BAND_ROWS
+    if n_frames <= 0 or len(buf) != frame_bytes * n_frames:
+        return False, "decoded %d B for %d frames (expect %d B)" % (len(buf), n_frames, frame_bytes * n_frames), None
+    worst_bottom = -1
+    band_min = 255
+    missing = 0
+    for k in range(n_frames):
+        fb = buf[k * frame_bytes:(k + 1) * frame_bytes]
+        bottom = None
+        for r in range(BAND_ROWS):
+            y = BAND_Y0 + r
+            row = fb[r * WIDTH:(r + 1) * WIDTH]
+            lo = min(row)
+            if lo < DARK_MAX:
+                bottom = y
+            if CAPTION_BOTTOM_MAX < y < FOOTER_TOP:
+                band_min = min(band_min, lo)
+        if bottom is None:
+            missing += 1
+        else:
+            worst_bottom = max(worst_bottom, bottom)
+    ok = missing == 0 and 0 <= worst_bottom <= CAPTION_BOTTOM_MAX and band_min >= LIGHT_MIN
+    measured = {"frames": n_frames, "frames_without_box": missing, "box_bottom_max_y": worst_bottom,
+                "footer_gap_min_gray": band_min}
+    return ok, "measured on %d decoded frames: box bottom max y %d (<= %d), %d without a box, gap rows %d..%d min " \
+        "gray %d (>= %d), footer from y %d" % (n_frames, worst_bottom, CAPTION_BOTTOM_MAX, missing,
+                                               CAPTION_BOTTOM_MAX + 1, FOOTER_TOP - 1, band_min, LIGHT_MIN,
+                                               FOOTER_TOP), measured
+
+
+_FORBIDDEN_RE = re.compile(r"(?:^|[,;\[\]])\s*(?:%s)\s*(?:@[^=,;\[\]]*)?\s*(?:=|,|;|\[|$)" % "|".join(
+    FORBIDDEN_FILTERS), re.IGNORECASE)
 
 
 # ------------------------------------------------------------------------------------------- tools
@@ -656,14 +820,27 @@ class Tools:
         if not self.ffmpeg or not self.ffprobe or (need_say and not self.say):
             raise Unsafe("ffmpeg, ffprobe%s must be on PATH" % (" and say" if need_say else ""))
 
-    def run(self, argv, timeout=1800, data=None):
+    def run_raw(self, argv, timeout=1800, data=None):
         guard_filters(argv)
         p = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
                            stdin=None if data is not None else subprocess.DEVNULL)
         if p.returncode != 0:
             raise RenderFail("%s exited %d: %s" % (os.path.basename(argv[0]), p.returncode,
                                                    p.stderr.decode("utf-8", "replace")[-300:]))
-        return p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+        return p.stdout, p.stderr.decode("utf-8", "replace")
+
+    def run(self, argv, timeout=1800, data=None):
+        out, err = self.run_raw(argv, timeout, data)
+        return out.decode("utf-8", "replace"), err
+
+    def caption_band(self, path, frames):
+        """Gray rows BAND_Y0 .. BAND_Y0 + BAND_ROWS - 1 of the given video frames, concatenated (WIDTH bytes a row)."""
+        sel = "+".join("eq(n,%d)" % f for f in frames)
+        out, _ = self.run_raw([self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-i", path,
+                               "-map", "0:v:0", "-vf", "select='%s',crop=%d:%d:0:%d,format=gray" % (
+                                   sel, WIDTH, BAND_ROWS, BAND_Y0),
+                               "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"])
+        return out
 
     def ff(self, *args, **kw):
         return self.run([self.ffmpeg, "-hide_banner", "-nostdin", "-y"] + list(args), **kw)
@@ -751,6 +928,8 @@ def normalise_audio(tools, narr, work):
     headroom = (TP_MAX - 0.4) - (e2["true_peak_dbtp"] + gain)
     if headroom < 0:
         gain += headroom
+    if not math.isfinite(gain) or abs(gain) > 60.0:
+        raise RenderFail("gain trim %r dB out of range (fail closed)" % (gain,))
     final = os.path.join(work, "final.wav")
     tools.ff("-i", pass2, "-af", "volume=%.3fdB" % gain, "-ar", str(SAMPLE_RATE), "-ac", "2", "-c:a", "pcm_f32le",
              final)
@@ -769,6 +948,76 @@ def normalise_audio(tools, narr, work):
 
 
 # ------------------------------------------------------------------------------------------- cards (Pillow)
+
+_LANG_CODE_RE = re.compile(r"[A-Z]{2}")
+
+
+def card_items(slot, links):
+    """The on-screen bullets of a shot. '|' separates bullets, except that a run of bare two-letter language codes
+    (the sealed S04 'EN | BM | ZH poster') stays one bullet with the item that follows it."""
+    parts = [x.strip() for x in slot["onscreen"].split("|") if x.strip()]
+    items = []
+    run = []
+    for x in parts:
+        if _LANG_CODE_RE.fullmatch(x):
+            run.append(x)
+            continue
+        items.append(" | ".join(run + [x]))
+        run = []
+    if run:
+        items.append(" | ".join(run))
+    if slot["chapter"] == "close":
+        items = items + ["Live app: " + links[0], "Notebook: " + links[1], REPO_NAME]
+    return items
+
+
+def wrap_words(text, measure, width):
+    """Greedy word wrap with measure(text) -> px. A single word wider than width stays on its own line; the caller's
+    horizontal fit check then rejects that font size."""
+    lines, cur = [], ""
+    for w in text.split():
+        t = (cur + " " + w).strip()
+        if measure(t) <= width:
+            cur = t
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def fit_body(items, measure_at, sid="card"):
+    """Largest size in CARD_SIZES whose wrapped bullets fit the card both vertically and horizontally.
+
+    measure_at(size) -> measure(text) -> px. Returns (size, blocks, line_height, gap, total_height); RenderFail if
+    even the smallest size overflows either way."""
+    if not items:
+        raise RenderFail("%s has no on-screen text" % sid)
+    width = CARD_WIDTH - TEXT_INDENT
+    for size in CARD_SIZES:
+        m = measure_at(size)
+        lh = int(size * 1.3)
+        gap = int(size * 0.55)
+        blocks = [wrap_words(it, m, width) for it in items]
+        h = sum(len(b) * lh for b in blocks) + gap * (len(blocks) - 1)
+        if h <= CARD_BOTTOM - CARD_TOP and all(m(ln) <= width for b in blocks for ln in b):
+            return size, blocks, lh, gap, h
+    raise RenderFail("%s on-screen text does not fit the card" % sid)
+
+
+def check_title(items, measure_big, measure_mid, sid="S00"):
+    """The title card's lines must exist, be non-blank and fit inside the side margins."""
+    if not items or not items[0].strip():
+        raise RenderFail("%s has no title" % sid)
+    room = WIDTH - 2 * TITLE_MARGIN
+    if measure_big(items[0]) > room:
+        raise RenderFail("%s title is too wide" % sid)
+    for k, extra in ((1, 0), (2, 80)):
+        if len(items) > k and measure_mid(items[k]) + extra > room:
+            raise RenderFail("%s title line %d is too wide" % (sid, k + 1))
+
 
 def _pil():
     try:
@@ -801,25 +1050,12 @@ class Cards:
             self._cache[k] = self.Font.truetype(path, size, index=index)
         return self._cache[k]
 
-    def _wrap(self, draw, text, font, width):
-        lines, cur = [], ""
-        for w in text.split():
-            t = (cur + " " + w).strip()
-            if draw.textlength(t, font=font) <= width:
-                cur = t
-            else:
-                if cur:
-                    lines.append(cur)
-                cur = w
-        if cur:
-            lines.append(cur)
-        return lines
+    def _measure(self, draw, path, size, index):
+        f = self.font(path, size, index)
+        return lambda t: draw.textlength(t, font=f)
 
     def _items(self, slot):
-        items = [x.strip() for x in slot["onscreen"].split("|") if x.strip()]
-        if slot["chapter"] == "close":
-            items = items + ["Live app: " + self.links[0], "Notebook: " + self.links[1], REPO_NAME]
-        return items
+        return card_items(slot, self.links)
 
     def base(self, slots, idx):
         """The card for shot idx without a caption: header, body, progress bar and footer."""
@@ -846,6 +1082,7 @@ class Cards:
         items = self._items(slot)
         big = self.font(FONT_DISPLAY, 120, 0)
         mid = self.font(FONT_DISPLAY, 56, 5)
+        check_title(items, lambda s: d.textlength(s, font=big), lambda s: d.textlength(s, font=mid), slot["id"])
         t = items[0]
         d.text(((WIDTH - d.textlength(t, font=big)) / 2, 330), t, font=big, fill=self.INK)
         if len(items) > 1:
@@ -858,28 +1095,20 @@ class Cards:
 
     def _body(self, d, slot):
         items = self._items(slot)
-        top, bottom, left, width = 180, 800, 150, WIDTH - 300
-        for size in (60, 56, 52, 48, 44, 40, 36, 32):
-            f = self.font(FONT_DISPLAY, size, 2)
-            lh = int(size * 1.3)
-            gap = int(size * 0.55)
-            blocks = [self._wrap(d, it, f, width - 50) for it in items]
-            h = sum(len(b) * lh for b in blocks) + gap * (len(blocks) - 1)
-            if h <= bottom - top:
-                break
-        else:
-            raise RenderFail("%s on-screen text does not fit the card" % slot["id"])
+        size, blocks, lh, gap, h = fit_body(items, lambda s: self._measure(d, FONT_DISPLAY, s, 2), slot["id"])
+        f = self.font(FONT_DISPLAY, size, 2)
+        top, bottom, left = CARD_TOP, CARD_BOTTOM, CARD_LEFT
         y = top + (bottom - top - h) // 2
         for b in blocks:
             d.ellipse((left, y + lh // 2 - 9, left + 18, y + lh // 2 + 9), fill=self.ACCENT)
             for ln in b:
-                d.text((left + 50, y), ln, font=f, fill=self.INK)
+                d.text((left + TEXT_INDENT, y), ln, font=f, fill=self.INK)
                 y += lh
             y += gap
 
     def caption(self, img, lines):
         """Burn a caption box (<= 2 lines, <= 42 chars) whose bottom edge sits at CAPTION_BOTTOM_MAX or above."""
-        if not 1 <= len(lines) <= MAX_LINES or any(len(ln) > MAX_LINE for ln in lines):
+        if not 1 <= len(lines) <= MAX_LINES or any(len(ln) > MAX_LINE or not ln.strip() for ln in lines):
             raise RenderFail("caption exceeds %d lines of %d chars" % (MAX_LINES, MAX_LINE))
         img = img.copy()
         d = self.Draw.Draw(img)
@@ -923,7 +1152,8 @@ def encode_video(tools, plan, audio, out_mp4, work):
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (WIDTH, HEIGHT),
         "-framerate", str(FPS), "-i", "pipe:0", "-i", audio, "-map", "0:v:0", "-map", "1:a:0",
         "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-        "-c:v", "libx264", "-profile:v", "high", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-profile:v", "high", "-preset", "medium", "-crf", "20", "-threads", "1",
+        "-pix_fmt", "yuv420p",
         "-r", str(FPS), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
         "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k", "-ar", str(SAMPLE_RATE), "-ac", "2",
         "-movflags", "+faststart", "-map_metadata", "-1", "-map_chapters", "-1",
@@ -985,7 +1215,8 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
     add("no_clipping", mv < 0.0, "max_volume %.1f dB" % mv)
     _, err = tools.ff("-i", mp4, "-map", "0:a:0", "-af", "silencedetect=n=%ddB:d=%.1f" % (SILENCE_DB, SILENCE_MAX_S),
                       "-f", "null", "-")
-    sil = parse_silence(err)
+    total_s = psum["duration_s"] if psum["duration_s"] > 0 else EXPECT_TOTAL_MS / 1000.0
+    sil = parse_silence(err, total_s=total_s)
     add("silence", not sil, "%d runs >= %.1f s at %d dB" % (len(sil), SILENCE_MAX_S, SILENCE_DB))
     _, err = tools.ff("-i", mp4, "-map", "0:v:0", "-vf", "blackdetect=d=%.1f:pix_th=0.10" % BLACK_MAX_S,
                       "-an", "-f", "null", "-")
@@ -1008,8 +1239,14 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
     w, h, ptexts = png_info(png)
     add("contact_sheet", (w, h) == (SHEET_W * SHEET_COLS, SHEET_W * 9 // 16 * SHEET_ROWS),
         "%sx%s, %dx%d tiles" % (w, h, SHEET_COLS, SHEET_ROWS))
-    add("caption_layout", render_info is None or render_info["video"]["caption_box_bottom_max_y"]
-        <= CAPTION_BOTTOM_MAX, "box bottom <= y %d, footer from y %d" % (CAPTION_BOTTOM_MAX, FOOTER_TOP))
+    # Measured on the decoded video in both modes (never assumed): one frame per cue, rows around the footer gap.
+    frames = caption_frames(plan["cues"])
+    lay_ok, lay_detail, lay = measure_caption_band(tools.caption_band(mp4, frames), len(frames))
+    if render_info is not None:
+        drawn = render_info["video"]["caption_box_bottom_max_y"]
+        lay_ok = lay_ok and drawn <= CAPTION_BOTTOM_MAX
+        lay_detail += "; drawn box bottom max y %d" % drawn
+    add("caption_layout", lay_ok, lay_detail)
 
     moov_text = "".join(chr(b) if 32 <= b < 127 else "\n" for b in moov)
     surfaces = {
@@ -1038,6 +1275,7 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
         "silencedetect": {"noise_db": SILENCE_DB, "min_s": SILENCE_MAX_S, "runs": len(sil)},
         "blackdetect": {"min_s": BLACK_MAX_S, "runs": len(blk)},
         "mp4_top_level_boxes": types,
+        "caption_layout_measured": lay,
         "srt": {"sha12": s12, "cues": EXPECT_CUES, "max_line_chars": MAX_LINE, "max_lines": MAX_LINES},
         "manifest_sha12": plan["manifest12"],
         "render": render_info,
@@ -1054,6 +1292,7 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
     qa["leak_scan"] = {"id_scan": "run" if ids_by_len else "not_run", "surfaces": leak_rows}
     draft = json.dumps(qa, sort_keys=True, indent=1, ensure_ascii=True)
     leak_rows["qa_json"] = leak_hits(draft, ids_by_len, commercial)
+    leak_rows["qa_json_decoded"] = leak_hits("\n".join(pack.string_leaves(qa)), ids_by_len, commercial)
     leaks = sum(sum(r.values()) for r in leak_rows.values())
     add("leak_scan", leaks == 0, "%d hits across %d surfaces%s" % (
         leaks, len(leak_rows), "" if ids_by_len else " (id scan not run: no --train-csv)"))
@@ -1066,6 +1305,9 @@ def run_qa(tools, out_dir, plan, pack, ids_by_len=None, render_info=None):
         "V521_RENDER_QA_INCOMPLETE" if ok else "V521_RENDER_QA_HOLD")
     text = json.dumps(qa, sort_keys=True, indent=1, ensure_ascii=True) + "\n"
     final_hits = leak_hits(text, ids_by_len, commercial)
+    decoded_hits = leak_hits("\n".join(pack.string_leaves(qa)), ids_by_len, commercial)
+    for k, v in decoded_hits.items():
+        final_hits[k] += v
     if sum(final_hits.values()):
         raise RenderFail("QA JSON itself would leak: %s" % final_hits)
     _write_new(os.path.join(out_dir, OUT_QA), text.encode("ascii"))
@@ -1094,7 +1336,8 @@ def render(comp, out_dir, pack, ids_by_len, voice):
                              "all_within_slot_minus_margin": not check_fit(timings)},
             "loudness_passes": loud,
             "video": vinfo,
-            "encode": {"video": "libx264 High yuv420p 30 fps crf 20 preset medium", "audio": "AAC-LC 48 kHz stereo "
+            "encode": {"video": "libx264 High yuv420p 30 fps crf 20 preset medium 1 thread",
+                       "audio": "AAC-LC 48 kHz stereo "
                        "192k", "flags": "+faststart, map_metadata -1, bitexact, -t 172.5"},
         }
         return run_qa(tools, out_dir, plan, pack, ids_by_len, info)
@@ -1124,7 +1367,7 @@ def build_parser():
 
 
 def _abs_input(v, flag):
-    if not v or any(ord(c) < 32 for c in v) or ".." in v.split(os.sep):
+    if not v or any(ord(c) < 32 or ord(c) == 127 for c in v) or ".." in v.split(os.sep):
         raise Unsafe("%s: bad path" % flag)
     return os.path.abspath(v)
 

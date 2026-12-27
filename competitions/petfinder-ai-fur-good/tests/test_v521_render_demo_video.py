@@ -601,5 +601,433 @@ class TestHygiene(unittest.TestCase):
             self.assertNotIn("," + f, src)
 
 
+# ------------------------------------------------------------------------------------------- Delta-1 regressions
+
+def _band(n, bottom=988, light=244, dark=20, gap_ink=None):
+    """n gray caption-band crops: rows up to `bottom` carry a dark box, the rest are light; gap_ink puts one dark
+    pixel on that row."""
+    out = b""
+    for _ in range(n):
+        for r in range(R.BAND_ROWS):
+            y = R.BAND_Y0 + r
+            if bottom is not None and y <= bottom:
+                row = bytes([dark]) * R.WIDTH
+            else:
+                row = bytes([light]) * R.WIDTH
+            if gap_ink is not None and y == gap_ink:
+                row = bytes([light]) * (R.WIDTH - 1) + bytes([dark])
+            out += row
+    return out
+
+
+EBUR_OK = EBUR.replace("-16.1 LUFS\n    Threshold: -26.4", "-16.0 LUFS\n    Threshold: -26.4")
+
+
+class FakeTools:
+    """Stands in for ffmpeg/ffprobe: canned analysis text, a synthetic contact sheet, a synthetic caption band."""
+    ffmpeg = "ffmpeg"
+
+    def __init__(self, band, probe=None):
+        self.band = band
+        self.probe = probe or _probe()
+        self.band_frames = None
+
+    def probe_json(self, path):
+        return self.probe
+
+    def ff(self, *args, **kw):
+        joined = " ".join(str(a) for a in args)
+        if "ebur128" in joined:
+            return "", EBUR_OK
+        if "volumedetect" in joined:
+            return "", "max_volume: -4.1 dB\n"
+        if "tile=" in joined:
+            with open(args[-1], "wb") as h:
+                h.write(_png(2880, 1350))
+        return "", ""
+
+    def caption_band(self, path, frames):
+        self.band_frames = list(frames)
+        return self.band(len(frames)) if callable(self.band) else self.band
+
+    def version(self):
+        return "9.0.1"
+
+
+class TestI1CaptionLayout(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="v521ut-"))
+        with open(os.path.join(self.tmp, R.OUT_MP4), "wb") as h:
+            h.write(_box(b"ftyp", b"isom") + _box(b"moov", b"x" * 20) + _box(b"free") + _box(b"mdat", b"y" * 50))
+        with open(os.path.join(self.tmp, R.OUT_SRT), "wb") as h:
+            h.write(plan()["plan"]["srt"].encode("utf-8"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def qa(self, band, render_info=None):
+        tools = FakeTools(band)
+        ok, qa = R.run_qa(tools, self.tmp, plan()["plan"], PACK, None, render_info)
+        return tools, {c["check"]: c for c in qa["checks"]}, qa
+
+    def test_caption_frames_one_per_cue(self):
+        p = plan()["plan"]
+        frames = R.caption_frames(p["cues"])
+        self.assertEqual(len(frames), 41)
+        for f, (a, b, _) in zip(frames, p["cues"]):
+            self.assertTrue(a <= R.frame_ms(f) < b)
+
+    def test_standalone_qa_measures_and_passes_clean_video(self):
+        tools, checks, qa = self.qa(lambda n: _band(n))
+        self.assertEqual(checks["caption_layout"]["status"], "pass")
+        self.assertIn("measured on 41 decoded frames", checks["caption_layout"]["detail"])
+        self.assertEqual(len(tools.band_frames), 41)
+        self.assertIsNone(qa["render"])
+        self.assertEqual(qa["caption_layout_measured"]["box_bottom_max_y"], 988)
+        self.assertEqual(qa["upload_gate"]["status"], "HOLD_OWNER_REVIEW")
+
+    def test_standalone_qa_never_false_passes(self):
+        for band in (lambda n: _band(n, bottom=1000),             # box reaches into the footer gap
+                     lambda n: _band(n, bottom=989),              # one row too low
+                     lambda n: _band(n, gap_ink=998),             # caption ink in the gap
+                     lambda n: _band(n, bottom=None),             # no caption burned at all
+                     lambda n: _band(n)[:-1],                     # short decode
+                     lambda n: b""):
+            _, checks, qa = self.qa(band)
+            self.assertEqual(checks["caption_layout"]["status"], "fail")
+            self.assertEqual(qa["verdict"], "V521_RENDER_QA_HOLD")
+            os.remove(os.path.join(self.tmp, R.OUT_QA))
+            os.remove(os.path.join(self.tmp, R.OUT_SHEET))
+
+    def test_render_mode_also_needs_drawn_bound(self):
+        _, checks, _ = self.qa(lambda n: _band(n), {"video": {"caption_box_bottom_max_y": 990}})
+        self.assertEqual(checks["caption_layout"]["status"], "fail")
+        os.remove(os.path.join(self.tmp, R.OUT_QA))
+        os.remove(os.path.join(self.tmp, R.OUT_SHEET))
+        _, checks, _ = self.qa(lambda n: _band(n), {"video": {"caption_box_bottom_max_y": 988}})
+        self.assertEqual(checks["caption_layout"]["status"], "pass")
+
+    def test_measure_pure(self):
+        ok, _, m = R.measure_caption_band(_band(3), 3)
+        self.assertTrue(ok)
+        self.assertEqual((m["frames_without_box"], m["footer_gap_min_gray"]), (0, 244))
+        self.assertFalse(R.measure_caption_band(_band(3), 0)[0])
+        mixed = _band(1) + _band(1, bottom=None)
+        ok, _, m = R.measure_caption_band(mixed, 2)
+        self.assertFalse(ok)
+        self.assertEqual(m["frames_without_box"], 1)
+
+    def test_band_command_is_filter_safe(self):
+        frames = R.caption_frames(plan()["plan"]["cues"])
+        vf = "select='%s',crop=%d:%d:0:%d,format=gray" % ("+".join("eq(n,%d)" % f for f in frames), R.WIDTH,
+                                                         R.BAND_ROWS, R.BAND_Y0)
+        R.guard_filters(["-vf", vf])
+
+
+def _chars(size):
+    """A Pillow-free width model close to Avenir Next Demi Bold (about 0.51 em a character)."""
+    return lambda t: len(t) * size * 0.51
+
+
+class TestI2Cards(unittest.TestCase):
+    def slots(self):
+        return plan()["plan"]["slots"]
+
+    def test_s04_language_run_is_one_bullet(self):
+        items = R.card_items(self.slots()[4], plan()["plan"]["links"])
+        self.assertEqual(items[0], "EN | BM | ZH poster")
+        self.assertEqual(len(items), 4)
+        self.assertNotIn("EN", items[1:])
+        self.assertNotIn("BM", items)
+
+    def test_other_slots_split_as_before(self):
+        links = plan()["plan"]["links"]
+        counts = [len(R.card_items(s, links)) for s in self.slots()]
+        self.assertEqual(counts, [3, 2, 3, 3, 4, 3, 3, 5, 3, 4, 6])
+        self.assertEqual(R.card_items({"chapter": "hook", "onscreen": "EN | BM"}, links), ["EN | BM"])
+        self.assertEqual(R.card_items({"chapter": "hook", "onscreen": "a | EN | b"}, links), ["a", "EN | b"])
+
+    def test_s10_url_forces_a_smaller_size_and_fits(self):
+        s10 = self.slots()[10]
+        items = R.card_items(s10, plan()["plan"]["links"])
+        size, blocks, lh, gap, h = R.fit_body(items, _chars, s10["id"])
+        width = R.CARD_WIDTH - R.TEXT_INDENT
+        self.assertLessEqual(size, 48)
+        self.assertTrue(all(_chars(size)(ln) <= width for b in blocks for ln in b))
+        self.assertLessEqual(h, R.CARD_BOTTOM - R.CARD_TOP)
+        url = plan()["plan"]["links"][1]
+        self.assertGreater(_chars(52)(url), width)
+
+    def test_every_real_card_fits_both_ways(self):
+        links = plan()["plan"]["links"]
+        width = R.CARD_WIDTH - R.TEXT_INDENT
+        for s in self.slots()[1:]:
+            size, blocks, _, _, h = R.fit_body(R.card_items(s, links), _chars, s["id"])
+            self.assertTrue(all(_chars(size)(ln) <= width for b in blocks for ln in b), s["id"])
+
+    def test_long_token_fails_closed(self):
+        with self.assertRaises(R.RenderFail):
+            R.fit_body(["URL: https://example.com/" + "a" * 120], _chars, "S99")
+        with self.assertRaises(R.RenderFail):
+            R.fit_body([], _chars, "S99")
+
+    def test_wrap(self):
+        m = _chars(10)
+        self.assertEqual(R.wrap_words("aa bb cc", m, 30), ["aa bb", "cc"])
+        self.assertEqual(R.wrap_words("x" * 30, m, 50), ["x" * 30])
+
+
+class TestN2TitleCaption(unittest.TestCase):
+    def test_title(self):
+        R.check_title(["AI Fur Good v5.2.1", "Academic entry", "All examples synthetic"], _chars(120), _chars(56))
+        for items in ([], ["  "], ["x" * 50], ["ok", "y" * 70], ["ok", "fine", "z" * 60]):
+            with self.assertRaises(R.RenderFail, msg=repr(items)):
+                R.check_title(items, _chars(120), _chars(56))
+        self.assertEqual(R.card_items({"chapter": "title", "onscreen": "  | "}, ["a", "b"]), [])
+
+    def test_caption_rejects_blank_lines_before_drawing(self):
+        cards = R.Cards.__new__(R.Cards)
+        for lines in (["   "], ["ok", " "], [], ["a", "b", "c"], ["x" * 43]):
+            with self.assertRaises(R.RenderFail, msg=repr(lines)):
+                cards.caption(None, lines)
+
+
+class TestI3QaDir(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="v521ut-"))
+        self.comp = os.path.join(self.tmp, "repo", "comp")
+        os.makedirs(self.comp)
+        os.mkdir(os.path.join(self.tmp, "repo", ".git"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def media(self, d):
+        os.makedirs(d)
+        for n in (R.OUT_MP4, R.OUT_SRT):
+            with open(os.path.join(d, n), "wb") as h:
+                h.write(b"x")
+        return d
+
+    def test_other_git_checkouts_refused(self):
+        other = os.path.join(self.tmp, "other_git_repo")
+        os.makedirs(other)
+        with open(os.path.join(other, ".git"), "w") as h:
+            h.write("gitdir: elsewhere\n")
+        sub = self.media(os.path.join(other, "sub"))
+        with self.assertRaises(R.Unsafe):
+            R.check_qa_dir(sub, self.comp, PACK)
+        other2 = os.path.join(self.tmp, "other2")
+        os.makedirs(os.path.join(other2, ".git"))
+        with self.assertRaises(R.Unsafe):
+            R.check_qa_dir(self.media(os.path.join(other2, "deep", "sub")), self.comp, PACK)
+
+    def test_control_chars_and_root(self):
+        for name in ("bad\ndir", "bad\x7fdir", "bad\x01dir"):
+            d = self.media(os.path.join(self.tmp, name))
+            with self.assertRaises(R.Unsafe, msg=repr(name)):
+                R.check_qa_dir(d, self.comp, PACK)
+        for bad in ("", "/", "relative", None):
+            with self.assertRaises(R.Unsafe, msg=repr(bad)):
+                R.check_qa_dir(bad, self.comp, PACK)
+
+    def test_trailing_slash_ok(self):
+        d = self.media(os.path.join(self.tmp, "render"))
+        self.assertEqual(R.check_qa_dir(d + os.sep, self.comp, PACK), d)
+
+    def test_abs_input_rejects_del(self):
+        with self.assertRaises(R.Unsafe):
+            R._abs_input(os.path.join(self.tmp, "foo\x7fbar"), "--repo-root")
+        self.assertEqual(R._abs_input(self.tmp, "--repo-root"), self.tmp)
+
+    def test_cli_rc2_empty_stdout(self):
+        other = os.path.join(self.tmp, "other_git_repo")
+        os.makedirs(os.path.join(other, ".git"))
+        cases = [self.media(os.path.join(other, "sub")), self.media(os.path.join(self.tmp, "bad\ndir")),
+                 self.media(os.path.join(self.tmp, "bad\x7fdir"))]
+        for d in cases:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc = R.main(["qa", "--repo-root", str(COMP), "--out-dir", d])
+            self.assertEqual((rc, out.getvalue()), (2, ""), repr(d))
+            self.assertFalse(os.path.exists(os.path.join(d, R.OUT_SHEET)))
+            self.assertFalse(os.path.exists(os.path.join(d, R.OUT_QA)))
+
+
+class TestI4Guards(unittest.TestCase):
+    def test_guard_filters_instance_and_bare(self):
+        for bad in ("drawtext@cap=text=hello", "subtitles@en=a.srt", "ass@1=a.ass", "drawtext", "fps=30,drawtext",
+                    "drawtext,fps=30", "[0:v]ass[out]", "DrawText=text=x", "scale=1:1; subtitles @ x = y",
+                    "fps=1,subtitles@x"):
+            with self.assertRaises(R.RenderFail, msg=bad):
+                R.guard_filters(["-vf", bad])
+        for ok in ("fps=1/6,scale=480:-2,tile=6x5", "aresample=48000,adelay=150:all=1,apad", "/x/ass/a.mp4",
+                   "class.wav", "-c:a", "aac", "anullsrc=r=48000:cl=stereo", "bass=g=3"):
+            R.guard_filters(["-i", ok])
+
+    def test_loudnorm_values_must_be_finite_numbers(self):
+        base = {"input_i": "-16.52", "input_tp": "-4.54", "input_lra": "2.40", "input_thresh": "-26.61",
+                "target_offset": "-0.05"}
+        R.parse_loudnorm_json(json.dumps(base))
+        for k, v in (("input_i", "-16,drawtext@a=text=pwn"), ("input_tp", "-inf"), ("input_lra", "inf"),
+                     ("input_thresh", "nan"), ("target_offset", ""), ("input_i", -16.5), ("input_i", None),
+                     ("input_tp", "1e3"), ("input_i", " -16")):
+            d = dict(base)
+            d[k] = v
+            with self.assertRaises(R.RenderFail, msg="%s=%r" % (k, v)):
+                R.parse_loudnorm_json(json.dumps(d))
+        with self.assertRaises(R.RenderFail):
+            R.parse_loudnorm_json("[1, 2]{}")
+
+    def test_non_finite_analysis_values_fail_closed(self):
+        with self.assertRaises(R.RenderFail):
+            R.parse_ebur128("Summary:\n  I: -inf LUFS\n  LRA: 0.0 LU\n  True peak:\n    Peak: -inf dBFS\n")
+        with self.assertRaises(R.RenderFail):
+            R.parse_ebur128("Summary:\n  I: -16.0 LUFS\n  LRA: 0.0 LU\n  True peak:\n    Peak: -inf dBFS\n")
+        with self.assertRaises(R.RenderFail):
+            R.parse_maxvol("max_volume: -inf dB\n")
+        with self.assertRaises(R.RenderFail):
+            R.parse_silence("silence_start: -inf\n")
+        with self.assertRaises(R.RenderFail):
+            R.parse_black("black_start:inf black_end:inf black_duration:inf\n")
+
+    def mp4(self, data, **kw):
+        tmp = tempfile.mkdtemp(prefix="v521ut-")
+        try:
+            p = os.path.join(tmp, "a.mp4")
+            with open(p, "wb") as h:
+                h.write(data)
+            return R.mp4_atoms_file(p, **kw)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_mp4_atoms_fail_closed(self):
+        good = _box(b"ftyp", b"isom") + _box(b"moov", b"x" * 20) + _box(b"mdat", b"y")
+        self.assertEqual(self.mp4(good)[0], ["ftyp", "moov", "mdat"])
+        big = struct.pack(">I4sQ", 1, b"ftyp", 24) + b"isomisom" + _box(b"moov", b"x") + _box(b"mdat")
+        self.assertEqual(self.mp4(big)[0], ["ftyp", "moov", "mdat"])
+        for bad in (struct.pack(">I4s", 1, b"ftyp") + b"\x00\x00",            # truncated 64-bit header
+                    struct.pack(">I4sQ", 1, b"ftyp", 8) + _box(b"moov"),       # 64-bit size below its header
+                    good + b"\x00\x00\x00",                                    # trailing junk
+                    good[:-1],                                                 # box runs past the end
+                    struct.pack(">I4s", 4, b"ftyp"),                           # size below header
+                    good + _box(b"moov", b"z")):                               # second moov
+            with self.assertRaises(R.RenderFail, msg=repr(bad[:24])):
+                self.mp4(bad)
+        with self.assertRaises(R.RenderFail):
+            self.mp4(good, max_moov=16)
+        self.assertEqual(R.MAX_MOOV, 64 * 1024 * 1024)
+
+    def test_mp4_struct_error_is_rc1_not_traceback(self):
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="v521ut-"))
+        try:
+            with open(os.path.join(tmp, R.OUT_MP4), "wb") as h:
+                h.write(struct.pack(">I4s", 1, b"ftyp") + b"\x00\x00")
+            with open(os.path.join(tmp, R.OUT_SRT), "wb") as h:
+                h.write(plan()["plan"]["srt"].encode("utf-8"))
+            with mock.patch.object(R, "Tools", lambda need_say=False: FakeTools(lambda n: _band(n))):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = R.main(["qa", "--repo-root", str(COMP), "--out-dir", tmp])
+            self.assertEqual((rc, out.getvalue()), (1, ""))
+            self.assertIn("fail closed", err.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(tmp, R.OUT_QA)))
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_png_fail_closed(self):
+        sig = b"\x89PNG\r\n\x1a\n"
+        for bad in (sig + struct.pack(">I4s", 4, b"IHDR") + b"1234" + b"\x00" * 4,
+                    _png(1, 1)[:-12],
+                    _png(1, 1, [(b"zTXt", b"Key\x00\x00notzlib!")]),
+                    _png(1, 1, [(b"zTXt", b"Key")]),
+                    _png(1, 1, [(b"zTXt", b"Key\x00\x00" + zlib.compress(b"a" * (R.MAX_PNG_TEXT + 10)))]),
+                    _png(1, 1, [(b"iTXt", b"Key\x00\x01\x00en\x00\x00" + b"garbage")]),
+                    _png(1, 1, [(b"iTXt", b"Key\x00\x02\x00en\x00\x00x")]),
+                    _png(1, 1, [(b"iTXt", b"Key")]),
+                    _png(1, 1, [(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))]),
+                    sig + b"\x00" * 5):
+            with self.assertRaises(R.RenderFail, msg=repr(bad[:40])):
+                R.png_info(bad)
+
+    def test_compressed_itxt_is_scanned(self):
+        leak = ("/" + "Users/someone/secret").encode("ascii")
+        chunk = b"Comment\x00\x01\x00en\x00\x00" + zlib.compress(leak)
+        _, _, texts = R.png_info(_png(1, 1, [(b"iTXt", chunk)]))
+        self.assertEqual(R.leak_hits("\n".join(texts), None, ())["home_paths"], 1)
+        plain = b"Comment\x00\x00\x00en\x00\x00" + leak
+        _, _, texts = R.png_info(_png(1, 1, [(b"iTXt", plain)]))
+        self.assertEqual(R.leak_hits("\n".join(texts), None, ())["home_paths"], 1)
+
+
+class TestI5EscapedPaths(unittest.TestCase):
+    def test_json_escaped_home_paths(self):
+        bs = chr(92)
+        win = json.dumps({"err": "C:" + bs + "Users" + bs + "alice" + bs + "file.txt"}, ensure_ascii=True)
+        esc = bs + "/" + "Users" + bs + "/" + "alice"
+        uni = bs + "u002f" + "Users" + bs + "u002f" + "alice"
+        uni_win = "C:" + bs + "u005c" + "Users" + bs + "u005calice"
+        runs = "C:" + bs * 4 + "Users" + bs * 8 + "alice"
+        tmp = json.dumps({"p": "/" + "tmp/x"}).replace("/", bs + "/")
+        for s in (win, esc, uni, uni_win, runs):
+            self.assertEqual(R.leak_hits(s, None, PACK._COMMERCIAL)["home_paths"], 1, s)
+        for s in (win, esc, runs):
+            self.assertEqual(len(PACK.identity_hits(s)), 1, s)
+        self.assertEqual(R.leak_hits(tmp, None, ())["temp_paths"], 1)
+        self.assertEqual(R.path_view(bs + bs + "/" + "users"), "/" + "users")
+
+    def test_qa_json_decoded_leaves_scanned(self):
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="v521ut-"))
+        try:
+            with open(os.path.join(tmp, R.OUT_MP4), "wb") as h:
+                h.write(_box(b"ftyp", b"isom") + _box(b"moov", b"x" * 20) + _box(b"mdat", b"y"))
+            with open(os.path.join(tmp, R.OUT_SRT), "wb") as h:
+                h.write(plan()["plan"]["srt"].encode("utf-8"))
+            tools = FakeTools(lambda n: _band(n))
+            tools.version = lambda: "C:" + chr(92) + "Users" + chr(92) + "x"
+            with self.assertRaises(R.RenderFail):
+                R.run_qa(tools, tmp, plan()["plan"], PACK, None, None)
+            self.assertFalse(os.path.exists(os.path.join(tmp, R.OUT_QA)))
+        finally:
+            shutil.rmtree(tmp)
+
+
+class TestN1FitShot(unittest.TestCase):
+    def test_zero_or_negative_duration_fails_closed(self):
+        for d in (0, -5):
+            with self.assertRaises(R.RenderFail):
+                R.fit_shot(lambda r, d=d: d, 13000)
+
+    def test_rate_max_is_probed_before_failing(self):
+        calls = []
+
+        def synth(r):
+            calls.append(r)
+            return 10000 if r >= 260 else 13260
+
+        rate, d = R.fit_shot(synth, 13250, start=140)
+        self.assertEqual((rate, d), (260, 10000))
+        self.assertIn(R.RATE_MAX, calls)
+        with self.assertRaises(R.RenderFail):
+            R.fit_shot(lambda r: 13260, 13250, start=140)
+
+
+class TestN3N4(unittest.TestCase):
+    def test_nb_frames_checked(self):
+        self.assertNotIn("video_frames", _failed(R.check_probe(_probe())[0]))
+        for nb in ("5174", "x", None, True, 5176):
+            checks, _ = R.check_probe(_probe(v={"nb_frames": nb}))
+            self.assertIn("video_frames", _failed(checks), repr(nb))
+        self.assertNotIn("video_frames", _failed(R.check_probe(_probe(v={"nb_frames": 5175}))[0]))
+
+    def test_silence_uses_probed_duration(self):
+        runs = R.parse_silence("silence_start: 165.0\n", total_s=171.0)
+        self.assertEqual(runs, [(165.0, 171.0, 6.0)])
+
+    def test_encoder_threads_pinned(self):
+        src = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('"-threads", "1"', src)
+
+
 if __name__ == "__main__":
     unittest.main()

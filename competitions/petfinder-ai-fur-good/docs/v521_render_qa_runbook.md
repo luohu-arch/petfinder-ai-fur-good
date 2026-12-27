@@ -35,8 +35,10 @@ committed: every output goes to a render directory outside the checkout.
    and ending at its end (within 0.1 s).
 2. Render into a new or empty directory outside the checkout:
    `"$T/v/bin/python" -B -W error scripts/v521_render_demo_video.py render --repo-root . --train-csv <train.csv> --out-dir <render-dir>`
-   The command refuses (exit 2, empty stdout) a relative path, raw `.`/`..` segments, a symlinked leaf or parent (the
-   macOS `/tmp` and `/var` aliases excepted), a FIFO or file, a non-empty directory, or any path inside a git checkout.
+   The command refuses (exit 2, empty stdout) a relative path, raw `.`/`..` segments, control characters, a symlinked
+   leaf or parent (the macOS `/tmp` and `/var` aliases excepted), a FIFO or file, a non-empty directory, or any path
+   inside a git checkout (this one or any other, such as a sibling worktree). The standalone `qa` command applies the
+   same path rules to its `--out-dir`.
 3. The render runs the QA itself. To re-run only the QA on an existing render directory (it refuses to overwrite an
    existing contact sheet or QA JSON): `... qa --repo-root . --train-csv <train.csv> --out-dir <render-dir>`.
 
@@ -63,13 +65,25 @@ Pillow draws one card per shot (header with shot id and chapter, progress rule, 
 a fixed footer band from y=1004) and burns each caption cue in a dark box whose bottom edge is at y=988. The end card
 also shows the two pinned links and the repository name. Frames are streamed as raw RGB to `ffmpeg` (5,175 frames at
 30 fps, each frame showing the shot and cue active at its timestamp). The `subtitles`, `ass` and `drawtext` filters
-are never used; every ffmpeg command is checked for them before it runs.
+are never used; every ffmpeg command is checked for them before it runs, in every form (`name=...`, an instance label
+such as `name@x=...`, or the bare name).
+
+Card layout rules: `|` separates bullets in the sealed on-screen text, except that a run of bare two-letter language
+codes stays with the item after it (S04 shows one bullet `EN | BM | ZH poster`, not three). The body font steps down
+from 60 px to 32 px until the wrapped bullets fit the card both vertically (y 180 to 800) and horizontally (every line
+inside the 1,520 px text column, x 200 to 1720); a single word that is too wide at 32 px fails the render closed instead of being
+clipped (S10 drops to 48 px so the notebook link stays inside the column). The title card fails closed on an empty or
+too-wide line, and a caption line that is empty or blank is refused.
+
+Determinism: the encoder runs with `-threads 1`, `+bitexact` flags and stripped metadata, so two renders on the same
+host give byte-identical files. The `say` voice output is a host dependency: a different macOS release or voice
+version can change the narration and therefore the MP4 bytes, so compare renders on one host.
 
 ## QA checks (all must pass)
 
 | Check | Rule |
 |---|---|
-| `ffprobe` | 1 video + 1 audio stream; h264 High; 1920x1080; yuv420p; 30/1; aac LC 48000 Hz 2 ch; duration 172.5 +/- 0.1 s (at most 175.0 s preferred, 180.0 s hard cap) |
+| `ffprobe` | 1 video + 1 audio stream; h264 High; 1920x1080; yuv420p; 30/1; exactly 5,175 frames; aac LC 48000 Hz 2 ch; duration 172.5 +/- 0.1 s (at most 175.0 s preferred, 180.0 s hard cap) |
 | metadata | Only `major_brand`, `minor_version`, `compatible_brands`, `encoder` container tags and `language`, `handler_name`, `vendor_id`, `encoder` stream tags |
 | faststart | `moov` before `mdat` among the top-level boxes |
 | `ebur128` | Integrated -16.0 +/- 0.5 LUFS, true peak at most -1.5 dBTP, LRA at most 11 LU |
@@ -77,8 +91,10 @@ are never used; every ffmpeg command is checked for them before it runs.
 | `silencedetect` | No run of 5.0 s or more at -45 dB |
 | `blackdetect` | No black run over 0.5 s |
 | SRT | Sidecar equals the pack SRT (prefix `1b13d02b16ee`); 41 cues re-validated against the shot slots |
+| caption layout | Measured on the decoded video in both `render` and standalone `qa` (never assumed): one frame per cue (41), gray rows y 968 to 1007; every frame shows a dark caption box whose lowest row is at or above y=988, and the gap rows y 989 to 1003 above the footer stay light. `render` also requires the drawn box bottom to be at most y=988 |
 | contact sheet | 2880x1350 PNG, 6x5 tiles |
-| leak scan | MP4 tags, printable strings of the `moov` box, SRT, manifest, contact-sheet text chunks and the QA JSON itself: 0 e-mails, 0 home or temp paths, 0 identity terms outside the academic scope, 0 non-ASCII characters, and with `--train-csv` 0 of 5,595 RescuerIDs / 14,993 PetIDs |
+| parsers | `loudnorm`, `ebur128`, `volumedetect`, `silencedetect` and `blackdetect` values must be finite plain numbers; a truncated or malformed MP4 box, a repeated or over-64-MiB `moov`, or a truncated PNG chunk, bad IHDR, missing IEND or corrupt/oversized compressed text chunk fails closed (exit 1) |
+| leak scan | MP4 tags, printable strings of the `moov` box, SRT, manifest, contact-sheet text chunks (compressed `zTXt`/`iTXt` are inflated first) and the QA JSON itself, raw and as decoded string values; path markers also match JSON-escaped forms (`\/`, `\u002f`, `\u005c`, doubled backslashes): 0 e-mails, 0 home or temp paths, 0 identity terms outside the academic scope, 0 non-ASCII characters, and with `--train-csv` 0 of 5,595 RescuerIDs / 14,993 PetIDs |
 
 ## Before any upload (owner steps, not automated)
 
