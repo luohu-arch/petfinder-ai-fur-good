@@ -113,8 +113,8 @@ class WriteupMutations(unittest.TestCase):
         self._fails(WRITEUP + "\n" + "word " * 30, "writeup_words")
 
     def test_word_count_pinned_exactly(self):
-        self.assertEqual(V.WRITEUP_WORDS, 1489)
-        self.assertEqual(V.word_count(WRITEUP), 1489)
+        self.assertEqual(V.WRITEUP_WORDS, 1490)
+        self.assertEqual(V.word_count(WRITEUP), 1490)
         self._fails(WRITEUP + "\nword", "writeup_words")
         self._fails(WRITEUP.replace("Long waits are common: ", "Long waits: ", 1), "writeup_words")
 

@@ -4,7 +4,7 @@
 It reads, and never writes, the v5.2.1 default-off candidate files and the frozen v5.2 launch surfaces, and checks:
 
   new_files        the six staged files exist (Writeup draft, walkthrough, poster_v521.js, this script, two tests).
-  writeup          WRITEUP_V521_DRAFT.md has exactly WRITEUP_WORDS (1,489) and at most 1,500 words (\\S+ runs, as
+  writeup          WRITEUP_V521_DRAFT.md has exactly WRITEUP_WORDS (1,490) and at most 1,500 words (\\S+ runs, as
                    check_writeup_v52.py counts); its header says the v5.2 Writeup in the repository (97dedcfb770a) is
                    unchanged (never "launched"), and carries the demo-video line and the code-commit placeholder
                    exactly once each (Item 536 I-2/I-3); it opens
@@ -81,7 +81,7 @@ sys.dont_write_bytecode = True
 
 SCHEMA = "petfinder-v521-judge-leap-verify/1"
 MAX_WORDS = 1500
-WRITEUP_WORDS = 1489
+WRITEUP_WORDS = 1490  # v5.2.2 P0 successor draft (Item 560 B-1/I-1/I-2); 1,489 before
 MAX_FILE_BYTES = 4 * 1024 * 1024
 REDOS_LIMIT_MS = 40.0
 

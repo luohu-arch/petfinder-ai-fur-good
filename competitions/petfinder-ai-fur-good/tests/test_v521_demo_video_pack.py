@@ -88,7 +88,7 @@ class HappyPath(unittest.TestCase):
         self.assertEqual(rep["video"]["total_s"], "172.5")
         self.assertEqual(rep["video"]["words"], 394)
         self.assertEqual(rep["video"]["wpm"], "139.5")
-        self.assertEqual(rep["writeup"], {"words": 1489, "diff_words": 1039})
+        self.assertEqual(rep["writeup"], {"words": 1490, "diff_words": 1470})
         self.assertIsNotNone(srt)
         self.assertEqual(manifest["captions"]["sha256"], P.sha256_hex(srt.encode("utf-8")))
 
@@ -131,7 +131,7 @@ class HappyPath(unittest.TestCase):
         _, _, _, manifest = P.run(str(COMP))
         rp = manifest["release_pack"]
         self.assertEqual(rp["frozen_v52"], P.FROZEN_V52)
-        self.assertEqual(rp["frozen_v521"], P.FROZEN_V521)
+        self.assertEqual(rp["frozen_v521"], P.RENDER_RECORD_V521)
         self.assertEqual(rp["web_tree"], {"files": 46, "sha256": P.WEB_TREE_DIGEST})
         self.assertEqual(rp["writeup_v521"]["words"], 1489)
         self.assertFalse(rp["video_binary_committed"])
@@ -356,7 +356,7 @@ class WriteupAndFrozen(unittest.TestCase):
         texts[P.WRITEUP_REL] = texts[P.WRITEUP_REL] + " word" * 100
         checks, info = P.check_writeup(texts, DIGESTS)
         self.assertEqual(checks[0]["status"], "fail")
-        self.assertEqual(info["words"], 1589)
+        self.assertEqual(info["words"], P.WRITEUP_WORDS + 100)
 
     def test_writeup_word_count_exact(self):
         texts = dict(TEXTS)
@@ -967,6 +967,26 @@ class TestDelta1Docstring(unittest.TestCase):
         doc = " ".join(P.__doc__.split())
         self.assertIn("exactly {:,} words".format(P.WRITEUP_WORDS), doc)
         self.assertNotIn("1,481", doc)
+
+
+class TestV522Successor(unittest.TestCase):
+    """v5.2.2 P0: the Writeup pin moves, the render-time manifest record does not."""
+
+    def test_record_vs_current(self):
+        self.assertEqual(P.RENDER_RECORD_V521["writeup/WRITEUP_V521_DRAFT.md"][:12], "3a222087eca2")
+        self.assertEqual(P.RENDER_RECORD_WRITEUP, {"words": 1489, "diff_words": 1039})
+        self.assertNotEqual(P.FROZEN_V521["writeup/WRITEUP_V521_DRAFT.md"],
+                            P.RENDER_RECORD_V521["writeup/WRITEUP_V521_DRAFT.md"])
+        self.assertEqual(sorted(P.FROZEN_V521), sorted(P.RENDER_RECORD_V521))
+        self.assertLessEqual(P.WRITEUP_WORDS, P.MAX_WORDS)
+        self.assertLessEqual(P.WRITEUP_DIFF_WORDS, P.MAX_WORDS)
+
+    def test_manifest_keeps_render_record(self):
+        _, _, _, manifest = P.run(str(COMP))
+        rp = manifest["release_pack"]
+        self.assertEqual(rp["frozen_v521"], P.RENDER_RECORD_V521)
+        self.assertEqual(rp["writeup_v521"], {"words": 1489, "diff_words_from_v52": 1039, "max_words": 1500})
+        self.assertEqual(P.sha256_hex(P.canonical_json(manifest).encode("utf-8"))[:12], "f6d686fe0667")
 
 
 if __name__ == "__main__":

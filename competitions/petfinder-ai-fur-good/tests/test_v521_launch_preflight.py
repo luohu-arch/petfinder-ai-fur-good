@@ -35,6 +35,7 @@ def _load():
 L = _load()
 DRAFT = (COMP / L.DRAFT_PATH).read_text(encoding="utf-8")
 CARD = (COMP / L.CARD_PATH).read_text(encoding="utf-8")
+COST = json.loads((COMP / L.COST_PATH).read_text(encoding="utf-8"))
 
 GOOD_QA = {
     "schema": "petfinder-v521-demo-render-qa/1",
@@ -65,8 +66,11 @@ class TestPins(unittest.TestCase):
         rc, out, _ = _run(["pins"])
         self.assertEqual(rc, 0)
         p = json.loads(out)
-        self.assertEqual(p["draft"]["sha12"], "3a222087eca2")
-        self.assertEqual(p["draft"]["words"], 1489)
+        self.assertEqual(p["draft"]["sha12"], "c5b0608aeec8")
+        self.assertEqual(p["draft"]["words"], 1490)
+        self.assertEqual(p["cost_summary"]["sha12"], "d7289c5fb717")
+        self.assertIn("3a222087eca2", p["superseded"])
+        self.assertIn("50f6e47e07eb", p["refused_commits"])
         self.assertEqual(p["render"]["v521_demo.mp4"]["sha12"], "8e29b8774057")
         self.assertEqual(p["render"]["v521_demo.en.srt"]["sha12"], "ecaa5cdbbd94")
         self.assertEqual(p["manifest_sha12"], "f6d686fe0667")
@@ -683,12 +687,200 @@ class TestDelta1Fold(unittest.TestCase):
                      "".join(chr(0x4e00 + i) for i in range(n // 3)), "\u00a0" * (n // 2),
                      "\ufdfa" * (n // 3 - 3) + "e\u0301", ("\ufdfa\u200b" * (n // 6))):
             best = None
-            for _ in range(3):
+            for _ in range(5):  # best of 5 (was 3): the same 40 ms bound, less noise on a loaded host
                 t0 = time.process_time()
                 L.fold(text)
                 dt = (time.process_time() - t0) * 1000.0
                 best = dt if best is None else min(best, dt)
             self.assertLess(best, 40.0, (text[:2], best))
+
+
+def _section(text, heading):
+    """Raw body of one '## ' section of the draft (for targeted mutations)."""
+    start = text.index("## " + heading)
+    end = text.find("\n## ", start + 3)
+    return text[start:end if end >= 0 else len(text)]
+
+
+class TestV522P0(unittest.TestCase):
+    """v5.2.2 P0 (Item 560 B-1, I-1, I-2) on the real draft and the frozen cost model."""
+
+    def p0(self, text=None, cost=None):
+        return L.check_p0_text(DRAFT if text is None else text, COST if cost is None else cost)
+
+    def assert_p0_fail(self, text=None, cost=None, needle=None):
+        probs = self.p0(text, cost)
+        self.assertTrue(probs, "expected a P0 problem")
+        if needle is not None:
+            self.assertTrue(any(needle in p for p in probs), probs)
+
+    # --- the real surfaces
+
+    def test_real_draft_clean(self):
+        self.assertEqual(self.p0(), [])
+
+    def test_word_budget(self):
+        self.assertEqual(L.count_words(DRAFT), 1490)
+        self.assertLessEqual(L.count_words(DRAFT), 1500)
+        self.assertLessEqual(L.DRAFT_WORDS, 1500)
+
+    def test_cost_pin_in_place(self):
+        self.assertEqual(hashlib.sha256((COMP / L.COST_PATH).read_bytes()).hexdigest(), L.COST_SHA)
+
+    def test_only_placeholders_remain(self):
+        self.assertEqual(DRAFT.count(L.VIDEO_PLACEHOLDER), 1)
+        self.assertEqual(DRAFT.count(L.COMMIT_PLACEHOLDER), 1)
+        self.assertNotIn("youtu.be", DRAFT)
+        self.assertEqual(L.check_draft_text(DRAFT), [])
+
+    # --- cost model reconciliation (I-2 single source, B-1 figures)
+
+    def test_cost_facts_reconcile(self):
+        probs, tokens, per_1k = L.cost_facts(COST)
+        self.assertEqual(probs, [])
+        self.assertEqual(per_1k, 1.5)
+        for tok in ("25 donors", "$12", "$300", "$16.20", "$1.50", "$282.30", "94.1%", "break-even at 1 donor",
+                    "15%", "$325.69", "94.4%"):
+            self.assertIn(tok, tokens)
+            self.assertIn(tok, _section(DRAFT, "8. Money flow"))
+
+    def test_cost_facts_detect_drift(self):
+        def arch(c):
+            return [a for a in c["architectures"] if a["key"] == L.COST_TARGET_KEY][0]
+
+        for key, val in (("net_to_shelters_donor_only_usd", 283.3), ("net_margin_donor_only_pct", 95.0),
+                         ("net_to_shelters_with_match_usd", 330.0), ("monthly_hosting_usd", 0.0847),
+                         ("gross_donations_usd", 350.0), ("expected_donors", 30.0)):
+            c = copy.deepcopy(COST)
+            arch(c)[key] = val
+            self.assertTrue(L.cost_facts(c)[0], key)
+        for bad in (float("nan"), float("inf"), True, None, "1.5"):
+            c = copy.deepcopy(COST)
+            arch(c)["monthly_infra_total_usd"] = bad
+            self.assertTrue(L.cost_facts(c)[0], repr(bad))
+        self.assertTrue(L.cost_facts([])[0])
+        self.assertTrue(L.cost_facts({"architectures": []})[0])
+
+    def test_draft_disagrees_with_mutated_cost(self):
+        c = copy.deepcopy(COST)
+        a = [x for x in c["architectures"] if x["key"] == L.COST_TARGET_KEY][0]
+        a["net_to_shelters_donor_only_usd"] = 283.3
+        a["donor_payment_processing_usd"] = 15.2
+        self.assert_p0_fail(cost=c, needle="cost-model figure")
+
+    # --- B-1 money flow and abuse controls
+
+    def test_money_section_required(self):
+        self.assert_p0_fail(DRAFT.replace("## 8. Money flow and abuse controls", "## 8. Money"), needle="missing")
+
+    def test_money_figures_exact(self):
+        self.assert_p0_fail(DRAFT.replace("$282.30", "$283.30"), needle="$282.30")
+        self.assert_p0_fail(DRAFT.replace("$282.30", "$282.305"), needle="$282.30")
+        self.assert_p0_fail(DRAFT.replace("$300 gross", "$3000 gross"), needle="$300")
+        self.assert_p0_fail(DRAFT.replace("(94.1% margin)", "(94.15% margin)"), needle="94.1%")
+        self.assert_p0_fail(DRAFT.replace("break-even at 1 donor", "break-even soon"), needle="break-even")
+
+    def test_sponsor_match_labelled_simulated(self):
+        bad = DRAFT.replace("| A sponsor adds 15% on top of donations | [simulated] |",
+                            "| A sponsor adds 15% on top of donations | Live |")
+        self.assertNotEqual(bad, DRAFT)
+        self.assert_p0_fail(bad, needle="sponsor match row")
+
+    def test_money_rows_count(self):
+        row = "| Duplicate and link abuse |"
+        i = DRAFT.index(row)
+        j = DRAFT.index("\n", i)
+        self.assert_p0_fail(DRAFT[:i] + DRAFT[j + 1:], needle="5 rows")
+        self.assert_p0_fail(DRAFT[:j + 1] + "| Extra | x | y |\n" + DRAFT[j + 1:], needle="5 rows")
+
+    def test_abuse_controls_required(self):
+        for term, repl in (("04_anti_abuse_audit.png", "a screenshot"), ("no payment payload", "a payload"),
+                           ("Similar-text duplicate flag", "Text flag"), ("C1\u2013C7", "rules"),
+                           ("existing payment page", "page"), ("money never passes through the app", "money flows"),
+                           ("no payment fields", "fields")):
+            self.assertIn(term, DRAFT)
+            self.assert_p0_fail(DRAFT.replace(term, repl), needle="lacks")
+
+    # --- I-1 real awards only
+
+    def test_banned_tracks(self):
+        for name in ("Responsible AI", "Reproducibility / open", "Reproducibility/Open", "Grand / overall",
+                     "Budget / low cost", "Community / local impact", "Prize-track map", "open track"):
+            self.assert_p0_fail(DRAFT + "\n" + name + "\n", needle="does not exist")
+        self.assert_p0_fail(DRAFT.replace("Malaysian breeds", "Responsible\u200b AI, Malaysian breeds"),
+                            needle="does not exist")
+        for name in L.BANNED_TRACKS:
+            self.assertNotIn(name, L.fold(DRAFT))
+
+    def test_award_rows_exact(self):
+        sec = _section(DRAFT, "9. Award map")
+        self.assert_p0_fail(DRAFT.replace(sec, sec.replace("| Premium Feature Award |", "| Premium |")),
+                            needle="award map")
+        self.assert_p0_fail(DRAFT.replace(sec, sec + "| Responsible use | x | y |\n"), needle="award map")
+        self.assert_p0_fail(DRAFT.replace("| Main |", "| Grand prize |"), needle="award map")
+
+    def test_premium_scope_honest(self):
+        sec = _section(DRAFT, "9. Award map")
+        for term in ("shipped", "[simulated]", "rm_sponsorship"):
+            self.assertIn(term, sec)
+            self.assert_p0_fail(DRAFT.replace(sec, sec.replace(term, "x")), needle="Premium Feature row")
+
+    # --- I-2 one cost source
+
+    def test_cost_table_rows(self):
+        sec = _section(DRAFT, "7. Cost, speed")
+        self.assert_p0_fail(DRAFT.replace(sec, sec.replace("| 1.50 |", "| 1.20 |")), needle="3 rows")
+        self.assert_p0_fail(DRAFT.replace(sec, sec.replace("| GitHub Pages (live today) | 0 |\n", "")),
+                            needle="3 rows")
+        self.assert_p0_fail(DRAFT.replace(sec, sec.replace("| 1.50 |\n", "| 1.50 |\n| Other | 9 |\n")),
+                            needle="3 rows")
+
+    def test_cost_driver_sentence(self):
+        self.assert_p0_fail(DRAFT.replace("uses the conservative $1.50 budget line", "uses a budget line"),
+                            needle="margin uses")
+
+    def test_single_per_1000_figure(self):
+        self.assert_p0_fail(DRAFT + "\nHosting is $1.50 per 1,000 monthly users.\n", needle="per-1,000")
+
+    def test_duplicate_sections(self):
+        sec = _section(DRAFT, "9. Award map")
+        self.assert_p0_fail(DRAFT + "\n" + sec, needle="duplicate")
+
+    # --- preflight wiring
+
+    def test_branch_base_refused(self):
+        for commit in ("50f6e47e07eb", "50f6e47e07eb47dd7b68b0a63060b72a83a0a2a6", "50f6e47000000"):
+            args = L.build_parser().parse_args(["preflight", "--repo-root", "/x", "--render-dir", "/y"]
+                                               + GATES[:-1] + [commit])
+            self.assertTrue(any("code commit" in g for g in L.gate_problems(args, L.GATE_READY)), commit)
+
+    def test_preflight_checks_present(self):
+        with tempfile.TemporaryDirectory(prefix="v522p0") as tmp:
+            rc, rep = L.run_preflight(L.build_parser().parse_args(
+                ["preflight", "--repo-root", str(COMP), "--render-dir", tmp]))
+        self.assertEqual(rc, 1)
+        ids = [c["id"] for c in rep["checks"]]
+        for cid in ("draft:p0", "cost:sha"):
+            self.assertIn(cid, ids)
+            self.assertNotIn(cid, rep["failed"])
+
+    # --- ReDoS / linear time
+
+    def test_72kib_p0_timing(self):
+        import time
+        n = 72 * 1024
+        cases = ("|" * n, "| a |\n" * (n // 6), "## x\n" * (n // 5), "|---|---|\n" * (n // 10),
+                 "## 8. Money flow and abuse controls\n|" + "$300" * (n // 4),
+                 "## 8. Money flow and abuse controls\n" + "$282.30" * (n // 7), "$1 per 1,000 " * (n // 13),
+                 "-" * n, " " * n, DRAFT + "x " * ((n - len(DRAFT)) // 2), "\ufdfa" * (n // 3))
+        for text in cases:
+            best = None
+            for _ in range(5):
+                t0 = time.process_time()
+                L.check_p0_text(text, COST)
+                dt = (time.process_time() - t0) * 1000.0
+                best = dt if best is None else min(best, dt)
+            self.assertLess(best, 25.0, (text[:12], best))
 
 
 @unittest.skipUnless(os.environ.get("V521_RENDER_DIR"), "real render folder not given (V521_RENDER_DIR)")

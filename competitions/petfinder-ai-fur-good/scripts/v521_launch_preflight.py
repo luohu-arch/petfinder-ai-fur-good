@@ -9,6 +9,13 @@ It reads, and never writes, the v5.2.1 launch surfaces and checks that they agre
                 demo video placeholder and the code commit placeholder, each placeholder exactly once; every line
                 that names v5.3 also says "0 export bytes" (no other export byte count) and none calls it
                 shipped or on.
+  p0            v5.2.2 P0 (Item 560): web/data/cost_summary.json is byte-pinned and its target architecture must
+                reconcile (donors, gross, fees, hosting, net, margin, match); the draft's section 8 is a 5-row money
+                flow and abuse table quoting those figures, labelling the sponsor match [simulated] and naming the
+                three abuse controls (B-1); section 9 maps only to Main, Budget Deployment, Community Engagement and
+                Premium Feature Award, and no non-existent track is named anywhere (I-1); section 7 has the 3-row
+                cost table (GitHub Pages 0, paid CDN 0.0847, cost_summary.json 1.50) and says the margin uses the
+                $1.50 line (I-2).
   card          docs/v521_launch_card.md is byte-pinned; each superseded value follows the word "superseded"
                 (never negated: "not superseded" fails); v5.3 appears only as held back with 0 export bytes
                 and no other export byte count; "Pages /v52/ green" is a hard gate.
@@ -64,10 +71,10 @@ FROZEN_V52 = {
     "web/data/model_weights_v51.json": "bf84f90a4bc824d05e155852c7420daefa850ff3cb8451462ad149305fd6a06d",
 }
 DRAFT_PATH = "writeup/WRITEUP_V521_DRAFT.md"
-DRAFT_SHA = "3a222087eca260460265e558617b5c02b56d381738a50ae20d07e85d04be5ad0"
-DRAFT_WORDS = 1489
+DRAFT_SHA = "c5b0608aeec8b99fcf49fda1d642a9da433493731d3408c625748784a11f055b"
+DRAFT_WORDS = 1490
 CARD_PATH = "docs/v521_launch_card.md"
-CARD_SHA = "96ec8a38931cc35feac0a4d8a013390719283481551465af5bebc08892038845"
+CARD_SHA = "93194a758c44ffd2199618b65f90d23a3a9ea3cf0607f1284fd04e9c4b02bf23"
 RENDERER_PATH = "scripts/v521_render_demo_video.py"
 
 RENDER_FILES = {
@@ -89,9 +96,9 @@ HEADER_VIDEO_LINE = "> Demo video: " + VIDEO_PLACEHOLDER
 
 # Values replaced by this release; on the card each may appear only right after the word "superseded".
 # (The v5.2 Writeup 97dedcfb770a is not superseded in the repository: it stays the v5.2 record.)
-SUPERSEDED = ("ecbeb7cb2e03", "897b10162eab", "1b13d02b16ee", "7f437249da4e")
+SUPERSEDED = ("ecbeb7cb2e03", "897b10162eab", "1b13d02b16ee", "7f437249da4e", "3a222087eca2")
 # Current pins the card must name.
-CARD_CURRENT = ("3a222087eca2", "8e29b8774057", "ecaa5cdbbd94", "254c719f5f0f", "f53d911de353", "f6d686fe0667",
+CARD_CURRENT = ("c5b0608aeec8", "8e29b8774057", "ecaa5cdbbd94", "254c719f5f0f", "f53d911de353", "f6d686fe0667",
                 "bf84f90a4bc8")
 CARD_REQUIRED_PHRASES = ("the v5.2 writeup in the repository (`97dedcfb770a`) is unchanged",
                          "pages /v52/ green", "this is a hard gate", "kokoro-82m (apache-2.0",
@@ -107,6 +114,8 @@ REFUSED_COMMITS = (
     "6c90e0f78778", "50bcb2d7ff40", "18ad8315df0e", "56073de35f3a",
     # Kokoro re-voice commit with an R0 NO-GO
     "fbcc0a9a7945",
+    # v5.2.2 branch base: its Writeup draft (3a222087eca2) is superseded by the P0 successor
+    "50f6e47e07eb",
 )
 # A candidate sharing this many leading hex digits with a refused commit is refused too (git short-hash length).
 REFUSED_PREFIX = 7
@@ -136,6 +145,30 @@ _INVISIBLE = {"Cf", "Cc", "Zl", "Zp"}
 
 MAX_TEXT = 1 << 20
 MAX_QA = 1 << 20
+
+# v5.2.2 P0 (Item 560 B-1, I-1, I-2): the Writeup quotes the frozen cost model, which stays byte-pinned.
+COST_PATH = "web/data/cost_summary.json"
+COST_SHA = "d7289c5fb717443c0f99e3498ada765246574966a0db43c10c9f1bfee8e5b229"
+COST_TARGET_KEY = "static_cached_classical"
+SEC_COST = "7. cost, speed and reproducibility"
+SEC_MONEY = "8. money flow and abuse controls"
+SEC_AWARDS = "9. award map"
+MONEY_ROWS = 5
+# B-1 terms (folded) the money-flow section must carry besides the cost-model numbers.
+MONEY_TERMS = ("existing payment page", "never passes through the app", "sponsor match", "c1-c7", "demo watermark",
+               "no payment fields", "similar-text duplicate flag", "qr", "whatsapp", "no payment payload",
+               "04_anti_abuse_audit.png", "no donation has been processed")
+# I-1: only the real cash awards, in this order; the Premium Feature row names shipped vs simulated scope.
+AWARDS = ("Main", "Budget Deployment", "Community Engagement", "Premium Feature Award")
+PREMIUM_TERMS = ("shipped", "rm_sponsorship", "[simulated]")
+# Tracks that do not exist (and the old prize-track labels); none may appear anywhere in the folded draft.
+BANNED_TRACKS = ("responsible ai", "reproducibility / open", "reproducibility/open", "grand / overall",
+                 "budget / low cost", "community / local impact", "prize-track", "open track")
+# I-2: one cost source, three rows (label term, USD value as written), and the sentence naming the margin driver.
+COST_ROWS = (("github pages", "0"), ("paid cdn", "0.0847"), ("cost_summary.json", "1.50"))
+COST_DRIVER = "the margin in section 8 uses the conservative $1.50 budget line"
+_PER_1000_RE = re.compile(r"\$([0-9][0-9.,]*) per 1,000")
+_TABLE_RULE_RE = re.compile(r"\A\|[ :|-]*\Z")
 
 
 class Unsafe(Exception):
@@ -273,6 +306,178 @@ def _v53_export_problems(fl, i):
         problems.append("line %d names v5.3 without 0 export bytes" % i)
     if any(m.group(1) != "0" for m in EXPORT_NUM_RE.finditer(fl)):
         problems.append("line %d gives v5.3 a non-zero export byte count" % i)
+    return problems
+
+
+def _money(v):
+    """USD as the Writeup writes it: whole dollars without cents ($300), otherwise two decimals ($16.20)."""
+    cents = int(round(v * 100))
+    return "$%d" % (cents // 100) if cents % 100 == 0 else "$%d.%02d" % (cents // 100, cents % 100)
+
+
+def _pct(v):
+    return "%.1f%%" % v
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def cost_facts(cost):
+    """Reconcile the target architecture of cost_summary.json; return (problems, required Writeup tokens,
+    hosting USD per 1,000 MAU or None).
+
+    The arithmetic is re-derived, not trusted: donors = MAU x conversion, gross = donors x average gift,
+    net = gross - fees - hosting, margin = net / gross, and the same with the sponsor match added."""
+    if not isinstance(cost, dict) or not isinstance(cost.get("architectures"), list):
+        return ["cost summary is not an object with architectures"], (), None
+    arch = [a for a in cost["architectures"] if isinstance(a, dict) and a.get("key") == COST_TARGET_KEY]
+    asm = cost.get("assumptions")
+    if len(arch) != 1 or not isinstance(asm, dict):
+        return ["cost summary target architecture or assumptions missing"], (), None
+    a = arch[0]
+    keys = ("mau", "expected_donors", "gross_donations_usd", "donor_payment_processing_usd", "monthly_hosting_usd",
+            "monthly_infra_total_usd", "infra_cost_per_1k_mau_usd", "net_to_shelters_donor_only_usd",
+            "net_margin_donor_only_pct", "break_even_donors_no_match", "sponsor_match_usd",
+            "total_payment_processing_with_match_usd", "net_to_shelters_with_match_usd", "net_margin_with_match_pct")
+    akeys = ("donor_conversion_rate", "avg_donation_usd", "sponsor_match_ratio")
+    if not all(_num(a.get(k)) for k in keys) or not all(_num(asm.get(k)) for k in akeys):
+        return ["cost summary has a missing or non-finite number"], (), None
+    problems = []
+
+    def same(x, y, what):
+        if abs(x - y) > 0.005:
+            problems.append("cost summary does not reconcile: %s" % what)
+
+    gross, fees, infra = a["gross_donations_usd"], a["donor_payment_processing_usd"], a["monthly_infra_total_usd"]
+    same(a["expected_donors"], a["mau"] * asm["donor_conversion_rate"], "donors")
+    same(gross, a["expected_donors"] * asm["avg_donation_usd"], "gross")
+    same(infra, a["monthly_hosting_usd"], "hosting is the whole infra line")
+    same(a["infra_cost_per_1k_mau_usd"], infra * 1000.0 / a["mau"], "cost per 1,000 MAU")
+    same(a["net_to_shelters_donor_only_usd"], gross - fees - infra, "net")
+    same(a["net_margin_donor_only_pct"], round(100.0 * a["net_to_shelters_donor_only_usd"] / gross, 1), "margin")
+    same(a["sponsor_match_usd"], gross * asm["sponsor_match_ratio"], "match")
+    gross_m = gross + a["sponsor_match_usd"]
+    same(a["net_to_shelters_with_match_usd"], gross_m - a["total_payment_processing_with_match_usd"] - infra,
+         "net with match")
+    same(a["net_margin_with_match_pct"], round(100.0 * a["net_to_shelters_with_match_usd"] / gross_m, 1),
+         "margin with match")
+    tokens = ("%d donors" % int(round(a["expected_donors"])), _money(asm["avg_donation_usd"]), _money(gross),
+              _money(fees), _money(infra), _money(a["net_to_shelters_donor_only_usd"]),
+              _pct(a["net_margin_donor_only_pct"]), "break-even at %d donor" % a["break_even_donors_no_match"],
+              "%d%%" % int(round(asm["sponsor_match_ratio"] * 100)), _money(a["net_to_shelters_with_match_usd"]),
+              _pct(a["net_margin_with_match_pct"]))
+    return problems, tokens, a["infra_cost_per_1k_mau_usd"]
+
+
+def _sections(text):
+    """Folded '## ' heading -> raw body (first occurrence wins; later duplicates are reported by the caller)."""
+    out, dup, head, body = {}, [], None, []
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            if head is not None:
+                if head in out:
+                    dup.append(head)
+                else:
+                    out[head] = "\n".join(body)
+            head, body = fold(line[3:]).strip(), []
+        elif head is not None:
+            body.append(line)
+    if head is not None:
+        if head in out:
+            dup.append(head)
+        else:
+            out[head] = "\n".join(body)
+    return out, dup
+
+
+def _table_rows(body):
+    """Body rows of the first Markdown table in a section: cells stripped of spaces and '**'."""
+    rows, started = [], False
+    for line in body.split("\n"):
+        s = line.strip()
+        if s.startswith("|"):
+            started = True
+            if _TABLE_RULE_RE.match(s):
+                continue
+            rows.append([c.strip().strip("*").strip() for c in s.strip("|").split("|")])
+        elif started:
+            break
+    return rows[1:]
+
+
+def _has_token(ftext, token):
+    """token (folded) occurs with no digit glued on its right ($300 is not $3000, 94.1% is not 94.15%)."""
+    t = fold(token)
+    i = ftext.find(t)
+    while i >= 0:
+        j = i + len(t)
+        if j >= len(ftext) or not (ftext[j].isdigit() or (t[-1].isdigit() and ftext[j] in ".,"
+                                                         and j + 1 < len(ftext) and ftext[j + 1].isdigit())):
+            return True
+        i = ftext.find(t, i + 1)
+    return False
+
+
+def check_p0_text(text, cost):
+    """Item 560 P0: B-1 money flow and abuse table, I-1 real award map, I-2 one cost source (empty when clean)."""
+    problems, tokens, per_1k = cost_facts(cost)
+    secs, dup = _sections(text)
+    if dup:
+        problems.append("duplicate section headings: %s" % ", ".join(sorted(set(dup)))[:120])
+    ft = fold(text)
+    for name in BANNED_TRACKS:
+        if name in ft:
+            problems.append("names a track that does not exist: %s" % name)
+    money = secs.get(SEC_MONEY)
+    if money is None:
+        problems.append("section '8. Money flow and abuse controls' missing")
+    else:
+        fm = fold(money)
+        rows = _table_rows(money)
+        if len(rows) != MONEY_ROWS or any(len(r) != 3 for r in rows):
+            problems.append("money flow table must have %d rows of 3 cells" % MONEY_ROWS)
+        for term in MONEY_TERMS:
+            if term not in fm:
+                problems.append("money flow section lacks: %s" % term)
+        if fm.count("[simulated]") < 2:
+            problems.append("money flow must label the sponsor match and the economics [simulated]")
+        match_rows = [r for r in rows if r and "sponsor match" in fold(r[0])]
+        if len(match_rows) != 1 or fold(match_rows[0][-1]) != "[simulated]":
+            problems.append("the sponsor match row must be labelled [simulated]")
+        for tok in tokens:
+            if not _has_token(fm, tok):
+                problems.append("money flow section lacks cost-model figure %s" % tok)
+    awards = secs.get(SEC_AWARDS)
+    if awards is None:
+        problems.append("section '9. Award map' missing")
+    else:
+        rows = _table_rows(awards)
+        if tuple(r[0] if r else "" for r in rows) != AWARDS:
+            problems.append("award map must list exactly: %s" % ", ".join(AWARDS))
+        prem = [fold(" ".join(r[1:])) for r in rows if r and r[0] == AWARDS[-1]]
+        if len(prem) != 1 or any(t not in prem[0] for t in PREMIUM_TERMS):
+            problems.append("Premium Feature row must name shipped scope and the [simulated] match")
+    costs = secs.get(SEC_COST)
+    if costs is None:
+        problems.append("section '7. Cost, speed and reproducibility' missing")
+    else:
+        fc = fold(costs)
+        rows = _table_rows(costs)
+        got = tuple((fold(r[0]), r[1]) for r in rows if len(r) == 2)
+        if len(rows) != len(COST_ROWS) or len(got) != len(COST_ROWS) \
+                or any(k not in g[0] or v != g[1] for (k, v), g in zip(COST_ROWS, got)):
+            problems.append("cost table must have exactly 3 rows: GitHub Pages 0, paid CDN 0.0847, "
+                            "cost_summary.json 1.50")
+        if COST_DRIVER not in fc:
+            problems.append("cost section must say the margin uses the $1.50 budget line")
+        if "cost_summary.json" not in fc:
+            problems.append("cost section must name cost_summary.json as its source")
+        if per_1k is not None and "%.2f" % per_1k != COST_ROWS[2][1]:
+            problems.append("cost table budget line disagrees with the cost model")
+    per_k = sorted(set(m.group(1) for m in _PER_1000_RE.finditer(ft)))
+    if per_k != ["0.0847"]:
+        problems.append("per-1,000 dollar figures must be the paid CDN line only, got %s" % per_k[:6])
     return problems
 
 
@@ -569,6 +774,18 @@ def run_preflight(args):
         _check(checks, "draft:text", not probs, probs or "ok")
         words = count_words(text)
         _check(checks, "draft:words", words == DRAFT_WORDS and words <= 1500, words)
+    cost_bytes = _read_regular(os.path.join(root, COST_PATH), MAX_TEXT)
+    _n, cost_sha = sha256_file(os.path.join(root, COST_PATH))
+    _check(checks, "cost:sha", cost_sha == COST_SHA, (cost_sha or "missing")[:12])
+    try:
+        cost = load_qa_json(cost_bytes) if cost_bytes is not None else None
+    except (ValueError, RecursionError):
+        cost = None
+    if draft_bytes is None or cost is None:
+        _check(checks, "draft:p0", False, "draft or cost summary unreadable")
+    else:
+        probs = check_p0_text(draft_bytes.decode("utf-8", "replace"), cost)
+        _check(checks, "draft:p0", not probs, probs or "ok")
     card_bytes = _read_regular(os.path.join(root, CARD_PATH), MAX_TEXT)
     _n, card_sha = sha256_file(os.path.join(root, CARD_PATH))
     _check(checks, "card:sha", card_sha == CARD_SHA, (card_sha or "missing")[:12])
@@ -623,6 +840,8 @@ def pins():
         "frozen_v52": {k: v[:12] for k, v in sorted(FROZEN_V52.items())},
         "draft": {"path": DRAFT_PATH, "sha12": DRAFT_SHA[:12], "words": DRAFT_WORDS},
         "card": {"path": CARD_PATH, "sha12": CARD_SHA[:12]},
+        "cost_summary": {"path": COST_PATH, "sha12": COST_SHA[:12]},
+        "p0": {"money_rows": MONEY_ROWS, "awards": list(AWARDS), "cost_rows": [list(r) for r in COST_ROWS]},
         "render": {k: {"bytes": v[0], "sha12": v[1][:12]} for k, v in sorted(RENDER_FILES.items())},
         "manifest_sha12": MANIFEST12,
         "superseded": list(SUPERSEDED),

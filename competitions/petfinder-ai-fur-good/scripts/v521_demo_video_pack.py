@@ -30,8 +30,10 @@ Source of truth: the single ```json block in docs/v521_demo_video_script.md
   urls               every "://" in the script is one of the two https links of the Writeup draft (more than 50 fails);
                      no other scheme (javascript, vbscript, file, data, blob, mailto, ftp, also split by spaces) and no
                      protocol-relative "//"; the title and the rendered SRT and manifest carry no other link either.
-  writeup            WRITEUP_V521_DRAFT.md: pinned SHA-256, exactly 1,489 words (at most 1,500), and the word-level
-                     diff from the launched v5.2 Writeup is at most 1,500 words (exact value pinned).
+  writeup            WRITEUP_V521_DRAFT.md: pinned SHA-256, exactly 1,490 words (at most 1,500), and the word-level
+                     diff from the launched v5.2 Writeup is at most 1,500 words (exact value pinned). The draft is the
+                     v5.2.2 P0 successor (money flow, award map, one cost source); the release manifest still records
+                     the render-time draft (RENDER_RECORD_*), because the frozen renderer and render QA pin it.
   frozen             the v5.2 launch surface (web/ 46-file tree, Writeup, launch card, preflight, bundle 249,087 B)
                      and the v5.2.1 files (poster, Writeup draft, judge-leap verifier, walkthrough, tests)
                      are byte-pinned.
@@ -102,7 +104,7 @@ MAX_CSV_BYTES = 64 * 1024 * 1024
 REDOS_LIMIT_MS = 40.0
 MAX_WORDS = 1500
 
-WRITEUP_WORDS = 1489
+WRITEUP_WORDS = 1490
 
 REQUIRED_CHAPTERS = ("title", "hook", "live_scoring", "poster", "edge_photo", "held_back", "cost_ledger",
                      "judge_leap", "pilot", "close")
@@ -161,7 +163,9 @@ FROZEN_V52 = {
     "scripts/v52_launch_preflight.py": "dee3abfa5cddbf7d986ae457c8e1b47edb6f201ee4b31bba9f72aa2dc1cc7306",
     "web/data/model_weights_v51.json": "bf84f90a4bc824d05e155852c7420daefa850ff3cb8451462ad149305fd6a06d",
 }
-FROZEN_V521 = {
+# Render-time record (the v5.2.1 Kokoro render, manifest f6d686fe0667): the release manifest keeps these values
+# byte for byte, because the frozen renderer (EXPECT_MANIFEST12) and the render QA JSON pin that manifest.
+RENDER_RECORD_V521 = {
     "src/web_v521/poster_v521.js": "4eafb787a6892044e13f3af6780ef3c11916070d05ff7a06849dd318406656f5",
     "writeup/WRITEUP_V521_DRAFT.md": "3a222087eca260460265e558617b5c02b56d381738a50ae20d07e85d04be5ad0",
     "scripts/v521_judge_leap_verify.py": "4301a02d781dfc4acf0f24c2e20fa71554162231701c824d62065f47b0fe13e1",
@@ -169,6 +173,15 @@ FROZEN_V521 = {
     "tests/test_v521_judge_leap.py": "4eeb50911cd3d7cff519e39097c29cf43d15a49c1e9da02401cb8dac6d970c2a",
     "tests/test_v521_poster.mjs": "776706dd35bd17a9f3369c1733b60f00987a00450fa464960a148799c99add45",
 }
+RENDER_RECORD_WRITEUP = {"words": 1489, "diff_words": 1039}
+# Current pins: the v5.2.2 P0 Writeup successor (Item 560 B-1/I-1/I-2) and the verifier pins it bumps. The video
+# does not narrate the changed text; numbers_sourced and metric_pins still check the video against this draft.
+FROZEN_V521 = dict(RENDER_RECORD_V521)
+FROZEN_V521.update({
+    "writeup/WRITEUP_V521_DRAFT.md": "c5b0608aeec8b99fcf49fda1d642a9da433493731d3408c625748784a11f055b",
+    "scripts/v521_judge_leap_verify.py": "54f0ce5d0d852118629a3e87706979da7e74d2d08d0219c2389bf584abcc0005",
+    "tests/test_v521_judge_leap.py": "558d9534a50852e7426b869c7216806ebf6342e2ac0bb368322171e5c6a32a31",
+})
 BUNDLE_REL = "web/data/model_weights_v51.json"
 BUNDLE_BYTES = 249087
 WEB_TREE_FILES = 46
@@ -822,7 +835,7 @@ def writeup_diff_words(old, new):
     return n
 
 
-WRITEUP_DIFF_WORDS = 1039
+WRITEUP_DIFF_WORDS = 1470
 
 
 def check_writeup(sources, digests):
@@ -1067,11 +1080,11 @@ def build_manifest(script, srt, digests, writeup_info, tree):
         "release_pack": {
             "script": {"path": SCRIPT_REL, "sha256": digests[SCRIPT_REL]},
             "frozen_v52": {k: FROZEN_V52[k] for k in sorted(FROZEN_V52)},
-            "frozen_v521": {k: FROZEN_V521[k] for k in sorted(FROZEN_V521)},
+            "frozen_v521": {k: RENDER_RECORD_V521[k] for k in sorted(RENDER_RECORD_V521)},
             "bundle_bytes": BUNDLE_BYTES,
             "web_tree": {"files": tree["files"], "sha256": tree["digest"]},
-            "writeup_v521": {"words": writeup_info["words"], "diff_words_from_v52": writeup_info["diff_words"],
-                             "max_words": MAX_WORDS},
+            "writeup_v521": {"words": RENDER_RECORD_WRITEUP["words"],
+                             "diff_words_from_v52": RENDER_RECORD_WRITEUP["diff_words"], "max_words": MAX_WORDS},
             "video_binary_committed": False,
         },
     }
