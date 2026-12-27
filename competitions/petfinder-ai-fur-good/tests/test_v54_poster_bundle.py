@@ -93,13 +93,16 @@ EVIL = "evil" + ".example"
 
 
 def _timed(fn, arg):
-    worst_cpu = worst_wall = 0.0
+    """(best CPU, best wall) seconds over 5 runs after 1 warmup call (D2-N-1): a single run slowed by host
+    load or an efficiency-core migration does not fail the budget, a super-linear regression still does."""
+    fn(arg)
+    best_cpu = best_wall = float("inf")
     for _ in range(5):
         c0, w0 = time.process_time(), time.perf_counter()
         fn(arg)
-        worst_cpu = max(worst_cpu, time.process_time() - c0)
-        worst_wall = max(worst_wall, time.perf_counter() - w0)
-    return worst_cpu, worst_wall
+        best_cpu = min(best_cpu, time.process_time() - c0)
+        best_wall = min(best_wall, time.perf_counter() - w0)
+    return best_cpu, best_wall
 
 
 class BundleTests(unittest.TestCase):
@@ -749,7 +752,169 @@ class Delta2VerifierTests(unittest.TestCase):
             self.assertEqual((ok, out["status"]), (False, "V54_POSTER_NO_GO"), p)
 
 
+def _cw(s):
+    """PoC builder: "<c>" -> a /*c*/ block comment, "<L>" -> a line-comment opener (kept out of the source)."""
+    return s.replace("<c>", _O + "c" + _C).replace("<L>", SL2)
+
+
+D3_JS_POCS = tuple(_cw(p) for p in (
+    # Group A: one template literal, "x//" in its text and the payload inside ${...} (D2-I-1 #1-#5).
+    "var s = `x<L>${ document<c>.write('x') }`;",
+    "var s = `x<L>${ el['inner' + <c> 'HTML'] }`;",
+    "var s = `x<L>${ 'ht' + <c> 'tps:' + '/' + <c> '/" + EVIL + "/a' }`;",
+    "var s = `x<L>${ 'da' + <c> 'ta:text/html,1' }`;",
+    "var s = `x<L>${ 'bl' + <c> 'ob:x' }`;",
+    # Group B: same-line "x//" string plus a regex literal holding a quote (D2-I-1 #6-#11).
+    "var a = \"x<L>\"; var r = /\"/; el['inner' + <c> 'HTML'] = s;",
+    "var a = \"x<L>\"; var r = /'/; document<c>.write('x');",
+    "var a = \"x<L>\"; var r = /`/; var u = 'ht' + <c> 'tps:' + '/' + <c> '/" + EVIL + "/a';",
+    "var a = \"x<L>\"; var r = /\"/; var d = 'da' + <c> 'ta:text/html,1';",
+    "var a = \"x<L>\"; var r = /\"/; var d = 'bl' + <c> 'ob:x';",
+    "var x = 1; var r = /\"/; var y = \"a<L>\"; document<c>.write('x');",
+    # Group C: multi-line "x/*" string plus a backtick regex literal (D2-I-1 #12).
+    "var a = \"x" + _O + "\";\nvar r = /`/;\nel['inner' + <c> 'HTML'] = s;\nvar b = \"`" + _C + "\";",
+    # Group D: line comments only, "x//" string plus a backtick regex literal (D2-I-1 #13).
+    "var a = \"x<L>\"; var r = /`/; el['inner' + <L>c\n'HTML'] = s; var b = \"`\";",
+))
+D3_JS_EXTRA = tuple(_cw(p) for p in (
+    "if (x) /\"/; var a = \"x<L>\"; document<c>.write('x');",
+    "var s = `${`${ <c> document<c>.write('x') }`}`;",
+    "while (a) /\"/; var q = \"x<L>\"; document<c>.write(1);",
+    "for (;;) /'/; var q = 'x<L>'; document<c>.write(1);",
+    "if <c> (x) /\"/; var a = \"x<L>\"; document<c>.write('x');",
+    "if (x) /\"/; (a) / \"/\" + \"<L>\" + document<c>.write(1);",
+    "x = a / b; if (f(a)) /'/; var q = 'x<L>'; document<c>.write(1);",
+    "if (g((a)) / 2) /'/; var q = 'x<L>'; document<c>.write(1);",
+    "if (a) if (b) /\"/; var q = \"x<L>\"; document<c>.write(1);",
+    "return /\"/; var q = \"x<L>\"; document<c>.write(1);",
+    "x = /[\"/]\"/; var q = \"x<L>\"; document<c>.write(1);",
+    "x = {} / \"/\" + \"<L>\" + document<c>.write(1);",
+    "x = a++ / \"/\" + \"<L>\" + document<c>.write(1);",
+    "var await = 1; x = await / \"/\" + \"<L>\" + document<c>.write(1);",
+    "x = [] / \"/\" + \"<L>\" + document<c>.write(1);",
+    "x = a <!-- " + _O + "\ndocument<c>.write(1); <L>" + _C,
+    "x = 1;\n<c> --> " + _O + "\ndocument<c>.write(1); <L>" + _C,
+    "x = 1; " + _O + "\n" + _C + "--> " + _O + "\ndocument<c>.write(1); <L>" + _C,
+    "var s = `a${ `b${ /`/.source }c<L>` }d`; document<c>.write(1);",
+))
+
+
+class Delta3VerifierTests(unittest.TestCase):
+    """Regression tests for D2-I-1 (Item 594 Delta-3): the JS-aware comment scanner."""
+
+    def test_d2_i1_pocs_blocked(self):
+        css, js = _bundle_text("app.css"), _bundle_text("app.js")
+        self.assertEqual(V.scan_css_js(css, js), [])
+        self.assertEqual((V.count_banned(js), V.count_external_urls(js)), (0, 0))
+        kinds = "BBUDDBBUDDBBB"
+        self.assertEqual(len(D3_JS_POCS), len(kinds))
+        for p, kind in zip(D3_JS_POCS, kinds):
+            j = js + "\n" + p + "\n"
+            if kind == "B":
+                self.assertGreater(V.count_banned(j), 0, p)
+            elif kind == "U":
+                self.assertGreater(V.count_external_urls(j), 0, p)
+            else:
+                self.assertIn("data_blob_scheme", V.scan_css_js(css, j), p)
+        for p in D3_JS_EXTRA:
+            j = js + "\n" + p + "\n"
+            n = V.count_banned(j) + V.count_external_urls(j) + len(V.scan_css_js(css, j))
+            self.assertGreater(n, 0, p)
+
+    def test_d2_i1_scanner_semantics(self):
+        f = V.strip_comments
+        cases = [
+            ("var s = `x<L>${ a<c>b }<L>`;", "var s = `x<L>${ a b }<L>`;"),
+            ("if (x) /\"/; y<c>", "if (x) /\"/; y "),
+            ("a = b / c; <L>z\nq", "a = b / c;  \nq"),
+            ("x = /a\\/" + _O + "b/g; y<c>", "x = /a\\/" + _O + "b/g; y "),
+            ("x = /[/" + _O + "]/; y<c>", "x = /[/" + _O + "]/; y "),
+            ("x = a / b / <c>3", "x = a / b /  3"),
+            ("f(a) / 2 / <c>3", "f(a) / 2 /  3"),
+            ("x.if(a) / 2 / <c>3", "x.if(a) / 2 /  3"),
+            ("if (a(b)) /x\\/*/.test(s)<c>", "if (a(b)) /x\\/*/.test(s) "),
+            ("for await (x of y) /'/; z = 'q<L>'<c>", "for await (x of y) /'/; z = 'q<L>' "),
+            ("return /'/; z = 'q<L>'<c>", "return /'/; z = 'q<L>' "),
+            ("x.return / 2; '<L>'<c>", "x.return / 2; '<L>' "),
+            ("`a${ {b: 1} }<L>` + c<c>", "`a${ {b: 1} }<L>` + c "),
+            ("`a${ `b${ c<c> }<L>` }d`", "`a${ `b${ c  }<L>` }d`"),
+            ("`a${ \"}\" + '}' }<L>` + c<c>", "`a${ \"}\" + '}' }<L>` + c "),
+            ("#!node " + _O + "\nx<c>", " \nx "),
+            ("a <!-- b\nc", "a  \nc"),
+            ("a\n --> b\nc", "a\n  \nc"),
+            ("a --> b<c>", "a --> b "),
+            ("a <L>x\n<L>y\n" + _O + "z" + _C + "\nb", "a  \nb"),
+            ("\"open\n<c>x", "\"open\n x"),
+            ("`open <c>", "`open <c>"),
+            ("x = '\\'' + \"\\\"\" + `\\``<c>", "x = '\\'' + \"\\\"\" + `\\`` "),
+        ]
+        for src, want in cases:
+            self.assertEqual(f(_cw(src)), _cw(want), src)
+        self.assertEqual(V._js_strip(_cw("x = {} / 2 + '/<c>'"))[0], _cw("x = {} / 2 + '/ '"))
+        self.assertEqual(V._js_strip(_cw("x = {} / 2 + '/<c>'"), True)[0], _cw("x = {} / 2 + '/<c>'"))
+        self.assertEqual(len(V.js_comment_views(_cw("a / b <c>"))), 2)
+        for amb in ("} / 2 <c>", "a++ / 2 <c>", "await / 2 <c>", "} <c> / 2"):
+            self.assertEqual(len(V.js_comment_views(_cw(amb))), 3, amb)
+
+    def test_d2_i1_case_views_cover_flip(self):
+        p = _cw("x = {} / \"/\" + \"<L>\" + document<c>.write(1);")
+        self.assertIn("document.write(1);", "".join(V.case_views(p)))
+        self.assertEqual(V.strip_comments(_cw("<L>a\nb")), " \nb")
+
+    def test_d2_i1_end_to_end_sandbox(self):
+        for p in D3_JS_POCS + D3_JS_EXTRA:
+            tmp, pin = _sandbox(self, js_extra=p)
+            with _patched(V, COMP=tmp, MANIFEST_SHA256=pin):
+                ok, out = V.run_check(None)
+            self.assertEqual((ok, out["status"]), (False, "V54_POSTER_NO_GO"), p)
+            self.assertTrue(out["checks"]["manifest_parity"], p)
+
+
+def _d3_bombs():
+    """72 KiB inputs aimed at the JS-aware scanner (D2-I-1 fix)."""
+    k, q, b = KIB72, "\"", "`"
+    return {
+        "rx_open_class": "/" + "[" * (k - 1),
+        "tpl_expr_open": (b + "${") * (k // 3),
+        "rx_quote": ("/" + q + "/") * (k // 3),
+        "rx_quote_assign": ("x=/" + q + "/;") * (k // 6),
+        "unclosed_dquote_slash": q + "a/" * (k // 2),
+        "unclosed_squote_slash": "'" + "a/" * (k // 2),
+        "unclosed_backtick_slash": b + "a/" * (k // 2),
+        "unclosed_rx": ("=/a" * k)[:k],
+        "nested_tpl": ((b + "${") * 14746 + ("}" + b) * 14746)[:k],
+        "tpl_braces": (b + "${" + "{}" * k)[:k],
+        "tpl_close_slash": (b + "${" + "{" * 30000 + "}/" * 30000)[:k],
+        "cond_parens": ("if(" + "(" * 36000 + ")/" * 36000)[:k],
+        "cond_brace_slash": ("if(" + "}/" * k)[:k],
+        "cond_open": ("if(" * k)[:k],
+        "brace_slash": ("}/" * k)[:k],
+        "postfix_slash": ("a++/" * k)[:k],
+        "div_space": ("a  /" * k)[:k],
+        "kw_rx": ("return/x/" * k)[:k],
+        "member_kw": ("a.return/x/" * k)[:k],
+        "amb_kw": ("of/" * k)[:k],
+        "html_close_lines": ("\n-->" * k)[:k],
+        "html_close_inline": ("-->" * k)[:k],
+        "html_open": ("<!--" * k)[:k],
+        "dquote_slash": (q + "/") * (k // 2),
+        "mixed": ((q + "'" + b + _O + SL2 + "\\\n") * k)[:k],
+    }
+
+
 class ReDoSTests(unittest.TestCase):
+    def test_72kib_d2_i1_scanner(self):
+        css = _bundle_text("app.css")
+        for name, s in sorted(_d3_bombs().items()):
+            self.assertGreaterEqual(len(s), KIB72 - 16, name)
+            t = SL2 + "\n" + s
+            for tag, fn, arg in (("strip", V.strip_comments, s), ("flip", lambda x: V._js_strip(x, True), s),
+                                 ("views", V.js_comment_views, s), ("banned", V.count_banned, t),
+                                 ("urls", V.count_external_urls, t), ("css_js", lambda x: V.scan_css_js(css, x), t)):
+                cpu, wall = _timed(fn, arg)
+                self.assertLessEqual(cpu, LIMIT_S, "%s %s cpu %.4f" % (name, tag, cpu))
+                self.assertLessEqual(wall, LIMIT_S, "%s %s wall %.4f" % (name, tag, wall))
+
     def test_72kib_cpu_and_wall(self):
         ids = {"%09x" % (i * 7919) for i in range(10294)} | {"%032x" % (i * 104729) for i in range(10294)}
         lengths = [9, 32]

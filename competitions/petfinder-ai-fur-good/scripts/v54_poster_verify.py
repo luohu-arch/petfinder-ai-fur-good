@@ -141,13 +141,92 @@ _STYLE_ATTR_RE = re.compile(r"[\s/\"']style\s*=", re.I)
 _JS_ESC_RE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f]{1,6})\})")
 _CSS_ESC_RE = re.compile(r"\\([0-9A-Fa-f]{1,6})[ \t\f]?")
 _FOLD_RE = re.compile(r"['\"`]\+['\"`]")
-# Group 1: a JS double-quoted, single-quoted or backtick literal (backslash escapes, unterminated allowed),
-# matched before any comment so that "x//" or "x/*" inside a literal never opens a comment. Every branch is an
-# unrolled loop over disjoint character classes, so the whole pass stays linear-time.
-_COMMENT_RE = re.compile(r'("[^"\\\n]*(?:\\[\s\S][^"\\\n]*)*"?'
-                         r"|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'?"
-                         r"|`[^`\\]*(?:\\[\s\S][^`\\]*)*`?)"
-                         r"|/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)")
+# JS-aware comment scanner (see _js_strip). One step = an optional code chunk (group 1), then one token:
+# comment (2: line, block or Annex-B "<!--"), unterminated quoted string (3), backtick (4), slash (5), an
+# opening parenthesis (6: either a chain of one-line parenthesised groups free of nested parens, slashes,
+# braces and literals other than one-line quoted strings, joined by ";" and if/for/while/with keywords, plus
+# an optional slash, or a bare "(" plus any directly following "(" or keyword-introduced "(" openers), a run
+# of ")" (7, inside a condition; ")"-runs joined by divisions) or "}" (8, inside a template expression; with
+# the flipped reading also "}"-runs joined by divisions) plus an optional slash, "-->" (9) or
+# any other character (10). A chunk holds code, terminated quoted strings and ${}-free template literals;
+# inside it "(" is admitted only when it cannot open an if/for/while/with/for-await condition, "/" only as an
+# unambiguous division (after an identifier, number, literal, ")" or "]" that does not end a keyword,
+# optionally across whitespace) and a regex literal only after an operator or a regex-preceding keyword.
+# Every element starts with its own character class (checked first by a lookahead) and every loop is unrolled
+# over disjoint classes, so each step is linear and never backtracks into the chunk; the step regex is chosen
+# by (ambiguity flip, inside a condition, inside a template expression).
+_JS_CMT = r"/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)|<!--[^\n]*"
+_JS_STR = r"\"[^\"\\\n]*(?:\\[\s\S][^\"\\\n]*)*\"|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'"
+_JS_TPL0 = r"`[^`\\$]*(?:(?:\\[\s\S]|\$(?!\{))[^`\\$]*)*`"
+_JS_STR1 = r"\"[^\"\\\n]*(?:\\[^\n][^\"\\\n]*)*\"|'[^'\\\n]*(?:\\[^\n][^'\\\n]*)*'"
+_JS_SIMPLE = r"\([^()\"'`/\\{}<\n]*(?:(?:<(?!!--)|" + _JS_STR1 + r")[^()\"'`/\\{}<\n]*)*\)"
+_JS_CKW = r"(?:if|for|while|with)\s*"
+_JS_SEP = r"(?:[^()\"'`/\\{}<\-\n]*[^()\"'`/\\{}<\-\n\w$.#])?"
+_JS_TOKEN = (r"(?:(" + _JS_CMT + r")"
+             r"|(\"[^\"\\\n]*(?:\\[\s\S][^\"\\\n]*)*\"?|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'?)"
+             r"|(`)|(/)"
+             r"|(" + _JS_SIMPLE + r"(?:[\s;]*" + _JS_CKW + _JS_SIMPLE + r")*(?:\s*/(?![/*]))?"
+             r"|\((?:\s*\(|" + _JS_SEP + _JS_CKW + r"\()*)"
+             r"|(\)+(?:\s*/(?![/*])\s*\)+)*(?:\s*/(?![/*]))?)|(<RB>(?:\s*/(?![/*]))?)|(-->)|\Z|([\s\S]))")
+_JS_COND_GUARD = r"(?<!\b(?:if))(?<!\b(?:for))(?<!\b(?:with))(?<!\bwhile)(?<!\bawait)"
+_JS_GUARDED_PAREN = r"(?=\()(?<!\s)(?<!/)" + _JS_COND_GUARD + r"\("
+# Inside a chunk only: whitespace then "(" (the character before the whitespace is chunk code, never a comment).
+_JS_GUARDED_WS_PAREN = r"(?=\s+\()" + _JS_COND_GUARD + r"\s+\("
+_JS_RX_KW = ("return", "typeof", "instanceof", "in", "new", "delete", "void", "throw", "case", "do", "else")
+_JS_AMB_KW = ("of", "yield", "await")
+
+
+def _js_rx_body(excl=""):
+    """Regex literal up to (not including) its closing slash; excl lists characters the body may not hold."""
+    return (r"/(?![/*])[^/\\\[\n%s]*(?:(?:\\[^\n%s]|\[[^\]\\\n%s]*(?:\\[^\n%s][^\]\\\n%s]*)*\]?)[^/\\\[\n%s]*)*" %
+            ((excl,) * 6))
+
+
+def _js_kw_guard(words):
+    """Negative lookbehinds (one per word length) rejecting a position right after any of the keywords."""
+    by_len = {}
+    for w in words:
+        by_len.setdefault(len(w), []).append(w)
+    return "".join(r"(?<!\b(?:%s))" % "|".join(sorted(ws)) for _, ws in sorted(by_len.items()))
+
+
+def _js_step(flip, in_cond, in_tpl):
+    p = r"[^\"'`/(<\-\s" + (r")" if in_cond else "") + (r"{}" if in_tpl else "") + r"]"
+    kws = _JS_RX_KW if flip else _JS_RX_KW + _JS_AMB_KW
+    first = [p + "+", _JS_STR, _JS_TPL0, _JS_GUARDED_PAREN, r"<(?!!--)", r"-(?!->)"]
+    if in_tpl:
+        # A one-line brace group free of nested braces and literals (its "{" and "}" cancel in the count),
+        # else a lone "{" (counted).
+        first += [r"\{[^{}\"'`/\\<\-\n]*\}", r"\{"]
+    nxt = r"(?:%s|%s|%s|<(?!!--)|-(?!->)%s)" % (p, _JS_STR, _JS_TPL0, r"|\{" if in_tpl else "")
+    div = (r"(?=\s*/(?![/*]))(?:(?<=[A-Za-z0-9_$\])\]\"'`%s])%s%s)\s*/" %
+           ("}" if flip else "", _js_kw_guard(kws), "" if flip else r"|(?<=\+\+|--)"))
+    els = first + [_JS_GUARDED_WS_PAREN, div, r"\s+(?=%s)" % nxt]
+    # Inside a condition / template expression the chunk is counted for "(" / "{}" after removing its quoted
+    # and template literals, so an in-chunk regex literal may not hold those characters or any quote.
+    excl = ("\"'`" if (in_cond or in_tpl) else "") + ("(" if in_cond else "") + ("{}" if in_tpl else "")
+    after_kw = "|".join(r"(?<=%s)(?<![\w$.#]%s)" % (w, w) for w in kws)
+    els.append(r"(?=\s*/)(?:(?<=[=(,:;!&|?{\[~^%%*<>+\-%s])|%s)\s*%s/[A-Za-z]*(?=\s*%s)" %
+               ("" if flip else "}", after_kw, _js_rx_body(excl), nxt))
+    chunk = r"(\s*(?:%s)(?:%s)*)?\s*" % ("|".join(first), "|".join(els))
+    # Under the flipped reading a "/" after "}" is a division, so "}/}/}" chains are one token.
+    rb = r"\}+(?:\s*/(?![/*])\s*\}+)*" if flip else r"\}+"
+    return re.compile(chunk + _JS_TOKEN.replace("<RB>", rb)).match
+
+
+_JS_STEPS = tuple(((_js_step(f, False, False), _js_step(f, False, True)),
+                   (_js_step(f, True, False), _js_step(f, True, True))) for f in (False, True))
+_JS_TPL_STEP = re.compile(r"[^`\\$]*(?:(?:\\[\s\S]|\$(?!\{))[^`\\$]*)*(?:(`)|(\$\{)|\\?\Z)").match
+_JS_RX_LIT = re.compile(_js_rx_body() + r"/?[A-Za-z]*").match
+_JS_CMT_RUN = re.compile(r"(?:\s*(?:" + _JS_CMT + r")|[ \t]*\n\s*-->[^\n]*)*").match
+_JS_CKW_PAREN_RE = re.compile(r"(?<![\w$.#])(?:if|for|while|with)\s*\(")
+_JS_NOT_OPEN_RE = re.compile(r"[^({]+")
+_JS_LIT_RE = re.compile(_JS_STR + "|" + _JS_TPL0)
+_JS_AMB_RE = re.compile(r"(?:\}|\+\+|--|(?<![\w$.#])(?:of|yield|await))\s*/(?![/*])")
+_JS_IDCH = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$"
+_JS_COND = frozenset(("if", "for", "while", "with"))
+_JS_RX_KW_SET = frozenset(_JS_RX_KW)
+_JS_AMB_KW_SET = frozenset(_JS_AMB_KW)
 # Literal-unaware variant, kept as an extra view (defence in depth against literal-tracking desync).
 _NAIVE_COMMENT_RE = re.compile(r"/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)")
 _ENT_RE = re.compile(r"&#(?:[xX]([0-9A-Fa-f]{1,6})|([0-9]{1,7}));?")
@@ -281,15 +360,231 @@ def decoded_view(text):
     return _NAMED_RE.sub(lambda m: _NAMED_ENT[m.group(0)], t)
 
 
-def _keep_literal(m):
-    return m.group(1) or " "
+_OP, _VAL, _RUN, _AMB_OP, _AMB_VAL = 0, 1, 2, 3, 4
+
+
+def _js_tail_word(text, s, e):
+    """(trailing identifier word of text[s:e], whether it is a member/private name: preceded by '.' or '#')."""
+    r = text[s:e]
+    head = r.rstrip(_JS_IDCH)
+    return r[len(head):], head.rstrip().endswith((".", "#"))
+
+
+def _js_run_state(text, s, e):
+    """Whether a "/" right after the code chunk text[s:e] starts a regex literal (_OP), is a division (_VAL)
+    or is ambiguous (_AMB_OP: after "}" or of/yield/await, regex by default; _AMB_VAL: after ++/--, division
+    by default)."""
+    c = text[e - 1]
+    if c in _JS_IDCH:
+        word, member = _js_tail_word(text, s, e)
+        if member:
+            return _VAL
+        if word in _JS_RX_KW_SET:
+            return _OP
+        return _AMB_OP if word in _JS_AMB_KW_SET else _VAL
+    if c in "])\"'`" or c > "\x7f":
+        return _VAL
+    if (c == "+" or c == "-") and e - 2 >= s and text[e - 2] == c:
+        return _AMB_VAL
+    if c == "}":
+        return _AMB_OP
+    if c == "." and e - 2 >= s and "0" <= text[e - 2] <= "9":
+        return _VAL
+    return _OP
+
+
+def _js_is_cond(text, ps, pe):
+    """Whether a "(" right after the code chunk text[ps:pe] opens an if/for/while/with/for-await condition."""
+    if not text.endswith(("if", "for", "while", "with", "await"), ps, pe):
+        return False
+    word, member = _js_tail_word(text, ps, pe)
+    if member:
+        return False
+    if word in _JS_COND:
+        return True
+    if word != "await":
+        return False
+    head = text[ps:pe - 5].rstrip()
+    return head.endswith("for") and head[:-3].rstrip(_JS_IDCH) == head[:-3] and not head[:-3].rstrip().endswith(
+        (".", "#"))
+
+
+def _js_strip(text, flip=False):
+    """(text with every JS comment run replaced by one space, number of ambiguous slash decisions).
+
+    Single left-to-right pass: strings ('...' / "..." with escapes, ending at an unescaped newline), template
+    literals (text kept verbatim; ${...} expressions scanned as code on a brace-depth stack, so templates nest),
+    regex literals (with [...] classes) and comments (line, block (an unclosed one runs to the end), Annex-B
+    "<!--" and line-start "-->", a leading "#!" line). A "/" that is not a comment is a regex literal or a
+    division according to the last significant token, with if/for/while/with/for-await condition parentheses
+    tracked so that "if (x) /re/" is a regex. The ambiguous cases ("}", ++/--, of/yield/await) follow the
+    default reading, or the opposite one with flip=True; js_comment_views adds the flipped view when needed."""
+    if "/" not in text and "<!--" not in text and "-->" not in text:
+        return text, 0
+    out = []
+    keep = pos = amb = depth = bd = lce = 0
+    if text.startswith("#!"):
+        nl = text.find("\n")
+        pos = keep = lce = len(text) if nl < 0 else nl
+        out.append(" ")
+    prev, ps, pe = _OP, 0, 0
+    cond, tstack = [], []
+    steps = _JS_STEPS[1 if flip else 0]
+    while True:
+        m = steps[1 if cond else 0][1 if tstack else 0](text, pos)
+        k = m.lastindex
+        pos = m.end()
+        if k is None:
+            break
+        if m.start(1) >= 0:
+            ps, pe = m.span(1)
+            prev, lce = _RUN, pe
+            if cond or tstack:
+                seg = text[ps:pe]
+                if "\"" in seg or "'" in seg or "`" in seg:
+                    seg = _JS_LIT_RE.sub("", seg)
+                depth += seg.count("(")
+                bd += seg.count("{") - seg.count("}")
+            if k == 1:
+                break
+        if k == 2 or k == 9:
+            cs = m.start(k)
+            if k == 9:
+                if lce and text.find("\n", lce, cs) < 0:
+                    prev, lce = _OP, pos
+                    continue
+                nl = text.find("\n", pos)
+                pos = len(text) if nl < 0 else nl
+            pos = _JS_CMT_RUN(text, pos).end()
+            out.append(text[keep:cs])
+            out.append(" ")
+            keep = pos
+            continue
+        if k == 3:
+            prev = _VAL
+        elif k == 5:
+            st = _js_run_state(text, ps, pe) if prev == _RUN else prev
+            if st >= _AMB_OP:
+                amb += 1
+                rx = (st == _AMB_OP) != flip
+            else:
+                rx = st == _OP
+            if rx:
+                pos = _JS_RX_LIT(text, pos - 1).end()
+                prev = _VAL
+            else:
+                prev = _OP
+        elif k == 6:
+            s6, e6 = m.span(6)
+            is_cond = prev == _RUN and _js_is_cond(text, ps, pe)
+            last = text[e6 - 1]
+            if last == "(":
+                if not cond:
+                    depth = 0
+                depth += 1
+                if is_cond:
+                    cond.append(depth)
+                if e6 - s6 > 1:
+                    # Later openers in order: "{" marks a keyword-introduced (condition) one, "(" a plain one.
+                    seq = _JS_NOT_OPEN_RE.sub("", _JS_CKW_PAREN_RE.sub("{", text[s6 + 1:e6]))
+                    cond.extend(compress(range(depth + 1, depth + 1 + len(seq)), map("{".__eq__, seq)))
+                    depth += len(seq)
+                prev = _OP
+            else:
+                closed = is_cond or text.count("(", s6, e6) > 1
+                if last != "/":
+                    prev = _OP if closed else _VAL
+                elif closed:
+                    pos = _JS_RX_LIT(text, e6 - 1).end()
+                    prev = _VAL
+                else:
+                    prev = _OP
+        elif k == 7:
+            s7, e7 = m.span(7)
+            n = text.count(")", s7, e7)
+            if depth - n >= cond[-1]:
+                # No condition closes inside this run: its slashes are all divisions.
+                depth -= n
+                prev = _OP if text[e7 - 1] == "/" else _VAL
+            else:
+                # The need-th ")" closes the innermost condition; resume right after it.
+                need = depth - cond[-1] + 1
+                pos = s7 + need
+                if text.find("/", s7, e7) >= 0:
+                    pos = s7
+                    for _ in range(need):
+                        pos = text.find(")", pos, e7) + 1
+                depth = cond.pop() - 1
+                prev = _OP
+        elif k == 8:
+            s8, e8 = m.span(8)
+            n = text.count("}", s8, e8)
+            if n > bd:
+                pos = s8 + bd + 1
+                if text.find("/", s8, e8) >= 0:
+                    pos = s8
+                    for _ in range(bd + 1):
+                        pos = text.find("}", pos, e8) + 1
+                amb += text.count("/", s8, pos)
+                bd = tstack.pop()
+                k = 4
+            else:
+                bd -= n
+                if text[e8 - 1] != "/":
+                    prev = _AMB_OP
+                elif flip:
+                    amb += 1
+                    prev = _OP
+                else:
+                    amb += 1
+                    pos = _JS_RX_LIT(text, e8 - 1).end()
+                    prev = _VAL
+        elif k == 10:
+            prev = _OP
+        if k == 4:
+            done = False
+            while True:
+                t = _JS_TPL_STEP(text, pos)
+                pos = t.end()
+                if t.lastindex == 2:
+                    tstack.append(bd)
+                    bd = 0
+                    prev = _OP
+                    if not text.startswith("`", pos):
+                        break
+                    pos += 1  # "${`": a nested template literal opens right away
+                elif t.lastindex == 1:
+                    prev = _VAL
+                    if not (tstack and bd == 0 and text.startswith("}", pos)):
+                        break
+                    pos += 1  # "`}": the enclosing ${...} expression closes right away
+                    bd = tstack.pop()
+                else:
+                    done = True
+                    break
+            if done:
+                break
+        lce = pos
+    if not out:
+        return text, amb
+    out.append(text[keep:])
+    return "".join(out), amb
 
 
 def strip_comments(text):
-    """Replace every //... (up to, not including, the newline) and /*...*/ comment (an unclosed one runs to
-    the end) with one space, in a single linear-time regex pass. JS string and template literals are matched
-    first and kept verbatim, so comment openers inside a literal are not treated as comments."""
-    return _COMMENT_RE.sub(_keep_literal, text)
+    """Replace every JS comment with one space (see _js_strip; linear time, default ambiguity reading)."""
+    return _js_strip(text)[0]
+
+
+def js_comment_views(text):
+    """Comment-stripped views of JS text: the JS-aware scan, plus its flipped-ambiguity scan when the text
+    has an ambiguous "/" (after "}", ++/--, of/yield/await), plus the literal-unaware strip."""
+    s0, amb = _js_strip(text)
+    out = [s0]
+    if amb or _JS_AMB_RE.search(text):
+        out.append(_js_strip(text, True)[0])
+    out.append(strip_comments_naive(text))
+    return out
 
 
 def strip_comments_naive(text):
@@ -324,9 +619,9 @@ def case_views(text, dec=None, deep=True):
             joined = base.replace("\\\n", "") if "\\\n" in base else base
             cj = c0 if joined is base else _WS_RE.sub("", joined)
             _add(out, _fold(cj))
-            if _C_OPEN in joined or SL2 in joined:
-                for strip in (strip_comments, strip_comments_naive):
-                    _add(out, _fold(_WS_RE.sub("", strip(joined))))
+            if _C_OPEN in joined or SL2 in joined or "<!--" in joined or "-->" in joined:
+                for s in js_comment_views(joined):
+                    _add(out, _fold(_WS_RE.sub("", s)))
             else:
                 _add(out, _fold(cj))
     return out
