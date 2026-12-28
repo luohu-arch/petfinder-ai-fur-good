@@ -14,9 +14,11 @@ Never writes into the repository and never opens a socket. Checks, in place:
 - zero external URLs (scheme separators, www hosts, protocol-relative strings) and zero network, storage,
   dynamic-code, DOM-parsing or raw-HTML APIs/sinks in the bundle, checked on whitespace-compacted views of
   the raw text and of a decoded view (JS \\uXXXX / \\xXX / \\u{...} escapes, CSS hex escapes and HTML
-  numeric/named entities); for the web bundle also with JS line continuations removed, adjacent string
-  literals folded and comments stripped (linear time); app.css holds no backslash, no url()/@import and
-  CSS/JS hold no data:/blob: on any view;
+  numeric/named entities); for the web bundle also with comments stripped (linear time, on the raw text),
+  then JS line continuations removed, adjacent string literals folded and escapes decoded; bundle text the
+  JS-aware comment scan cannot settle (two or more ambiguous slashes, a labelled break/continue before a
+  slash, more than JS_STEP_LIMIT scan steps, or any non-ASCII character) counts as a banned hit (fail
+  closed); app.css holds no backslash, no url()/@import and CSS/JS hold no data:/blob: on any view;
 - trilingual dictionary (en, ms, zh) parsed from app.js as strict JSON: identical key sets, identical
   {placeholders} per key, every data-i18n key present, Chinese strings actually CJK;
 - the four WhatsApp/Instagram canvas presets and the three badge templates are exact;
@@ -151,11 +153,13 @@ _FOLD_RE = re.compile(r"['\"`]\+['\"`]")
 # any other character (10). A chunk holds code, terminated quoted strings and ${}-free template literals;
 # inside it "(" is admitted only when it cannot open an if/for/while/with/for-await condition, "/" only as an
 # unambiguous division (after an identifier, number, literal, ")" or "]" that does not end a keyword,
-# optionally across whitespace) and a regex literal only after an operator or a regex-preceding keyword.
-# Every element starts with its own character class (checked first by a lookahead) and every loop is unrolled
-# over disjoint classes, so each step is linear and never backtracks into the chunk; the step regex is chosen
-# by (ambiguity flip, inside a condition, inside a template expression).
-_JS_CMT = r"/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)|<!--[^\n]*"
+# optionally across whitespace) and a regex literal only after an operator (not ++/--) or a regex-preceding
+# keyword. Every ambiguous slash ("}", ++/--, of/yield/await before it) therefore ends the chunk and is
+# decided, and counted, by the Python loop. Every element starts with its own character class (checked
+# first by a lookahead) and every loop is unrolled over disjoint classes, so each step is linear and never
+# backtracks into the chunk; the step regex is chosen by (inside a condition, inside a template expression).
+# Line comments end at any JS line terminator (LF, CR, U+2028, U+2029).
+_JS_CMT = r"/" + r"/[^\n\r\u2028\u2029]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)|<!--[^\n\r\u2028\u2029]*"
 _JS_STR = r"\"[^\"\\\n]*(?:\\[\s\S][^\"\\\n]*)*\"|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'"
 _JS_TPL0 = r"`[^`\\$]*(?:(?:\\[\s\S]|\$(?!\{))[^`\\$]*)*`"
 _JS_STR1 = r"\"[^\"\\\n]*(?:\\[^\n][^\"\\\n]*)*\"|'[^'\\\n]*(?:\\[^\n][^'\\\n]*)*'"
@@ -172,7 +176,8 @@ _JS_COND_GUARD = r"(?<!\b(?:if))(?<!\b(?:for))(?<!\b(?:with))(?<!\bwhile)(?<!\ba
 _JS_GUARDED_PAREN = r"(?=\()(?<!\s)(?<!/)" + _JS_COND_GUARD + r"\("
 # Inside a chunk only: whitespace then "(" (the character before the whitespace is chunk code, never a comment).
 _JS_GUARDED_WS_PAREN = r"(?=\s+\()" + _JS_COND_GUARD + r"\s+\("
-_JS_RX_KW = ("return", "typeof", "instanceof", "in", "new", "delete", "void", "throw", "case", "do", "else")
+_JS_RX_KW = ("return", "typeof", "instanceof", "in", "new", "delete", "void", "throw", "case", "do", "else",
+             "debugger", "break", "continue", "extends", "default")
 _JS_AMB_KW = ("of", "yield", "await")
 
 
@@ -190,50 +195,56 @@ def _js_kw_guard(words):
     return "".join(r"(?<!\b(?:%s))" % "|".join(sorted(ws)) for _, ws in sorted(by_len.items()))
 
 
-def _js_step(flip, in_cond, in_tpl):
+def _js_step(in_cond, in_tpl):
     p = r"[^\"'`/(<\-\s" + (r")" if in_cond else "") + (r"{}" if in_tpl else "") + r"]"
-    kws = _JS_RX_KW if flip else _JS_RX_KW + _JS_AMB_KW
     first = [p + "+", _JS_STR, _JS_TPL0, _JS_GUARDED_PAREN, r"<(?!!--)", r"-(?!->)"]
     if in_tpl:
         # A one-line brace group free of nested braces and literals (its "{" and "}" cancel in the count),
         # else a lone "{" (counted).
         first += [r"\{[^{}\"'`/\\<\-\n]*\}", r"\{"]
     nxt = r"(?:%s|%s|%s|<(?!!--)|-(?!->)%s)" % (p, _JS_STR, _JS_TPL0, r"|\{" if in_tpl else "")
-    div = (r"(?=\s*/(?![/*]))(?:(?<=[A-Za-z0-9_$\])\]\"'`%s])%s%s)\s*/" %
-           ("}" if flip else "", _js_kw_guard(kws), "" if flip else r"|(?<=\+\+|--)"))
+    # Ambiguous slashes never resolve inside a chunk: no division after "}", ++/-- or of/yield/await, and no
+    # regex literal after "}", ++/-- or of/yield/await either.
+    div = (r"(?=\s*/(?![/*]))(?<=[A-Za-z0-9_$\])\]\"'`])%s\s*/" % _js_kw_guard(_JS_RX_KW + _JS_AMB_KW))
     els = first + [_JS_GUARDED_WS_PAREN, div, r"\s+(?=%s)" % nxt]
     # Inside a condition / template expression the chunk is counted for "(" / "{}" after removing its quoted
     # and template literals, so an in-chunk regex literal may not hold those characters or any quote.
     excl = ("\"'`" if (in_cond or in_tpl) else "") + ("(" if in_cond else "") + ("{}" if in_tpl else "")
-    after_kw = "|".join(r"(?<=%s)(?<![\w$.#]%s)" % (w, w) for w in kws)
-    els.append(r"(?=\s*/)(?:(?<=[=(,:;!&|?{\[~^%%*<>+\-%s])|%s)\s*%s/[A-Za-z]*(?=\s*%s)" %
-               ("" if flip else "}", after_kw, _js_rx_body(excl), nxt))
+    after_kw = "|".join(r"(?<=%s)(?<![\w$.#]%s)" % (w, w) for w in _JS_RX_KW)
+    els.append(r"(?=\s*/)(?:(?<=[=(,:;!&|?{\[~^%%*<>+\-])(?<!\+\+)(?<!--)|%s)\s*%s/[A-Za-z]*(?=\s*%s)" %
+               (after_kw, _js_rx_body(excl), nxt))
     chunk = r"(\s*(?:%s)(?:%s)*)?\s*" % ("|".join(first), "|".join(els))
-    # Under the flipped reading a "/" after "}" is a division, so "}/}/}" chains are one token.
-    rb = r"\}+(?:\s*/(?![/*])\s*\}+)*" if flip else r"\}+"
-    return re.compile(chunk + _JS_TOKEN.replace("<RB>", rb)).match
+    return re.compile(chunk + _JS_TOKEN.replace("<RB>", r"\}+")).match
 
 
-_JS_STEPS = tuple(((_js_step(f, False, False), _js_step(f, False, True)),
-                   (_js_step(f, True, False), _js_step(f, True, True))) for f in (False, True))
+_JS_STEPS = ((_js_step(False, False), _js_step(False, True)), (_js_step(True, False), _js_step(True, True)))
 _JS_TPL_STEP = re.compile(r"[^`\\$]*(?:(?:\\[\s\S]|\$(?!\{))[^`\\$]*)*(?:(`)|(\$\{)|\\?\Z)").match
 _JS_RX_LIT = re.compile(_js_rx_body() + r"/?[A-Za-z]*").match
 _JS_CMT_RUN = re.compile(r"(?:\s*(?:" + _JS_CMT + r")|[ \t]*\n\s*-->[^\n]*)*").match
 _JS_CKW_PAREN_RE = re.compile(r"(?<![\w$.#])(?:if|for|while|with)\s*\(")
 _JS_NOT_OPEN_RE = re.compile(r"[^({]+")
 _JS_LIT_RE = re.compile(_JS_STR + "|" + _JS_TPL0)
-_JS_AMB_RE = re.compile(r"(?:\}|\+\+|--|(?<![\w$.#])(?:of|yield|await))\s*/(?![/*])")
+# Labelled break/continue before a "/" (the label is not a value: the slash opens a regex literal); refused.
+_JS_LABEL_JUMP_RE = re.compile(r"(?<![\w$.#\\])(?:break|continue)\s+[\w$\\{}]+\s*/(?![/*])")
+# A JS text whose JS-aware scan meets this many ambiguous slashes is refused (two readings cover only one).
+JS_AMB_LIMIT = 2
+# Step budget of the Python loop of one JS-aware scan; a text that needs more steps is refused the same way
+# (fail closed). Ordinary code is consumed by the C-level chunk regex in a few steps per line.
+JS_STEP_LIMIT = 4096
 _JS_IDCH = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$"
 _JS_COND = frozenset(("if", "for", "while", "with"))
 _JS_RX_KW_SET = frozenset(_JS_RX_KW)
 _JS_AMB_KW_SET = frozenset(_JS_AMB_KW)
 # Literal-unaware variant, kept as an extra view (defence in depth against literal-tracking desync).
-_NAIVE_COMMENT_RE = re.compile(r"/" + r"/[^\n]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)")
+_NAIVE_COMMENT_RE = re.compile(r"/" + r"/[^\n\r\u2028\u2029]*|/\*[^*]*(?:\*+[^*/][^*]*)*(?:\*+/|\**\Z)")
 _ENT_RE = re.compile(r"&#(?:[xX]([0-9A-Fa-f]{1,6})|([0-9]{1,7}));?")
 _NAMED_ENT = {"&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'", "&colon;": ":",
               "&sol;": "/", "&lpar;": "(", "&period;": ".", "&nbsp;": " "}
 _NAMED_RE = re.compile(r"&(?:amp|lt|gt|quot|apos|colon|sol|lpar|period|nbsp);")
 _WS_RE = re.compile(r"[\s\x00-\x20\x7f]+")
+# Deletion table equal to _WS_RE on every code point (all Unicode white space is <= U+3000): a C-level
+# str.translate is used for ASCII text, the regex otherwise.
+_WS_TBL = {c: None for c in range(0x3001) if c <= 0x20 or c == 0x7F or chr(c).isspace()}
 _EMAIL_RE = re.compile(r"(?<=[A-Za-z0-9._%+\-])@[A-Za-z0-9\-]{1,63}\.[A-Za-z]{2,24}")
 _RUN_RE = re.compile(r"[0-9a-z]+")
 _PH_RE = re.compile(r"\{([a-z]{1,16})\}")
@@ -393,8 +404,9 @@ def _js_run_state(text, s, e):
     return _OP
 
 
-def _js_is_cond(text, ps, pe):
-    """Whether a "(" right after the code chunk text[ps:pe] opens an if/for/while/with/for-await condition."""
+def _js_is_cond(text, ps, pe, cfor=False):
+    """Whether a "(" right after the code chunk text[ps:pe] opens an if/for/while/with/for-await condition.
+    cfor: the chunk directly follows a comment run that came right after a (non-member) "for" word."""
     if not text.endswith(("if", "for", "while", "with", "await"), ps, pe):
         return False
     word, member = _js_tail_word(text, ps, pe)
@@ -405,11 +417,13 @@ def _js_is_cond(text, ps, pe):
     if word != "await":
         return False
     head = text[ps:pe - 5].rstrip()
+    if not head:
+        return cfor
     return head.endswith("for") and head[:-3].rstrip(_JS_IDCH) == head[:-3] and not head[:-3].rstrip().endswith(
         (".", "#"))
 
 
-def _js_strip(text, flip=False):
+def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
     """(text with every JS comment run replaced by one space, number of ambiguous slash decisions).
 
     Single left-to-right pass: strings ('...' / "..." with escapes, ending at an unescaped newline), template
@@ -417,8 +431,10 @@ def _js_strip(text, flip=False):
     regex literals (with [...] classes) and comments (line, block (an unclosed one runs to the end), Annex-B
     "<!--" and line-start "-->", a leading "#!" line). A "/" that is not a comment is a regex literal or a
     division according to the last significant token, with if/for/while/with/for-await condition parentheses
-    tracked so that "if (x) /re/" is a regex. The ambiguous cases ("}", ++/--, of/yield/await) follow the
-    default reading, or the opposite one with flip=True; js_comment_views adds the flipped view when needed."""
+    tracked so that "if (x) /re/" is a regex (also "for /*c*/ await (" via a one-bit after-"for" state). The
+    ambiguous cases ("}", ++/--, of/yield/await) are always decided here, never inside a chunk, and counted:
+    they follow the default reading, or the opposite one with flip=True. The scan stops (the rest is kept
+    verbatim) once stop ambiguous decisions were made; js_scan refuses such text."""
     if "/" not in text and "<!--" not in text and "-->" not in text:
         return text, 0
     out = []
@@ -429,16 +445,22 @@ def _js_strip(text, flip=False):
         out.append(" ")
     prev, ps, pe = _OP, 0, 0
     cond, tstack = [], []
-    steps = _JS_STEPS[1 if flip else 0]
-    while True:
-        m = steps[1 if cond else 0][1 if tstack else 0](text, pos)
+    fw = cfor = False
+    budget = JS_STEP_LIMIT
+    while amb < stop:
+        budget -= 1
+        if budget < 0:
+            amb = stop
+            break
+        m = _JS_STEPS[1 if cond else 0][1 if tstack else 0](text, pos)
         k = m.lastindex
         pos = m.end()
         if k is None:
             break
+        cf, fw = fw, False
         if m.start(1) >= 0:
             ps, pe = m.span(1)
-            prev, lce = _RUN, pe
+            prev, lce, cfor = _RUN, pe, cf
             if cond or tstack:
                 seg = text[ps:pe]
                 if "\"" in seg or "'" in seg or "`" in seg:
@@ -455,6 +477,7 @@ def _js_strip(text, flip=False):
                     continue
                 nl = text.find("\n", pos)
                 pos = len(text) if nl < 0 else nl
+            fw = prev == _RUN and text.endswith("for", ps, pe) and _js_tail_word(text, ps, pe) == ("for", False)
             pos = _JS_CMT_RUN(text, pos).end()
             out.append(text[keep:cs])
             out.append(" ")
@@ -476,7 +499,7 @@ def _js_strip(text, flip=False):
                 prev = _OP
         elif k == 6:
             s6, e6 = m.span(6)
-            is_cond = prev == _RUN and _js_is_cond(text, ps, pe)
+            is_cond = prev == _RUN and _js_is_cond(text, ps, pe, cfor)
             last = text[e6 - 1]
             if last == "(":
                 if not cond:
@@ -491,7 +514,11 @@ def _js_strip(text, flip=False):
                     depth += len(seq)
                 prev = _OP
             else:
-                closed = is_cond or text.count("(", s6, e6) > 1
+                # A keyword-joined chain ("(a); if (b)") ends in a condition; "(" inside a string never counts.
+                seg = text[s6:e6]
+                if "\"" in seg or "'" in seg:
+                    seg = _JS_LIT_RE.sub("", seg)
+                closed = is_cond or seg.count("(") > 1
                 if last != "/":
                     prev = _OP if closed else _VAL
                 elif closed:
@@ -543,7 +570,8 @@ def _js_strip(text, flip=False):
             prev = _OP
         if k == 4:
             done = False
-            while True:
+            while budget >= 0:
+                budget -= 1
                 t = _JS_TPL_STEP(text, pos)
                 pos = t.end()
                 if t.lastindex == 2:
@@ -576,15 +604,33 @@ def strip_comments(text):
     return _js_strip(text)[0]
 
 
-def js_comment_views(text):
-    """Comment-stripped views of JS text: the JS-aware scan, plus its flipped-ambiguity scan when the text
-    has an ambiguous "/" (after "}", ++/--, of/yield/await), plus the literal-unaware strip."""
+def js_scan(text):
+    """(comment-stripped views of JS text, refused).
+
+    Views: the JS-aware scan, plus its flipped-ambiguity scan when the scan made an ambiguous "/" decision
+    (after "}", ++/--, of/yield/await), plus the literal-unaware strip. Both scans agree up to the first
+    ambiguous slash and one of them reads it right, so with at most one ambiguous slash one view follows the
+    real parse. Refused (fail closed, no views are returned): either scan meets JS_AMB_LIMIT ambiguous slashes
+    (the reading that is right at the first one also meets the second one) or needs more than JS_STEP_LIMIT
+    loop steps, or a JS-aware view holds a labelled break/continue before a "/"."""
     s0, amb = _js_strip(text)
+    if amb >= JS_AMB_LIMIT:
+        return [], True
     out = [s0]
-    if amb or _JS_AMB_RE.search(text):
-        out.append(_js_strip(text, True)[0])
+    if amb:
+        s1, amb1 = _js_strip(text, True)
+        if amb1 >= JS_AMB_LIMIT:
+            return [], True
+        out.append(s1)
+    if any(_JS_LABEL_JUMP_RE.search(s) for s in out):
+        return [], True
     out.append(strip_comments_naive(text))
-    return out
+    return out, False
+
+
+def js_comment_views(text):
+    """Comment-stripped views of JS text (see js_scan)."""
+    return js_scan(text)[0]
 
 
 def strip_comments_naive(text):
@@ -592,8 +638,13 @@ def strip_comments_naive(text):
     return _NAIVE_COMMENT_RE.sub(" ", text)
 
 
+def _squeeze(text):
+    """text without white space / control characters (_WS_RE)."""
+    return text.translate(_WS_TBL) if text.isascii() else _WS_RE.sub("", text)
+
+
 def compact(text):
-    return _WS_RE.sub("", text).lower()
+    return _squeeze(text).lower()
 
 
 def _fold(text):
@@ -605,25 +656,52 @@ def _add(out, v):
         out.append(v)
 
 
+class _Views(list):
+    """A list of views; refused is True when the JS scan refused the text (see js_scan)."""
+    refused = False
+
+
+def _joined(s):
+    return s.replace("\\\n", "") if "\\\n" in s else s
+
+
 def case_views(text, dec=None, deep=True):
     """Case-preserving whitespace-compacted views of the raw and decoded text. With deep=True (the web
-    bundle) each also gets a view with JS line continuations removed and adjacent string literals folded
-    ('a' + 'b' -> 'ab'), with and without comments. deep=False is used for the Python/Markdown/JSON files,
-    whose token tables are deliberately built by concatenation. Identical views are computed once."""
+    bundle) the raw text is also comment-stripped ONCE (js_scan; JS escapes cannot open comments), and the raw
+    text, every comment-stripped view and a literal-unaware comment strip of the decoded text each get a view
+    with JS line continuations removed (after comment stripping: a backslash-newline never continues a
+    comment), whitespace compacted and adjacent string literals folded ('a' + 'b' -> 'ab'), plus the decoded
+    view of that view (compacted and folded again). The web bundle must be pure ASCII, so deep views of
+    non-ASCII text are refused (fail closed, see count_banned) and, like any refused text, only get the
+    literal-unaware comment strip. deep=False is used for the Python/Markdown/JSON files, whose token tables
+    are deliberately built by concatenation. Identical views are computed once."""
     d = decoded_view(text) if dec is None else dec
-    out = []
-    for base in ((text,) if d == text else (text, d)):
-        c0 = _WS_RE.sub("", base)
-        _add(out, c0)
-        if deep:
-            joined = base.replace("\\\n", "") if "\\\n" in base else base
-            cj = c0 if joined is base else _WS_RE.sub("", joined)
-            _add(out, _fold(cj))
-            if _C_OPEN in joined or SL2 in joined or "<!--" in joined or "-->" in joined:
-                for s in js_comment_views(joined):
-                    _add(out, _fold(_WS_RE.sub("", s)))
-            else:
-                _add(out, _fold(cj))
+    out = _Views()
+    c0 = _squeeze(text)
+    _add(out, c0)
+    if d != text:
+        _add(out, _squeeze(d))
+    if not deep:
+        return out
+    srcs = [text]
+    if not text.isascii():
+        out.refused = True
+    elif _C_OPEN in text or SL2 in text or "<!--" in text or "-->" in text:
+        stripped, out.refused = js_scan(text)
+        srcs += stripped
+    if out.refused:
+        srcs.append(strip_comments_naive(text))
+    elif d != text and (_C_OPEN in d or SL2 in d):
+        srcs.append(strip_comments_naive(_joined(d)))
+    for s in srcs:
+        j = _joined(s)
+        c = _fold(c0 if j is text else _squeeze(j))
+        _add(out, c)
+        # Decoded view of the compacted text (JS escapes hold no whitespace), compacted and folded again.
+        if d != text and ("\\" in c or "&" in c):
+            dc = decoded_view(c)
+            if dc != c:
+                _add(out, _fold(_squeeze(dc)))
     return out
 
 
@@ -646,13 +724,50 @@ def views(text, deep=True):
     return all_views(text, deep)[1]
 
 
-def count_tokens(text, tokens, case_tokens=(), deep=True):
+def _trie_re(words):
+    """One regex matching exactly the given literal words, as a character trie (no nested quantifiers: each
+    attempt reads at most the longest word, and positions whose character starts no word are skipped)."""
+    trie = {}
+    for w in words:
+        node = trie
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = {}
+
+    def build(node):
+        alts = [re.escape(ch) + build(node[ch]) for ch in sorted(node) if ch]
+        if not alts:
+            return ""
+        body = "(?:" + "|".join(alts) + ")"
+        return body + "?" if "" in node else body
+
+    return re.compile(build(trie))
+
+
+_TOKEN_RES = {}
+
+
+def _token_res(tokens):
+    """(regex for the tokens holding white space or None, regex for the others or None), cached."""
+    hit = _TOKEN_RES.get(tokens)
+    if hit is None:
+        ws = tuple(t for t in tokens if _WS_RE.search(t))
+        other = tuple(t for t in tokens if not _WS_RE.search(t))
+        hit = _TOKEN_RES[tokens] = (_trie_re(ws) if ws else None, _trie_re(other) if other else None)
+    return hit
+
+
+def count_tokens(text, tokens, case_tokens=(), deep=True, refusal=False):
+    """Token hits on every view (tokens holding white space on the plain views, the others on the compacted
+    views; non-overlapping leftmost hits of all tokens at once, so the result is 0 exactly when no token occurs
+    in any view); with refusal=True plus one when the deep views were refused (case_views)."""
     plain, low, cv = all_views(text, deep)
+    rx_ws, rx_other = _token_res(tuple(tokens))
     n = 0
-    for tok in tokens:
-        for v in (plain if _WS_RE.search(tok) else low):
-            n += v.count(tok)
-    return n + sum(v.count(tok) for v in cv for tok in case_tokens)
+    for rx, vs in ((rx_ws, plain), (rx_other, low)):
+        if rx is not None:
+            n += sum(len(rx.findall(v)) for v in vs)
+    return n + sum(v.count(tok) for v in cv for tok in case_tokens) + (1 if refusal and cv.refused else 0)
 
 
 def count_external_urls(text, deep=True):
@@ -660,7 +775,8 @@ def count_external_urls(text, deep=True):
 
 
 def count_banned(text):
-    return count_tokens(text, BANNED_BUNDLE, BANNED_CASE)
+    """Banned API/sink tokens on every view, plus one when the JS scan refused the text (js_scan)."""
+    return count_tokens(text, BANNED_BUNDLE, BANNED_CASE, refusal=True)
 
 
 def count_privacy(text, deep=True):

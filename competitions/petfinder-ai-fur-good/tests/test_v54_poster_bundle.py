@@ -870,6 +870,169 @@ class Delta3VerifierTests(unittest.TestCase):
             self.assertTrue(out["checks"]["manifest_parity"], p)
 
 
+EVIL_URL = "var u = 'ht' + <c> 'tps:' + '/' + <c> '/" + EVIL + "/a';"
+DOC_W = "document<c>.write('x');"
+# Delta-3 review PoCs (all node --check rc=0). D3-I-1: a backslash-newline inside a line / Annex-B comment.
+D4_I1_POCS = tuple(_cw(p) for p in (
+    "<L> \\\n" + DOC_W,
+    "<L> \\\nel['inner' + <c> 'HTML'] = s;",
+    "<L> \\\n" + EVIL_URL,
+    "<L> \\\nvar d = 'da' + <c> 'ta:text/html,1';",
+    "var a = \"x<L>\"; <!-- \\\n" + DOC_W,
+    "var a = \"x" + _O + "\";\n--> \\\n" + DOC_W + "\nvar b = \"" + _C + "\";",
+))
+# D3-I-2: (a) "(" inside a string, (b) debugger/break/continue, (c) for <c> await, (d) dual ambiguities.
+D4_I2_POCS = tuple(_cw(p) for p in (
+    "var x = 1; <c> (\"(\") / \"/\"; var a = \"x<L>\"; " + DOC_W,
+    "debugger\n/\"/; var a = \"x<L>\"; " + DOC_W,
+    "debugger\n/`/; var a = \"x<L>\"; " + EVIL_URL + " var z = \"`\";",
+    "while (0) { break\n/\"/; var a = \"x<L>\"; " + DOC_W + " }",
+    "while (0) { continue\n/\"/; var a = \"x<L>\"; " + DOC_W + " }",
+    "async function f(y) { for <c> await (var x of y) /\"/; var a = \"x<L>\"; " + DOC_W + " }",
+    "var x = {} / `a/`;\nfunction f() {} /\"/; var a = \"x<L>\"; " + DOC_W + "\nvar z = \"`\";",
+    "var x = {} / `a/`;\nfunction f() {} /\"/; var a = \"x<L>\"; " + EVIL_URL + "\nvar z = \"`\";",
+    "var x = {} / `a/`;\nfunction f() {} /\"/; var a = \"x<L>\"; var d = 'da' + <c> 'ta:text/html,1';\nvar z = \"`\";",
+    "var p = 1; var x = p++ / `a/`;\nvar y = {} / `b/`; var a = \"x<L>\"; " + DOC_W + "\nvar z = \"`\";",
+    "var of = 1; var x = of / `a/`;\nfunction f() {} /\"/; var a = \"x<L>\"; " + DOC_W + "\nvar z = \"`\";",
+))
+# Further node --check rc=0 variants found while fixing D3-I-2 (labelled jumps, extends, prefix ++ on a
+# regex member, more comment placements, dual "of", strings with "(" in a paren chain, a ":" before a regex).
+D4_EXTRA = tuple(_cw(p) for p in (
+    "foo: while (0) { break foo\n/\"/; var a = \"x<L>\"; " + DOC_W + " }",
+    "foo: while (0) { continue foo\n/\"/; var a = \"x<L>\"; " + DOC_W + " }",
+    "foo: while (0) { break <c> foo <c>\n/\"/; var a = \"x<L>\"; " + DOC_W + " }",
+    "class A extends /\"/ {}; var a = \"x<L>\"; " + DOC_W,
+    "var x = ++/\"/.lastIndex; var a = \"x<L>\"; " + DOC_W,
+    "async function f(y) { for <c> await <c> (var x of y) /\"/; var a = \"x<L>\"; " + DOC_W + " }",
+    "async function f(y) { for\n<c>\nawait (var x of y) /\"/; var a = \"x<L>\"; " + DOC_W + " }",
+    "debugger <c>\n/\"/; var a = \"x<L>\"; " + DOC_W,
+    "var of = 1; var x = of / `a/`;\nfor (var y of /\"/) ; var a = \"x<L>\"; " + DOC_W + "\nvar z = \"`\";",
+    "var x = 1; <c> ('(', \"(\") / \"/\"; var a = \"x<L>\"; " + DOC_W,
+    "switch (1) { default: /\"/; } var a = \"x<L>\"; " + DOC_W,
+))
+
+
+def _hits(css, js, p):
+    j = js + "\n" + p + "\n"
+    return V.count_banned(j) + V.count_external_urls(j) + len(V.scan_css_js(css, j))
+
+
+class Delta4VerifierTests(unittest.TestCase):
+    """Regression tests for D3-I-1..D3-I-3 (Item 594 Delta-4)."""
+
+    def test_d3_i1_comment_before_continuation(self):
+        css, js = _bundle_text("app.css"), _bundle_text("app.js")
+        for p in D4_I1_POCS:
+            self.assertGreater(_hits(css, js, p), 0, p)
+        self.assertIn("document.write('x');", "".join(V.case_views(D4_I1_POCS[0])))
+        self.assertIn("data_blob_scheme", V.scan_css_js(css, js + "\n" + D4_I1_POCS[3] + "\n"))
+        self.assertGreater(V.count_external_urls(js + "\n" + D4_I1_POCS[2] + "\n"), 0)
+        # Continuations are still joined inside string literals (after comment stripping).
+        self.assertIn("document.write", "".join(V.case_views(_cw("var s = 'docu\\\nment<c>.write';"))))
+        self.assertIn("document.write", "".join(V.case_views(_cw("<c>var s = 'docu\\\nment.write';"))))
+
+    def test_d3_i2_scanner_pocs(self):
+        css, js = _bundle_text("app.css"), _bundle_text("app.js")
+        self.assertEqual(V.js_scan(js)[1], False)
+        self.assertEqual((V.count_banned(js), V.count_external_urls(js)), (0, 0))
+        for p in D4_I2_POCS + D4_EXTRA:
+            self.assertGreater(_hits(css, js, p), 0, p)
+        # (d): two ambiguous slashes are refused even when both readings look clean.
+        for p in D4_I2_POCS[6:]:
+            self.assertTrue(V.js_scan(p)[1], p)
+            self.assertGreater(V.count_banned(p), 0, p)
+
+    def test_d3_i2_scanner_semantics(self):
+        f = V.strip_comments
+        cases = [
+            ("x = 1; (\"(\") / 2 / <c>3", "x = 1; (\"(\") / 2 /  3"),
+            ("x = 1; ('(', \")\") / 2 / <c>3", "x = 1; ('(', \")\") / 2 /  3"),
+            ("(a); if (b) /'/; z = 'q<L>'<c>", "(a); if (b) /'/; z = 'q<L>' "),
+            ("debugger\n/'/; z = 'q<L>'<c>", "debugger\n/'/; z = 'q<L>' "),
+            ("break\n/'/; z = 'q<L>'<c>", "break\n/'/; z = 'q<L>' "),
+            ("continue\n/'/; z = 'q<L>'<c>", "continue\n/'/; z = 'q<L>' "),
+            ("class A extends /'/ {} z = 'q<L>'<c>", "class A extends /'/ {} z = 'q<L>' "),
+            ("x.debugger / 2 / <c>3", "x.debugger / 2 /  3"),
+            ("for <c> await (x of y) /'/; z = 'q<L>'<c>", "for   await (x of y) /'/; z = 'q<L>' "),
+            ("for <c> await <c> (x of y) /'/; z = 'q<L>'<c>", "for   await   (x of y) /'/; z = 'q<L>' "),
+            ("x.for <c> await (y) / 2 / <c>3", "x.for   await (y) / 2 /  3"),
+            ("x = a <L> c\u2028b<c>", "x = a  \u2028b "),
+        ]
+        for src, want in cases:
+            self.assertEqual(f(_cw(src)), _cw(want), src)
+        self.assertEqual(V._js_strip(_cw("a = {} / 2 <c>"))[1], 1)
+        # One ambiguity: both readings are kept (3 views), never refused; ambiguous slashes never resolve in a
+        # chunk, so every one of them is counted.
+        for amb in ("} / 2 <c>", "a++ / 2 <c>", "await / 2 <c>", "} <c> / 2", "of / 2 <c>", "x = ++/a/.b <c>",
+                    "x = {} / `a/` <c>"):
+            views, refused = V.js_scan(_cw(amb))
+            self.assertEqual((len(views), refused), (3, False), amb)
+        for two in ("} / 2; } / 2 <c>", "a++ / b-- / 2 <c>", "of / of / 2 <c>", "x = {} / 2; y = {} / 3 <c>",
+                    "} / 2 + 'x' + {} / 3 <c>"):
+            self.assertEqual(V.js_scan(_cw(two)), ([], True), two)
+        self.assertTrue(V.js_scan(_cw("l: { break l <c> / 2 / 3 }"))[1])
+        self.assertFalse(V.js_scan(_cw("l: { break l; } x / 2 <c>"))[1])
+        # Fail closed: the labelled-jump check also fires inside literals.
+        self.assertTrue(V.js_scan(_cw("var s = 'break it / 2' <c>"))[1])
+        # Step budget: text needing more than JS_STEP_LIMIT Python steps is refused; real bundles need few.
+        self.assertTrue(V.js_scan(SL2 + "\n" + "a.return/x/" * 4096)[1])
+        self.assertFalse(V.js_scan(SL2 + "\n" + "a.return/x/" * 64)[1])
+        for rel in ("web/v54_poster/app.js", "web/v54/app.js", "web/v52/app_v52.js"):
+            t = (COMP / rel).read_bytes().decode("utf-8")
+            with _patched(V, JS_STEP_LIMIT=V.JS_STEP_LIMIT // 8):
+                self.assertLess(V._js_strip(t)[1], V.JS_AMB_LIMIT, rel)
+            self.assertFalse(V.js_scan(t)[1], rel)
+
+    def test_d3_i3_views_and_refusals(self):
+        # Comment stripping runs once, on the raw text; escapes are decoded on the stripped views.
+        calls = []
+        real = V.js_scan
+        with _patched(V, js_scan=lambda t: calls.append(t) or real(t)):
+            cv = V.case_views(_cw("\\u0064ocument<c>.write(1);"))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("document.write(1);", cv)
+        self.assertIn("document.write", "".join(V.case_views(_cw("'a\\u002f\\u002fb'; docu<c>ment.write"))))
+        # Non-ASCII deep text is refused (the bundle must be ASCII); shallow views are not.
+        for t in ("var a = 1;\u2028", SL2 + " x\u2028" + _cw(DOC_W), "\u00e9"):
+            self.assertTrue(V.case_views(t).refused, t)
+            self.assertGreater(V.count_banned(t), 0, t)
+        self.assertFalse(V.case_views("\u00e9", deep=False).refused)
+        self.assertEqual(V.count_privacy("caf\u00e9", deep=False), 0)
+        self.assertEqual(V.count_external_urls("caf\u00e9"), 0)
+        # The translate-based squeeze equals the regex on every code point.
+        ws = [c for c in range(0x110000) if V._WS_RE.match(chr(c))]
+        self.assertEqual(sorted(V._WS_TBL), ws)
+        sample = "".join(map(chr, ws)) + "a b\tc\x00d\x7fe\u3000f\u2028g"
+        self.assertEqual(V._squeeze(sample), V._WS_RE.sub("", sample))
+        self.assertEqual(V._squeeze(sample.encode("ascii", "ignore").decode()), "abcdefg")
+
+    def test_d3_i3_trie_counts_match_str_count(self):
+        """count_tokens is 0 exactly when no token occurs (per-token str.count), on every token list."""
+        lists = (V.BANNED_BUNDLE, V.URL_TOKENS, V.HOME_TOKENS + V.DENY_IDENTITY + V.SECRETS)
+        samples = [_bundle_text(n) for n in ("index.html", "app.css", "app.js")]
+        samples += [p for p in D2_JS_POCS + D3_JS_POCS + D3_JS_EXTRA + D4_I1_POCS + D4_I2_POCS + D4_EXTRA]
+        for toks in lists:
+            rxw, rxo = V._token_res(tuple(toks))
+            for t in toks:
+                rx = rxw if V._WS_RE.search(t) else rxo
+                self.assertEqual(rx.findall("zz" + t + "zz"), [t], t)
+                samples.append("q" + t[:-1] + t + t[1:] + "q")
+            for s in samples:
+                plain, low, _ = V.all_views(s)
+                want = sum(v.count(t) for t in toks for v in (plain if V._WS_RE.search(t) else low))
+                self.assertEqual(V.count_tokens(s, toks) == 0, want == 0, (toks[0], s[:60]))
+
+    def test_d3_end_to_end_sandbox(self):
+        for p in D4_I1_POCS + D4_I2_POCS + D4_EXTRA:
+            tmp, pin = _sandbox(self, js_extra=p)
+            with _patched(V, COMP=tmp, MANIFEST_SHA256=pin):
+                ok, out = V.run_check(None)
+            self.assertEqual((ok, out["status"]), (False, "V54_POSTER_NO_GO"), p)
+            self.assertTrue(out["checks"]["manifest_parity"], p)
+            self.assertFalse(out["checks"]["bundle_banned_api_zero"] and out["checks"]["external_urls_zero"] and
+                             out["checks"]["css_js_no_data_blob_scheme"], p)
+
+
 def _d3_bombs():
     """72 KiB inputs aimed at the JS-aware scanner (D2-I-1 fix)."""
     k, q, b = KIB72, "\"", "`"
@@ -902,7 +1065,50 @@ def _d3_bombs():
     }
 
 
+ESC = "\\u0061" + SL2 + "\n"
+
+
+def _d4_bombs():
+    """72 KiB inputs for D3-I-3: one ASCII escape plus a line comment in front of slash-dense code (this used
+    to force a second, decoded-text JS scan), U+2028/U+2029 line terminators, and token-trie floods."""
+    k, ls, ps = KIB72, "\u2028", "\u2029"
+    out = {
+        "esc_cond_brace_slash": (ESC + "if(" + "}/" * k)[:k],
+        "esc_tpl_close_slash": (ESC + "`${" + "{" * 30000 + "}/" * 30000)[:k],
+        "esc_brace_slash": (ESC + "}/" * k)[:k],
+        "esc_amb_kw": (ESC + "of/" * k)[:k],
+        "esc_postfix_slash": (ESC + "a++/" * k)[:k],
+        "f07_ls_ps": (ESC + ("a = b" + ls + "/x/" + ps) * k)[:k],
+        "f07_ls_div": (ESC + ("a" + ls + "/" + ps) * k)[:k],
+        "f07_ls_slash_only": (ESC + (ls + "/" + ps + "/") * k)[:k],
+        "f07_ls_line_comment": ((SL2 + "x" + ls + "a/") * k)[:k],
+        "f17_nested_cond_parens_div": (ESC + "if(((a))/2)/" * k)[:k],
+        "f21_postfix_inc_dec_slash": (ESC + "a++/b--/" * k)[:k],
+        "space_slash_only": (ESC + " /" * (2 * k))[:k],
+        "newline_slash_only": (ESC + "\n/\n/" * k)[:k],
+        "label_jump": (ESC + "break l/" * k)[:k],
+        "for_cmt_await": (ESC + "for" + _O + _C + "await(" * k)[:k],
+        "paren_string_chain": (ESC + "(\"(\");if(\"(\")" * k)[:k],
+        "trie_prefix_flood": (ESC + "documen" * k)[:k],
+        "trie_full_flood": (ESC + ("fet" + "ch(") * k)[:k],
+    }
+    for name, s in _d3_bombs().items():
+        out["esc_" + name] = (ESC + s)[:k]
+    return out
+
+
 class ReDoSTests(unittest.TestCase):
+    def test_72kib_d3_i3_escaped_and_ls_ps(self):
+        css = _bundle_text("app.css")
+        for name, s in sorted(_d4_bombs().items()):
+            self.assertGreaterEqual(len(s), KIB72 - 16, name)
+            for tag, fn in (("banned", V.count_banned), ("urls", V.count_external_urls),
+                            ("privacy", V.count_privacy), ("css_js", lambda x: V.scan_css_js(css, x)),
+                            ("views", V.js_comment_views), ("strip", V.strip_comments)):
+                cpu, wall = _timed(fn, s)
+                self.assertLessEqual(cpu, LIMIT_S, "%s %s cpu %.4f" % (name, tag, cpu))
+                self.assertLessEqual(wall, LIMIT_S, "%s %s wall %.4f" % (name, tag, wall))
+
     def test_72kib_d2_i1_scanner(self):
         css = _bundle_text("app.css")
         for name, s in sorted(_d3_bombs().items()):
