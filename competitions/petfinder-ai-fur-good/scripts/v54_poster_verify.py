@@ -17,8 +17,9 @@ Never writes into the repository and never opens a socket. Checks, in place:
   numeric/named entities); for the web bundle also with comments stripped (linear time, on the raw text),
   then JS line continuations removed, adjacent string literals folded and escapes decoded; bundle text the
   JS-aware comment scan cannot settle (two or more ambiguous slashes, a labelled break/continue before a
-  slash, more than JS_STEP_LIMIT scan steps, or any non-ASCII character) counts as a banned hit (fail
-  closed); app.css holds no backslash, no url()/@import and CSS/JS hold no data:/blob: on any view;
+  slash, more than JS_STEP_LIMIT scan steps, a \\u{...} escape, or any non-ASCII character) counts as a
+  banned hit (fail closed); app.css holds no backslash, no url()/@import and CSS/JS hold no data:/blob: on
+  any view;
 - trilingual dictionary (en, ms, zh) parsed from app.js as strict JSON: identical key sets, identical
   {placeholders} per key, every data-i18n key present, Chinese strings actually CJK;
 - the four WhatsApp/Instagram canvas presets and the three badge templates are exact;
@@ -385,45 +386,43 @@ def decoded_view(text):
 
 
 _OP, _VAL, _RUN, _AMB_OP, _AMB_VAL = 0, 1, 2, 3, 4
-_JS_DIG_ = "0123456789_"
-
-
-def _js_digits_start(s, j):
-    """Start index of the run of [0-9_] characters ending right before s[j] (j when there is none)."""
-    while j > 0 and s[j - 1] in _JS_DIG_:
-        j -= 1
-    return j
+# The trailing run of identifier characters, dots and exponent signs ("+"/"-" right after "e"/"E"), matched
+# on the reversed text. Nothing follows the outer repetition, so a match never backtracks (linear).
+_JS_TOK_RUN_REV = re.compile(r"(?:[0-9A-Za-z_$.]+|[+-](?=[eE]))*")
+# A sure token boundary inside that run, on the reversed text: a letter (not "e"/"E"), "_" or "$" right after
+# a "." always starts an identifier (a number's "1." can only go on with an exponent "e"/"E").
+_JS_ID_AFTER_DOT_REV = re.compile(r"[A-DF-Za-df-z_$](?=\.)")
+# Maximal-munch JS tokens of that run, left to right; group 1 keeps the last token. The alternatives start
+# with distinct characters or are tried longest first, each one settles within its own token (the
+# legacy-octal lookahead only shortens its own [0-7] run) and nothing follows the outer repetition, so the
+# engine never backtracks across tokens (linear).
+_JS_TOK_SEQ = re.compile(
+    r"(?:([A-Za-z_$][0-9A-Za-z_$]*|[+-]|\.(?![0-9.])|\.\.\.|0[xXoObB][0-9A-Za-z_$]*|0[0-7]+(?![0-9_])"
+    r"|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?[0-9A-Za-z_$]*|\.))*")
 
 
 def _js_is_member_dot(s):
     """Whether the final "." of s is a member-access dot (or the dot of "?."), not a spread/rest "..." and not
-    the dot of a trailing-dot decimal literal ("1.", "42.", "1_000."). Linear in the trailing digit run, no
-    regex. A dot right after a [0-9_] run is a member dot when that run ends an identifier ("x1.", "_0.": a
-    leading "_" never starts a number), a number that already holds a "." or a letter ("1.0.", "0x1.", "1e2.")
-    or a signed exponent ("1e+2.", "1.5e-2.", "1.e+2."); "a1e+2." is "a1e + 2." (a trailing-dot decimal)."""
+    the dot of a trailing-dot decimal literal ("1.", "42.", "1_000.", "08.").
+
+    Only the trailing run of identifier characters, dots and exponent signs decides it. The run starts at a
+    token boundary (cut further at the last "." followed by a letter other than "e"/"E", "_" or "$") and is
+    lexed left to right in one maximal-munch pass (linear time, O(1) state, no recursion); the final dot is a
+    member dot exactly when it is a token of its own, not the end of a number. Chained forms keep the
+    ECMAScript parity: "1.e+2." is the number "1.e+2" plus a member dot, "1.e+2.e+2." is "(1.e+2).e + 2." (a
+    trailing-dot decimal) and "1.e+2.e+2.e+2." is "(1.e+2).e + (2.e+2)." (a member dot again); "1e+2.e+2."
+    and "a1e+2." end in the decimal "2.". Annex-B legacy octal integers (a "0" then [0-7] digits only: "00",
+    "07", "010") never take a fraction, so their dot is a member dot ("07.", "010."); "0.", "08.", "09." and
+    "0_7." are trailing-dot decimals. Prefixed integers ("0x1", "0b1", "0o1") and BigInts ("1n") take a member
+    dot; a leading "_" or "$" starts an identifier ("_0.", "$1.")."""
     if not s.endswith(".") or s.endswith("..."):
         return False
-    i = len(s) - 1
-    j = _js_digits_start(s, i)
-    if j == i or s[j] == "_":
-        return True
-    if j == 0:
-        return False
-    ch = s[j - 1]
-    if ch in _JS_IDCH or ch == ".":
-        return True
-    if (ch == "+" or ch == "-") and j >= 2 and s[j - 2] in "eE":
-        k = _js_digits_start(s, j - 2)
-        if k == j - 2:
-            # "1.e+2." (a number) versus "x.e+2." / "1.1.e+2." (a member "e" plus a trailing-dot decimal).
-            if k == 0 or s[k - 1] != ".":
-                return False
-            k = _js_digits_start(s, k - 1)
-            if k == j - 3 or s[k] == "_":
-                return False
-            return k == 0 or (s[k - 1] not in _JS_IDCH and s[k - 1] != ".")
-        return s[k] != "_" and (k == 0 or s[k - 1] not in _JS_IDCH)
-    return False
+    rev = s[::-1]
+    k = _JS_TOK_RUN_REV.match(rev).end()
+    m = _JS_ID_AFTER_DOT_REV.search(rev, 0, k)
+    p = len(s) - (m.end() if m else k)
+    a, b = _JS_TOK_SEQ.match(s, p).span(1)
+    return b - a == 1
 
 
 def _js_is_member_prefix(h):
@@ -679,7 +678,10 @@ def js_scan(text):
     ambiguous slash and one of them reads it right, so with at most one ambiguous slash one view follows the
     real parse. Refused (fail closed, no views are returned): either scan meets JS_AMB_LIMIT ambiguous slashes
     (the reading that is right at the first one also meets the second one) or needs more than JS_STEP_LIMIT
-    loop steps, or a JS-aware view holds a labelled break/continue before a "/"."""
+    loop steps, or a JS-aware view holds a labelled break/continue before a "/", or the text holds a "\\u{"
+    escape anywhere (an ES6 code-point escape can sit inside an identifier: "\\u{61}1.", "\\u{61}return")."""
+    if "\\u{" in text:
+        return [], True
     s0, amb = _js_strip(text)
     if amb >= JS_AMB_LIMIT:
         return [], True
@@ -738,10 +740,10 @@ def case_views(text, dec=None, deep=True):
     text, every comment-stripped view and a literal-unaware comment strip of the decoded text each get a view
     with JS line continuations removed (after comment stripping: a backslash-newline never continues a
     comment), whitespace compacted and adjacent string literals folded ('a' + 'b' -> 'ab'), plus the decoded
-    view of that view (compacted and folded again). The web bundle must be pure ASCII, so deep views of
-    non-ASCII text are refused (fail closed, see count_banned) and, like any refused text, only get the
-    literal-unaware comment strip. deep=False is used for the Python/Markdown/JSON files, whose token tables
-    are deliberately built by concatenation. Identical views are computed once."""
+    view of that view (compacted and folded again). The web bundle must be pure ASCII and free of \\u{...}
+    escapes, so deep views of other text are refused (fail closed, see count_banned) and, like any refused
+    text, only get the literal-unaware comment strip. deep=False is used for the Python/Markdown/JSON files,
+    whose token tables are deliberately built by concatenation. Identical views are computed once."""
     d = decoded_view(text) if dec is None else dec
     out = _Views()
     c0 = _squeeze(text)
@@ -751,7 +753,7 @@ def case_views(text, dec=None, deep=True):
     if not deep:
         return out
     srcs = [text]
-    if not text.isascii():
+    if not text.isascii() or "\\u{" in text:
         out.refused = True
     elif _C_OPEN in text or SL2 in text or "<!--" in text or "-->" in text:
         stripped, out.refused = js_scan(text)

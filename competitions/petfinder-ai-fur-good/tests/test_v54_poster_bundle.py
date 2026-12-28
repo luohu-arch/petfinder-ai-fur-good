@@ -1239,7 +1239,8 @@ class Delta6VerifierTests(unittest.TestCase):
         self.assertTrue(V._js_is_member_prefix("this.#"))
         self.assertFalse(V._js_is_member_prefix("x = 1."))
         self.assertEqual(len("0" * 73720 + "."), KIB72 - 7)
-        self.assertFalse(f("0" * 73720 + "."))
+        # Annex-B legacy octal "000...0": its dot is a member dot (Delta-7, D6-I-1).
+        self.assertTrue(f("0" * 73720 + "."))
         g = V.strip_comments
         cases = [
             ("x1.<c>return / 2 / <c>3", "x1. return / 2 /  3"),
@@ -1265,6 +1266,180 @@ class Delta6VerifierTests(unittest.TestCase):
             self.assertTrue(out["checks"]["manifest_parity"], p)
             self.assertFalse(out["checks"]["bundle_banned_api_zero"] and out["checks"]["external_urls_zero"] and
                              out["checks"]["css_js_no_data_blob_scheme"], p)
+
+
+_D7_HTML = "el[\"inner\" + <c> \"HTML\"] = s; var z = '\"';"
+_D7_DATA = "var d = \"da\" + <c> \"ta:text/html,1\"; var z = '\"';"
+_D7_EVILQ = "var u = 'ht' + <c> 'tps:' + '/' + <c> '/" + EVIL + "/a'; var z = '\"';"
+_D7_BHTML = "el[\"inner\" + <c> \"HTML\"] = s; var z = '\"" + _C + "';"
+_D7_BDATA = "var d = \"da\" + <c> \"ta:text/html,1\"; var z = '\"" + _C + "';"
+
+
+def _d7_fn(body):
+    return "function f() { " + _D6_B + body + _D6_BW + " }"
+
+
+# D6-I-1 (a): chained exponent-member decimals ("1e+2.e+2." is "1e+2 .e + 2.") and "07.e+2." (legacy octal).
+D7_I1_CHAIN = tuple(_cw(p) for p in (
+    "function f() { " + _D6_B + "var x = 1e+2.e+2.\nreturn /\"/; " + _D6_BW + " }",
+    "function f() { " + _D6_B + "var x = 1e+2.e+2.\nreturn /\"/; " + _D7_BHTML + " }",
+    "function f() { " + _D6_B + "var x = 1e+2.e+2.\nreturn /\"/; " + _D7_BDATA + " }",
+    _d7_fn("var x = 1e-2.e+2.\nreturn /\"/; "),
+    _d7_fn("var x = 1e+2.e-2.\nreturn /\"/; "),
+    _d7_fn("var x = 1e-2.e-2.\nreturn /\"/; "),
+    _d7_fn("var x = 1E+2.E+2.\nreturn /\"/; "),
+    _d7_fn("var x = 1.5e+2.e+2.\nreturn /\"/; "),
+    _d7_fn("var x = 1.e+2.e+2.\nreturn /\"/; "),
+    _d7_fn("var x = .5e+2.e+2.\nreturn /\"/; "),
+    _d7_fn("var x = 1_0e+2.e+2.\nreturn /\"/; "),
+    _D6_B + "var x = 1e+2.e+2.\nif (1) /\"/; " + _D6_BW,
+    _D6_B + "var x = 1e+2.e+2.\nwhile (0) /\"/; " + _D6_BW,
+    _d7_fn("var x = 1e+2.e+2.\nthrow /\"/; "),
+    "async function g(y) { " + _D6_B + "var x = 1e+2.e+2.\nfor await (var i of y) /\"/; " + _D6_BW + " }",
+    _d7_fn("var x = 07.e+2.\nreturn /\"/; "),
+))
+# D6-I-1 (b): Annex-B legacy octal integers take no fraction, so "07." / "00." / "010." are member dots.
+D7_I1_OCTAL = tuple(_cw(p) for p in (
+    _D6_X + "07.return / \"/\"; " + D5_DW,
+    _D6_X + "07.return / \"/\"; " + _D7_HTML,
+    _D6_X + "07.return / \"/\"; " + _D7_EVILQ,
+    _D6_X + "07.return / \"/\"; " + _D7_DATA,
+    _D6_X + "07.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "07.if (1) / \"/\"; " + D5_DW,
+    _D6_X + "07.<c>if (1) / \"/\"; " + D5_DW,
+    _D6_X + "00.return / \"/\"; " + D5_DW,
+    _D6_X + "010.<c>return / \"/\"; " + D5_DW,
+))
+D7_I1_POCS = D7_I1_CHAIN + D7_I1_OCTAL
+U61 = "\\u{61}"
+# D6-I-2: ES6 \u{...} code-point escapes inside identifiers / private names.
+D7_I2_POCS = tuple(_cw(p) for p in (
+    _D6_X + "var " + U61 + "1 = { return: 1 }; " + U61 + "1.return / \"/\"; " + D5_DW,
+    _D6_X + "var " + U61 + "1 = { return: 1 }; " + U61 + "1.return / \"/\"; " + _D7_HTML,
+    _D6_X + "var " + U61 + "1 = { return: 1 }; " + U61 + "1.return / \"/\"; " + D5_EVIL,
+    _D6_X + "var " + U61 + "1 = { return: 1 }; " + U61 + "1.return / \"/\"; " + _D7_DATA,
+    _D6_X + "var " + U61 + "1 = { return: 1 }; " + U61 + "1.<c>return / \"/\"; " + D5_DW,
+    _D6_B + "var " + U61 + "1 = { return: 1 }; " + U61 + "1.\nreturn / \"/\"; " + _D6_BW,
+    _D6_X + "var " + U61 + "1 = { if: function(){ return 1; } }; " + U61 + "1.if (1) / \"/\"; " + D5_DW,
+    _D6_X + "var " + U61 + "1 = { if: function(){ return 1; } }; " + U61 + "1.<c>if (1) / \"/\"; " + D5_DW,
+    _D6_X + "var " + U61 + "1 = { while: function(){ return 1; } }; " + U61 + "1.while (1) / \"/\"; " + D5_DW,
+    _D6_X + "class C { #" + U61 + "1 = { return: 1 }; m() { this.#" + U61 + "1.return / \"/\"; " + D5_DW + " } }",
+    "function f() { " + _D6_B + "var " + U61 + "1e = 1; var x = " + U61 + "1e+2.\nreturn /\"/; " + _D6_BW + " }",
+    _D6_B + "var " + U61 + "1e = 1; var x = " + U61 + "1e+2.\nif (1) /\"/; " + _D6_BW,
+    "async function g(y) { " + _D6_B + "var " + U61 + "1e = 1; var x = " + U61 +
+    "1e+2.\nfor await (var i of y) /\"/; " + _D6_BW + " }",
+    "class C { #" + U61 + "1e = 1; m() { " + _D6_B + "var x = this.#" + U61 + "1e+2.\nreturn /\"/; " + _D6_BW + " } }",
+    _D6_X + "var " + U61 + "return = 1; " + U61 + "return / \"/\"; " + D5_DW,
+    _D6_X + "var " + U61 + "return = 1; " + U61 + "return / \"/\"; " + _D7_HTML,
+    _D6_X + "var " + U61 + "return = 1; " + U61 + "return / \"/\"; " + D5_EVIL,
+    _D6_X + "var " + U61 + "return = 1; " + U61 + "return / \"/\"; " + _D7_DATA,
+    _D6_X + "var " + U61 + "if = function(){ return 1; }; " + U61 + "if (1) / \"/\"; " + D5_DW,
+    _D6_X + "var " + U61 + "while = function(){ return 1; }; " + U61 + "while (1) / \"/\"; " + D5_DW,
+    _D6_X + "var " + U61 + "for = function(){ return 1; }; " + U61 + "for (1) / \"/\"; " + D5_DW,
+    _D6_X + "var " + U61 + "typeof = 1; " + U61 + "typeof / \"/\"; " + D5_DW,
+    _D6_X + "var " + U61 + "if = function(){ return 1; }; if (" + U61 + "if (1) / \"/\") {} " + D5_DW,
+))
+
+
+def _d7_bombs():
+    """72 KiB inputs for D6-I-1 (chained exponent-member decimals, legacy octal member dots, long identifier
+    and sign chains in front of a member dot) and D6-I-2 (\\u{...} escapes)."""
+    k, cm = KIB72, _O + "c" + _C
+    tail = cm + "return/2"
+    return {
+        "d7_chain_exp": "1.e+2" + ".e+2" * ((k - 20) // 4) + "." + tail,
+        "d7_chain_exp_odd": "1e+2" + ".e+2" * ((k - 20) // 4) + "." + tail,
+        "d7_chain_exp_flood": (("1.e+2.e+2." + tail + ";") * k)[:k],
+        "d7_octal_chain": "07" + ".e-2" * ((k - 20) // 4) + "." + tail,
+        "d7_octal_dot": "x=0" + "7" * (k - 20) + "." + tail,
+        "d7_octal_flood": (("07." + tail + ";") * k)[:k],
+        "d7_id_dot_chain": "x." * ((k - 20) // 2) + tail,
+        "d7_e_sign_chain": "e+" * ((k - 20) // 2) + "2." + tail,
+        "d7_exp_member_chain": "x" + ".e" * ((k - 20) // 2) + "." + tail,
+        "d7_u_brace_flood": (("\\u{61}1." + tail + ";") * k)[:k],
+        "d7_u_brace_late": "x." * ((k - 20) // 2) + "\\u{61}" + tail,
+    }
+
+
+class Delta7VerifierTests(unittest.TestCase):
+    """Regression tests for D6-I-1 and D6-I-2 (Item 594 Delta-7)."""
+
+    def test_d6_pocs_blocked(self):
+        css, js = _bundle_text("app.css"), _bundle_text("app.js")
+        self.assertEqual((len(D7_I1_CHAIN), len(D7_I1_OCTAL), len(D7_I2_POCS)), (16, 9, 23))
+        for p in D7_I1_POCS:
+            self.assertGreater(_hits(css, js, p), 0, p)
+            self.assertEqual(V._js_strip(p)[1], 0, p)
+            self.assertFalse(V.js_scan(p)[1], p)
+        for p in D7_I2_POCS:
+            self.assertGreater(_hits(css, js, p), 0, p)
+            self.assertEqual(V.js_scan(p), ([], True), p)
+        for p in D7_I1_POCS + D7_I2_POCS:
+            self.assertTrue(p.isascii() and "\r" not in p and "\t" not in p, p)
+
+    def test_d6_member_dot_parity(self):
+        f = V._js_is_member_dot
+        member = ("1.e+2.", "1.e+2.e+2.e+2.", "1.e+2.e+2.e+2.e+2.e+2.", "08.e+2.", "07.", "00.", "010.", "077.",
+                  "x = 07.", "(00.", "0x1n.", "1n.", ".5.", "1.e2.", "1e2.", "08.5.", "x?.e.", "a.b.",
+                  "x.e.", "07.e.", "...1.5.", "x .", "$.", "_.")
+        decimal = ("1.e+2.e+2.", "1e+2.e+2.", "1e-2.e+2.", "1e+2.e-2.", "1e-2.e-2.", "1E+2.E+2.", "1.5e+2.e+2.",
+                   ".5e+2.e+2.", "1_0e+2.e+2.", "07.e+2.", "00.e-2.", "08.", "09.", "0.", "0_7.", "x = 08.",
+                   "0x1e+2.", "1..e+2.", "1e2.e+2.", "x?.e+2.", "a.b.e+2.", "...1.", "1.e+2.e+2.e+2.e+2.",
+                   "x._1e-2.", "e+e+2.")
+        for s in member:
+            self.assertTrue(f(s), s)
+        for s in decimal:
+            self.assertFalse(f(s), s)
+        for reps, want in ((17999, False), (18000, True), (18001, False)):
+            s = "1.e+2" + ".e+2" * reps + "."
+            self.assertEqual(f(s), want, reps)
+            self.assertEqual(f("1e+2" + ".e+2" * reps + "."), want, reps)
+        self.assertGreaterEqual(len("1.e+2" + ".e+2" * 18000 + "."), KIB72 - 1728)
+        self.assertTrue(f("07" + ".e+2" * 18000 + "."))
+        self.assertTrue(f("08" + ".e+2" * 18001 + "."))
+        g = V.strip_comments
+        cases = [
+            ("x = 1.e+2.e+2.<c>return /'/; z = 'q<L>'<c>", "x = 1.e+2.e+2. return /'/; z = 'q<L>' "),
+            ("x = 1.e+2.e+2.e+2.<c>return / 2 / <c>3", "x = 1.e+2.e+2.e+2. return / 2 /  3"),
+            ("07.<c>return / 2 / <c>3", "07. return / 2 /  3"),
+            ("x = 08.<c>return /'/; z = 'q<L>'<c>", "x = 08. return /'/; z = 'q<L>' "),
+        ]
+        for src, want in cases:
+            self.assertEqual(g(_cw(src)), _cw(want), src)
+
+    def test_d6_i2_u_brace_refused(self):
+        for s in ("\\u{61}", "x = 1; // \\u{61}\n", "var \\u{61}1 = 2;", "'\\u{66}'"):
+            self.assertEqual(V.js_scan(s), ([], True), s)
+            self.assertGreater(V.count_banned(s), 0, s)
+        for rel in ("web/v54_poster/app.js", "web/v54/app.js", "web/v52/app_v52.js"):
+            t = (COMP / rel).read_bytes().decode("utf-8")
+            self.assertNotIn("\\u{", t, rel)
+            self.assertFalse(V.js_scan(t)[1], rel)
+
+    def test_d6_end_to_end_sandbox(self):
+        for p in D7_I1_POCS + D7_I2_POCS:
+            tmp, pin = _sandbox(self, js_extra=p)
+            with _patched(V, COMP=tmp, MANIFEST_SHA256=pin):
+                ok, out = V.run_check(None)
+            self.assertEqual((ok, out["status"]), (False, "V54_POSTER_NO_GO"), p)
+            self.assertTrue(out["checks"]["manifest_parity"], p)
+            self.assertFalse(out["checks"]["bundle_banned_api_zero"] and out["checks"]["external_urls_zero"] and
+                             out["checks"]["css_js_no_data_blob_scheme"], p)
+
+    def test_72kib_d6_chains_octal_and_u_brace(self):
+        css = _bundle_text("app.css")
+        f = V._js_is_member_dot
+        for name, s in sorted(_d7_bombs().items()):
+            self.assertGreaterEqual(len(s), KIB72 - 16, name)
+            t = SL2 + "\n" + s
+            h = s[:s.rfind(_O)]
+            for tag, fn, arg in (("strip", V.strip_comments, s), ("flip", lambda x: V._js_strip(x, True), s),
+                                 ("views", V.js_comment_views, s), ("banned", V.count_banned, t),
+                                 ("urls", V.count_external_urls, t), ("css_js", lambda x: V.scan_css_js(css, x), t),
+                                 ("member_dot", f, h)):
+                cpu, wall = _timed(fn, arg)
+                self.assertLessEqual(cpu, LIMIT_S, "%s %s cpu %.4f" % (name, tag, cpu))
+                self.assertLessEqual(wall, LIMIT_S, "%s %s wall %.4f" % (name, tag, wall))
 
 
 def _d3_bombs():
