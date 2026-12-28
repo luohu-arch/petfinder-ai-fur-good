@@ -58,12 +58,13 @@ import json
 import os
 import re
 import stat
+import struct
 import sys
 import time
 import types
 import unicodedata
 import zlib
-from itertools import compress, filterfalse
+from itertools import chain, compress, filterfalse, groupby
 from operator import itemgetter
 from pathlib import Path
 
@@ -335,7 +336,8 @@ def _bracket_keys(*names):
 
 # Network / storage APIs (G3) and DOM / dynamic-code sinks (G4) on the web bundle; built by concatenation so
 # this file stays clean under its own scans. The full v54 BANNED_BUNDLE scan runs as well.
-NETWORK_TOKENS = _bracket_keys("coo" + "kie", "op" + "en", "dom" + "ain") + ("`loca" + "tion`",) + (
+NETWORK_TOKENS = _bracket_keys("coo" + "kie", "op" + "en", "dom" + "ain", "navig" + "ator", "cach" + "es") + (
+    "`loca" + "tion`",) + (
     "fet" + "ch", "xmlhttp" + "request", "web" + "socket", "event" + "source", "send" + "beacon",
     "rtcpeer" + "connection", "work" + "er(", "work" + "er`", "sharedwork" + "er", "service" + "worker",
     "local" + "storage", "session" + "storage", "indexed" + "db", "document." + "cookie", "cook" + "iestore",
@@ -345,7 +347,7 @@ NETWORK_TOKENS = _bracket_keys("coo" + "kie", "op" + "en", "dom" + "ain") + ("`l
     'document["' + 'cookie"', "document['" + "cookie'", "cach" + "es[", 'window["' + 'open"', "window['" + "open'",
     '"work' + 'er"', "'work" + "er'", '"loca' + 'tion"', "'loca" + "tion'", "navig" + "ator[", "global" + "this",
 )
-SINK_TOKENS = _bracket_keys("wri" + "te", "settime" + "out", "setinter" + "val") + (
+SINK_TOKENS = _bracket_keys("wri" + "te", "writ" + "eln", "settime" + "out", "setinter" + "val") + (
     "inner" + "html", "outer" + "html", "insertadjacent" + "html", "document." + "write", "ev" + "al",
     "sethtml" + "unsafe", "dom" + "parser", "parsefrom" + "string", "createcontextual" + "fragment",
     "new" + "function", "src" + "doc", "java" + "script:", "settimeout(" + '"', "settimeout(" + "'",
@@ -390,29 +392,30 @@ _SUB_PRE = {}
 for _d in DENY:
     if _d[3]:
         _SUB_PRE[_d[3]] = tuple(sorted(set(_SUB_PRE.get(_d[3], ())) | {_d[0]}))
-_SUB_PRE_RB = {}
-for _d in DENY:
-    if _d[3] and _d[4]:
-        _SUB_PRE_RB[_d[3]] = tuple(sorted(set(_SUB_PRE_RB.get(_d[3], ())) | {_d[0]}))
 del _d
 _SUB_MIN = 6
+# Spans of at least this length are read in strided passes (_crc_stride), in blocks of _WIN_BLOCK windows.
+_SUB_LONG = 24
+_WIN_BLOCK = 512
+_WIN_STRUCT = struct.Struct("%ds" % _SUB_MIN * _WIN_BLOCK)
 _DENY_MAX = max(_DENY_LENS)
 _RB_CRC = tuple((s, frozenset(k[1] for k in _SUB_RB if k[0] == s)) for s in sorted({k[0] for k in _SUB_RB}))
 # Compounds with at least 3 characters or one separator (a lone 1-2 character run can never be or form an
 # entry, so it is skipped without building a string). A match always starts at a run start: where it fails
 # there, it fails at every later position of that run.
 _CCOMP_RE = re.compile(r"[0-9A-Za-z]{3,}(?:[-_.][0-9A-Za-z]+)*|[0-9A-Za-z]{1,2}(?:[-_.][0-9A-Za-z]+)+")
-_SEPC_RE = re.compile(r"(?<![0-9a-z])[0-9a-z]+(?:[-_.][0-9a-z]+)+")
-# Whole runs of >= 3 characters (a shorter run can never be an entry; a match always starts at a run start).
-_RUN3_RE = re.compile(r"[0-9a-z]{3,}")
 _MARKUP_RE = re.compile(r"<[^<>\n]{0,256}>|[*`~]")
+# HTML tags only: the tag pass of _strip_markup, and alone on the JS-folded views (a JS string holds no
+# markdown emphasis, and "*" is an operator there).
+_TAG_RE = re.compile(r"<[^<>\n]{0,256}>")
+_EMPH_DEL = {ord("*"): None, ord("`"): None, ord("~"): None}
+_DIGITS = "".join(map(chr, range(48, 58)))
 _IGN_RE = re.compile(u"[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
                      u"\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3"
                      u"\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
 _WIDE_TBL = str.maketrans({chr(c): " " for c in range(128) if not (chr(c).isalnum() or chr(c) in "-_.")})
 _SEP_DEL = {ord("-"): None, ord("_"): None, ord("."): None}
-_SPAN_RE = re.compile(r"[0-9A-Za-z]{6,}")
-_CRUN_RE = re.compile(r"[0-9A-Za-z._\-]*")
+_SEP_NUL = {ord("-"): "\x00", ord("_"): "\x00", ord("."): "\x00"}
 _CASED_RUN_RE = re.compile(r"[0-9A-Za-z]+")
 _PHONE_RE = re.compile(r"(?<![0-9A-Za-z+.])(?:\+?60[ -]?|0)[1-9][0-9]?[ -]?[0-9]{3,4}[ -]?[0-9]{4}(?![0-9A-Za-z])"
                        r"|(?<![0-9A-Za-z])\+[0-9]{1,3}[ -]?[0-9]{2,4}[ -]?[0-9]{3,4}[ -]?[0-9]{3,4}(?![0-9A-Za-z])")
@@ -453,6 +456,11 @@ _JS_CAT_RE = re.compile(r"['\"`] {0,8}\+ {0,8}['\"`]")
 # with an ampersand) and the slack around one site that any chained decode can reach.
 _SITE_PAD = 64
 _SITE_RES = {}
+# A delta range longer than this is split at an anchor looked up in the base view (_delta_regions): at most
+# _DELTA_ANCHORS anchors of _ANCHOR characters per view.
+_DELTA_DIRECT = 4096
+_DELTA_ANCHORS = 8
+_ANCHOR = 64
 _ID_ATTR_RE = re.compile(r'<(input|select|button)\s[^<>]{0,300}?\bid="([a-z][a-z0-9\-]{0,30})"')
 _NONASCII_RE = re.compile(r"[^\x00-\x7f]")
 # G9: assigned CJK Unified Ideographs (U+4E00..U+9FFC, all assigned since Unicode 13 / Python 3.9) and a fixed
@@ -467,12 +475,13 @@ LIMIT_S = 0.025
 KIB72 = 72 * 1024
 # G8: bench cases that must be registered (one or more per scanner of every gate) and the minimum case count.
 BENCH_REQUIRED = (
-    "cased_syn_two_end_esc", "cased_syn_zeros_esc", "deny_camel_flood", "deny_glued_hex", "deny_ignorables",
-    "deny_markup", "deny_prefix_flood", "deny_uniq_js_multi_web", "deny_web_views", "handle_ignorables",
-    "handle_web_views", "host_markup_ignorables", "host_web_views", "hygiene_zh", "hygiene_zh_punct", "ids_ci_zeros",
-    "ids_cs_zeros_esc", "kit_sections", "kit_tables", "money_entities", "money_js_escapes", "money_js_fold",
-    "money_lines", "nfkc_view", "phone_digits", "scan_css_js", "v54_banned_comments", "v54_net_tokens",
-    "v54_sink_tokens", "v54_urls_escapes",
+    "cased_syn_two_end_esc", "cased_syn_zeros_esc", "deny_camel_flood", "deny_comma_two_end_web", "deny_glued_hex",
+    "deny_ignorables", "deny_markup", "deny_markup_two_end_web", "deny_prefix_flood", "deny_sep_one_end_web",
+    "deny_uniq_js_multi_web", "deny_web_views", "handle_ignorables", "handle_web_views", "host_markup_ignorables",
+    "host_web_views", "hygiene_zh", "hygiene_zh_punct", "ids_ci_zeros", "ids_cs_zeros_esc", "kit_sections",
+    "kit_tables", "money_entities", "money_js_comment_cat", "money_js_escapes", "money_js_fold", "money_lines",
+    "nfkc_view", "phone_digits", "scan_css_js", "v54_banned_comments", "v54_net_tokens", "v54_sink_tokens",
+    "v54_urls_escapes",
 )
 BENCH_MIN_CASES = 50
 
@@ -625,9 +634,14 @@ def _clean(text):
 
 
 def _strip_markup(text):
-    """text without HTML tags and markdown emphasis (_MARKUP_RE); text itself when it holds none."""
-    if "<" in text or "*" in text or "`" in text or "~" in text:
-        return _MARKUP_RE.sub("", text)
+    """text without HTML tags and markdown emphasis (_MARKUP_RE); text itself when it holds none. Same result
+    as _MARKUP_RE.sub("", text), computed as the tag pass (_TAG_RE, only when a "<" occurs; a deleted "*", "`"
+    or "~" never creates or breaks a tag, and a tag that holds one is removed whole either way) followed by a
+    C-level delete of the emphasis characters."""
+    if "<" in text:
+        text = _TAG_RE.sub("", text)
+    if "*" in text or "`" in text or "~" in text:
+        text = text.translate(_EMPH_DEL)
     return text
 
 
@@ -695,65 +709,155 @@ def phone_hits(text):
     return len(_PHONE_RE.findall(text))
 
 
+def _add_new(out, vs):
+    """Append to out every view of vs that it does not hold yet; returns out."""
+    for v in vs:
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def _fold_sources(text, dec):
+    """The texts the JS-folded views are built from, each once: the raw text, the decoded text, the cleaned
+    decoded text (_clean: NUL and default-ignorables removed, NFKC) and, when that holds a "<", its tag-stripped
+    form (_TAG_RE); each followed by its literal-unaware comment strip when it holds a comment opener (one
+    linear regex pass, as v54 case_views uses for the decoded text; the unstripped text is kept as well, so a
+    comment opener inside a string literal never hides a fold, and the JS-aware strip still feeds the compacted
+    v54 views). Composing decode, clean and tag strip BEFORE the fold makes "x" + "\\u200by", "x" + "&#8203;y",
+    "x" + "\\uff59" and "x" + "<b>y</b>" read "xy"."""
+    m = v54()
+    cd = _clean(dec)
+    srcs = []
+    for s in (text, dec, cd, _TAG_RE.sub("", cd) if "<" in cd else cd):
+        if s in srcs:
+            continue
+        srcs.append(s)
+        if m._C_OPEN in s or m.SL2 in s:
+            _add_new(srcs, (m.strip_comments_naive(s),))
+    return srcs
+
+
+def _js_fold_views(text, dec):
+    """Space-preserving JS fold views: every fold source (_fold_sources) that holds a "+" with adjacent string
+    literals joined (_JS_CAT_RE; the spaces inside the literals are kept, so 'ab' + 'cd' + ' ' + 'x' reads
+    'abcd x', not the compacted 'abcdx'), and its cleaned form, each once."""
+    out = []
+    for s in _fold_sources(text, dec):
+        if "+" in s:
+            f = _JS_CAT_RE.sub("", s)
+            _add_new(out, (f, _clean(f)))
+    return out
+
+
+def _deep_views(text, dec):
+    """The v54 case-preserving whitespace-compacted views (folded, comment-stripped, decoded) with their
+    cleaned forms, plus, when the cleaned decoded text holds a "<", the compacted fold of its tag-stripped form
+    (and of that form's literal-unaware comment strip), each once."""
+    m = v54()
+    out = []
+    for v in m.case_views(text, dec, True):
+        _add_new(out, (v, _clean(v)))
+    cd = _clean(dec)
+    if "<" in cd:
+        st = _TAG_RE.sub("", cd)
+        for s in (st, m.strip_comments_naive(st) if m._C_OPEN in st or m.SL2 in st else st):
+            _add_new(out, (m._fold(m._squeeze(m._joined(s))),))
+    return out
+
+
+def _web_views(text, dec):
+    """With web=True: the space-preserving fold views (_js_fold_views) and the compacted views
+    (_deep_views)."""
+    return _add_new(_js_fold_views(text, dec), _deep_views(text, dec))
+
+
 def handle_hits(text, web=False):
     """At-handles on the raw, decoded, markup-stripped and cleaned views; with web=True also on the
-    case-preserving folded/comment-stripped views ("@" + "someone")."""
+    case-preserving web views (_web_views: folds composed with decode, _clean and the tag strip; "@" + "someone",
+    "@" + "\\u200bsomeone", "@" + "<b>someone</b>")."""
     m = v54()
     dec = m.decoded_view(text)
     vs = _plain_views(text, dec)
     if web:
-        vs += [v for v in m.case_views(text, dec, True) if v not in vs]
+        vs += [v for v in _web_views(text, dec) if v not in vs]
     return sum(len(_HANDLE_RE.findall(v)) for v in vs)
 
 
 def host_hits(text, web=False):
     """Bare host names (label.tld) and IPv4 literals on the raw and decoded views; with web=True also on the
-    lowercase folded/comment-stripped views ("evil" + ".com")."""
+    lowercase web views (_web_views: folds composed with decode, _clean and the tag strip; "evil" + ".com",
+    "evil" + "\\uff0ecom")."""
     m = v54()
     dec = m.decoded_view(text)
     vs = []
-    for v in _plain_views(text, dec):
+    for v in _plain_views(text, dec) + (_web_views(text, dec) if web else []):
         v = v.lower()
         if v not in vs:
             vs.append(v)
-    if web:
-        for v in m.case_views(text, dec, True):
-            v = v.lower()
-            if v not in vs:
-                vs.append(v)
     n = 0
     for v in vs:
         n += len(_HOST_RE.findall(v)) + len(_IPV4_RE.findall(v))
     return n
 
 
-def _sub_hits(spans, rb_only=False):
-    """Denylist entries with a prefix CRC that occur inside the given case-preserving alphanumeric spans: one
-    C-level pass takes the CRC-32 of every 6-character window, the windows whose CRC is an entry prefix give
-    the candidate starts, and the full entry lengths for that prefix are confirmed there (CRC-32, then
-    SHA-256). Linear in the total span length; prefix floods only add C-level slices per candidate. With
-    rb_only=True only the right-boundary entries (_SUB_RB) are looked for."""
-    pre = _SUB_PRE_RB if rb_only else _SUB_PRE
+def _crc_stride(buf, k):
+    """CRC-32 of the _SUB_MIN-byte windows of buf that start at k, k + _SUB_MIN, k + 2 * _SUB_MIN, ... and lie
+    inside buf (C-level: fixed-format struct unpacking, then zlib.crc32; no slice object per window)."""
+    m = (len(buf) - k) // _SUB_MIN
+    q, r = divmod(m, _WIN_BLOCK)
+    end = k + _SUB_MIN * _WIN_BLOCK * q
+    out = list(map(zlib.crc32, chain.from_iterable(_WIN_STRUCT.iter_unpack(buf[k:end]))))
+    if r:
+        out += map(zlib.crc32, struct.unpack("%ds" % _SUB_MIN * r, buf[end:end + _SUB_MIN * r]))
+    return out
+
+
+def _sub_hits(spans):
+    """Denylist entries with a prefix CRC that occur inside the given case-preserving alphanumeric spans: the
+    CRC-32 of every 6-character window is taken at C level, the windows whose CRC is an entry prefix give the
+    candidate starts, and the full entry lengths for that prefix are confirmed there (CRC-32, then SHA-256).
+    Long spans (>= _SUB_LONG characters) are joined first and read in _SUB_MIN strided passes (_crc_stride:
+    every position once; the few windows that cross the NUL between two long spans never confirm). Short spans
+    are grouped by length L, so each group is a run of fixed (L + 1)-byte records and the window at offset j of
+    every record comes out of one fixed-format struct pass (at most L - 5 passes per length, below _SUB_LONG):
+    only the windows that lie inside one span are built. Linear in the total span length; prefix floods only
+    add C-level slices per candidate."""
+    pre = _SUB_PRE
     if not spans or not pre:
         return set()
-    s = "\x00".join(spans)
+    longs = list(compress(spans, map((_SUB_LONG).__le__, map(len, spans))))
+    shorts = sorted(compress(spans, map((_SUB_LONG).__gt__, map(len, spans))), key=len)
+    s = "\x00".join(longs + shorts)
     low = s.lower().encode("ascii", "replace")
-    n = len(low)
-    if n < _SUB_MIN:
+    if len(low) < _SUB_MIN:
         return set()
     get = low.__getitem__
-    crcs = list(map(zlib.crc32, map(get, map(slice, range(n - _SUB_MIN + 1), range(_SUB_MIN, n + 1)))))
-    pos = list(compress(range(len(crcs)), map(pre.__contains__, crcs)))
     groups = {}
-    for p in pos:
-        groups.setdefault(crcs[p], []).append(p)
+    head = sum(map(len, longs)) + len(longs) - 1 if longs else -1
+    if longs:
+        buf = low[:head]
+        for k in range(_SUB_MIN):
+            crcs = _crc_stride(buf, k)
+            for i in compress(range(len(crcs)), map(pre.__contains__, crcs)):
+                groups.setdefault(crcs[i], []).append(k + _SUB_MIN * i)
+    pos = head + 1
+    for size, grp in groupby(shorts, len):
+        cnt = sum(1 for _ in grp)
+        rec = size + 1
+        buf = low[pos:pos + rec * cnt - 1] + b"\x00"
+        for j in range(size - _SUB_MIN + 1):
+            st = struct.Struct("%dx%ds%dx" % (j, _SUB_MIN, rec - j - _SUB_MIN))
+            crcs = list(map(zlib.crc32, chain.from_iterable(st.iter_unpack(buf))))
+            for i in compress(range(len(crcs)), map(pre.__contains__, crcs)):
+                groups.setdefault(crcs[i], []).append(pos + rec * i + j)
+        pos += rec * cnt
     found = set()
     for c6, ps in sorted(groups.items()):
         for size in pre[c6]:
             ends = list(map(size.__add__, ps))
             for w in set(map(get, map(slice, ps, ends))):
                 key = (size, zlib.crc32(w))
-                if len(w) != size or key not in _SUB_FULL or (rb_only and key not in _SUB_RB):
+                if len(w) != size or key not in _SUB_FULL:
                     continue
                 if hashlib.sha256(w).hexdigest()[:32] != _SUB_FULL[key]:
                     continue
@@ -787,16 +891,57 @@ def _compounds(v):
     return set(_CCOMP_RE.findall(v))
 
 
+def _delta_regions(base, v):
+    """Half-open ranges of v outside which v is made of stretches that occur in base verbatim: the common prefix
+    and suffix, and, while a remaining range is longer than _DELTA_DIRECT (both ends of v differ from base:
+    an escape, comment, tag or fold site near each end), up to _DELTA_ANCHORS anchors: the _ANCHOR characters
+    in the middle of the range are looked up in the matching range of base (C-level find) and the match is
+    extended both ways (C-level slice compares, _common_affix). Every matched stretch is bounded by ranges (an
+    empty one where two matches touch), so a run of v that touches a match boundary always meets a range."""
+    m = v54()
+    p, s = m._common_affix(base, v)
+    regions = []
+    todo = [(p, max(p, len(v) - s), p, max(p, len(base) - s))]
+    budget = _DELTA_ANCHORS
+    h = _ANCHOR // 2
+    while todo:
+        a, b, c, d = todo.pop()
+        if b - a <= _DELTA_DIRECT or budget <= 0:
+            regions.append((a, b))
+            continue
+        budget -= 1
+        mid = (a + b) // 2
+        q = base.find(v[mid - h:mid + h], c, d)
+        if q < 0:
+            regions.append((a, b))
+            continue
+        ls = m._common_affix(base[c:q], v[a:mid - h])[1]
+        rp = m._common_affix(base[q + 2 * h:d], v[mid + h:b])[0]
+        todo.append((a, mid - h - ls, c, q - ls))
+        todo.append((mid + h + rp, b, q + 2 * h + rp, d))
+    return regions
+
+
 def _delta_compounds(base, v):
-    """_compounds(v) minus compounds that v shares with base: only the part of v between its common prefix and
-    suffix with base is read, widened to whole runs of compound characters (letters, digits, "-", "_", "."),
-    so every compound left out lies inside an identical run of base and is a compound of base too. ASCII v;
-    a decoded or markup-stripped view of a long text that differs in a few places costs a few runs."""
-    p, s = v54()._common_affix(base, v)
-    hi = max(p, len(v) - s)
-    lo = p - _CRUN_RE.match(v[p - 1::-1]).end() if p else 0
-    hi = _CRUN_RE.match(v, hi).end()
-    return _compounds(v[lo:hi])
+    """_compounds(v) minus compounds that v shares with base: only the ranges of _delta_regions are read, each
+    widened to whole runs of compound characters (letters, digits, "-", "_", "."; C-level find/rfind on the
+    translated view), so every compound left out lies inside a run of v that sits strictly inside a stretch
+    that occurs verbatim in base (with the same non-compound character on each side), which is a run of base,
+    and its compounds are compounds of base too. ASCII v; a decoded, markup-stripped, comment-stripped or
+    folded view of a long text costs its changed runs (a few anchors), wherever they are."""
+    regions = sorted(_delta_regions(base, v))
+    w = v.translate(_WIDE_TBL)
+    n = len(v)
+    pieces = []
+    for a, b in regions:
+        lo = w.rfind(" ", 0, a) + 1
+        hi = w.find(" ", b)
+        hi = n if hi < 0 else hi
+        if pieces and lo <= pieces[-1][1]:
+            pieces[-1][1] = max(pieces[-1][1], hi)
+        else:
+            pieces.append([lo, hi])
+    return _compounds(" ".join(v[lo:hi] for lo, hi in pieces))
 
 
 def deny_hits(text, web=False):
@@ -804,14 +949,19 @@ def deny_hits(text, web=False):
     underscored compound and its separator-free form (any length). Longer entries also inside the
     separator-joined spans of those compounds (_sub_hits). Views: raw, decoded, markup-stripped and cleaned
     (_plain_views; non-ASCII views also lowercased); with web=True also every v54 folded/comment-stripped/
-    decoded view (string concatenation, comment-split tokens). One regex pass per view; everything after it
-    works on the distinct compounds, joined by NUL (C-level). CRC-32 prefilter, SHA-256 confirmation.
-    Right-boundary entries are also matched on the separator-free sub-runs of every separated compound
-    (prefix + entry + "-", "_" or "." + word), where the separator is the boundary."""
+    decoded view (string concatenation, comment-split tokens) and every space-preserving fold view
+    (_js_fold_views: 'ab' + 'cd' + ' ' + 'x' reads 'abcd x'), both composed with decode, _clean and the
+    tag strip (_fold_sources, _deep_views). One regex pass per view; everything after it works on the distinct
+    compounds, joined by NUL (C-level). CRC-32 prefilter, SHA-256 confirmation. Right-boundary entries are also
+    matched at the end of every separator-free sub-run of a separated compound (prefix + entry + "-", "_" or
+    "." + word), where the separator is the boundary (one C-level suffix check; a boundary inside a sub-run is a
+    boundary inside its span too and is read by _sub_hits)."""
     m = v54()
     dec = m.decoded_view(text)
     plain = _plain_views(text, dec)
-    deep = [v for v in m.case_views(text, dec, True) if v not in plain] if web else []
+    if web:
+        plain += [v for v in _js_fold_views(text, dec) if v not in plain]
+    deep = [v for v in _deep_views(text, dec) if v not in plain] if web else []
     # With web=True the deep views hold the whitespace-compacted raw and decoded text, whose spans contain every
     # span of the raw and decoded views, so those two are not window-scanned twice; and a compound of any other
     # plain view (markup-stripped, cleaned) that is also a compound of the raw or decoded view has the very same
@@ -822,10 +972,10 @@ def deny_hits(text, web=False):
     comps, span_comps, base = set(), set(), set()
     np = len(plain)
     for i, v in enumerate(plain + deep):
-        # Secondary plain views (decoded, markup-stripped, cleaned) are delta-sliced against the raw text, and
-        # secondary deep views against the first deep view (the compacted raw text): a compound they share with
-        # that base view is already in comps and in span_comps (or subsumed), so only the compounds they add
-        # are read.
+        # Secondary plain views (decoded, markup-stripped, cleaned, folded) are delta-sliced against the raw
+        # text, and secondary deep views against the first deep view (the compacted raw text): a compound they
+        # share with that base view is already in comps and in span_comps (or subsumed), so only the compounds
+        # they add are read.
         if i == 0 or i == np or not v.isascii():
             got = _compounds(v)
         else:
@@ -848,35 +998,44 @@ def deny_hits(text, web=False):
     sep_comps = list(filterfalse(str.isalnum, comps))
     short = compress(comps, map(_DENY_MAX.__ge__, map(len, comps)))
     toks = set("\x00".join(short).lower().split("\x00"))
-    # Only a compound holding a separator can hold a separated run (_SEPC_RE never starts inside a run).
-    sep_low = "\x00".join(sep_comps).lower()
-    seps = "\x00".join(_SEPC_RE.findall(sep_low)) if sep_comps else ""
+    # A compound holding a separator is one separated run (every compound is letters/digits runs joined by
+    # single separators, see _CCOMP_RE), so its tokens are the compound itself, its sub-runs and its
+    # separator-free form: C-level translate/split, no regex pass.
     if sep_comps:
+        sep_low = "\x00".join(sep_comps).lower()
         toks.update(sep_low.split("\x00"))
-    if seps:
-        toks.update(_RUN3_RE.findall(seps))
-        toks.update(seps.translate(_SEP_DEL).split("\x00"))
+        toks.update(sep_low.translate(_SEP_NUL).split("\x00"))
+        toks.update(sep_low.translate(_SEP_DEL).split("\x00"))
     toks = list(toks)
     cands = list(map(str.encode, compress(toks, map(_DENY_LENS.__contains__, map(len, toks)))))
     crc_ok = compress(cands, map(_DENY_CRC.__contains__, map(zlib.crc32, cands)))
     hit = {t for t in crc_ok if hashlib.sha256(t).hexdigest()[:32] in _DENY_SHA}
-    spans = sorted(set(_SPAN_RE.findall("\x00".join(span_comps).translate(_SEP_DEL))))
+    # Separator-free spans of the compounds (only letters, digits and NUL remain: split, keep >= _SUB_MIN).
+    spans = set("\x00".join(span_comps).translate(_SEP_DEL).split("\x00"))
+    spans = list(compress(spans, map((_SUB_MIN).__le__, map(len, spans))))
+    # A separator ends every sub-run of a separated compound: a right-boundary entry that ends there is an
+    # entry-long suffix of that sub-run (prefix + entry + "-" + word). Compacting glues a subsumed compound to
+    # the next word ("ab" + entry + " cd" -> one run), which only matters for a right-boundary entry at the very
+    # end of that compound: its separator-free tail is checked the same way. Every other boundary (a digit or
+    # camelCase hump after the entry) sits inside a span and is read by _sub_hits.
     separated = "\x00".join(filterfalse(str.isalnum, span_comps))
-    subruns = set(_SPAN_RE.findall(separated)) if separated else set()
-    # Compacting glues a subsumed compound to the next word ("ab" + entry + " cd" -> one run), which
-    # only matters for a right-boundary entry at the very end of that compound: its separator-free tail (the
-    # entry-long suffix, where the compound end is a boundary) is checked on its own (C-level suffix slices,
-    # CRC-32 then SHA-256). Inside a compound the compacted view keeps every boundary.
+    tails = separated.lower().translate(_SEP_NUL).split("\x00") if separated else []
     if base:
-        ends = "\x00".join(base).translate(_SEP_DEL).lower().split("\x00")
-        for size, crcs in _RB_CRC:
-            # A compound of exactly the entry length is a whole token and was checked above.
-            longer = compress(ends, map(size.__lt__, map(len, ends)))
-            sfx = list(map(str.encode, set(map(itemgetter(slice(-size, None)), longer))))
-            for w in compress(sfx, map(crcs.__contains__, map(zlib.crc32, sfx))):
-                if hashlib.sha256(w).hexdigest()[:32] == _SUB_FULL[(size, zlib.crc32(w))]:
-                    hit.add(w)
-    return len(hit | _sub_hits(spans) | _sub_hits(sorted(subruns), True))
+        tails += "\x00".join(base).translate(_SEP_DEL).lower().split("\x00")
+    return len(hit | _sub_hits(spans) | _rb_suffix_hits(tails))
+
+
+def _rb_suffix_hits(words):
+    """Right-boundary entries (_SUB_RB) that are the entry-long suffix of one of the given lowercase words
+    (distinct C-level suffix slices, CRC-32, then SHA-256)."""
+    hit = set()
+    for size, crcs in _RB_CRC:
+        longer = compress(words, map(size.__le__, map(len, words)))
+        sfx = list(map(str.encode, set(map(itemgetter(slice(-size, None)), longer))))
+        for w in compress(sfx, map(crcs.__contains__, map(zlib.crc32, sfx))):
+            if hashlib.sha256(w).hexdigest()[:32] == _SUB_FULL[(size, zlib.crc32(w))]:
+                hit.add(w)
+    return hit
 
 
 def money_unlabelled(text, js=False):
@@ -887,25 +1046,46 @@ def money_unlabelled(text, js=False):
     with adjacent string literals folded (_JS_CAT_RE: the spaces inside the literals are kept, so "cost USD " +
     "500", "price " + "50" + " RM only" and "$" /*c*/ + "500" read "cost USD 500", "price 50 RM only" and
     "$500"). The earlier view (all spaces dropped, then folded) is still read as well, on the text with and
-    without comments, so no amount found before is missed ("$" + "  500")."""
+    without comments, so no amount found before is missed ("$" + "  500"). The cleaned decoded view (_clean:
+    NUL and default-ignorables removed, NFKC) is folded too, and every folded view holding a tag opener is also
+    read tag-stripped, so "$" + "&#8203;500", "\\uff04" + "500" and "$" + "<b>500</b>" read "$500". Identical
+    sources (escape-free text: raw, decoded and cleaned are the same) are stripped and folded once."""
     m = v54()
     dec = m.decoded_view(text)
     raw = m._JS_ESC_RE.sub(" ", text) if js else text
     vs = _plain_views(raw, dec)
     if js:
         srcs = []
-        for v in (raw, dec):
-            srcs.append(v)
+        for v in (raw, dec, _clean(dec)):
+            if v not in srcs:
+                srcs.append(v)
+        for v in list(srcs):
             if m._C_OPEN in v or m.SL2 in v:
-                srcs.append(m.strip_comments(v))
+                c = m.strip_comments(v)
+                if c not in srcs:
+                    srcs.append(c)
         for v in srcs:
             for f in (v, _JS_CAT_RE.sub("", v) if "+" in v else v, m._fold(v.replace(" ", ""))):
-                if f not in vs:
-                    vs.append(f)
+                for x in (f, _strip_markup(f) if "<" in f else f):
+                    if x not in vs:
+                        vs.append(x)
     n = 0
     for v in vs:
-        n += sum(1 for line in v.split("\n") if _MONEY_RE.search(line) and SIM not in line)
+        if _money_possible(v):
+            n += sum(1 for line in v.split("\n") if _MONEY_RE.search(line) and SIM not in line)
     return n
+
+
+def _money_possible(v):
+    """False only when _MONEY_RE cannot match anywhere in v: every match holds an ASCII digit and either "$" or
+    a currency code, and under re.I a code letter only matches what case-folds to it (C-level containment
+    checks on the lowercased, or for non-ASCII text the case-folded, view)."""
+    if not any(map(v.__contains__, _DIGITS)):
+        return False
+    if "$" in v:
+        return True
+    f = v.lower() if v.isascii() else v.casefold()
+    return "usd" in f or "myr" in f or "rm" in f
 
 
 def hygiene(data, allow_zh=False):
@@ -1211,7 +1391,17 @@ def bench_cases(ids=None, lengths=None, cased=None):
     canary6 = "zzv55c"
     js_mix = (("ab'+'cd/" + "*x*/ ") * KIB72)[:KIB72]
     uniq_sp = " ".join("%06x" % i for i in range(11000))[:KIB72]
+    # Delta-2 review probes (D2-I-1): one-ended separated compounds, two-ended comma/markup JS views, and a JS
+    # comment/concatenation flood for the money scanner.
+    uniq_sep = " ".join("%06x-%06x" % (i, i + 1) for i in range(5500))[:KIB72]
+    uniq_comma = ",".join("%06x" % i for i in range(11000))[:KIB72]
+    js_open, js_close = "/" + "*x*/'\\u0061'+'b'", "'c'+'\\u0064'/" + "*y*/"
     return {
+        "deny_sep_one_end_web": (lambda s: deny_hits(s, True), js_open + " " + uniq_sep[:73700]),
+        "deny_comma_two_end_web": (lambda s: deny_hits(s, True), js_open + "," + uniq_comma[:73690] + "," + js_close),
+        "deny_markup_two_end_web": (lambda s: deny_hits(s, True),
+                                    "<b>" + js_open + " " + uniq_comma[:73680] + " " + js_close + "</b>"),
+        "money_js_comment_cat": (lambda s: money_unlabelled(s, True), (("/" + '*c*/"a " + "b " ') * 4500)[:KIB72]),
         "deny_uniq_js_multi_web": (lambda s: deny_hits(s, True), "/" + "*x*/'\\u0061'+'b' " + uniq_sp[:KIB72 - 18]),
         "cased_syn_two_end_esc": (lambda s: cased_id_hits(s, syn_cased, [9, 32]),
                                   "\\u0061" + "0" * KIB72 + "\\u0062"),

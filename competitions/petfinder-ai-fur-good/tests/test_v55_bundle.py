@@ -9,15 +9,18 @@ writes into the repository (sandboxes live in private temp dirs that are removed
 
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import json
 import os
+import random
 import shutil
 import socket
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -781,6 +784,166 @@ class Delta2Tests(unittest.TestCase):
                 self.assertEqual(V.deny_hits(v, rel in V.WEB), 0, rel)
                 self.assertEqual(V.host_hits(v, rel in V.WEB), 0, rel)
                 self.assertEqual(V.handle_hits(v, rel in V.WEB), 0, rel)
+
+
+class Delta3Tests(unittest.TestCase):
+    """Regression tests for the Delta-3 fixes (D2-I-1..D2-I-3) of the Delta-2 blind review. Every probe string
+    is built by concatenation so that this file stays clean under the gate's own scans."""
+
+    maxDiff = None
+    CAN = "zzv55canary"
+    HND = "handle"
+    CON = "con" + "tra"
+    NEG = ("contrast", "contrast_label", "contrastive", "contrary", "contradiction", "subcontract", "high-contrast",
+           "CONTRAST")
+
+    def test_d2_i1_bench_probes_registered(self):
+        """D2-I-1 (G8): H4, H5, H10 and H11 of the review are registered, required, >= 72 KiB and byte-exact;
+        the delta-sliced views still find an entry injected anywhere in them."""
+        k = V.KIB72
+        uniq_sep = " ".join("%06x-%06x" % (i, i + 1) for i in range(5500))[:k]
+        uniq_comma = ",".join("%06x" % i for i in range(11000))[:k]
+        op, cl = "/" + "*x*/'\\u0061'+'b'", "'c'+'\\u0064'/" + "*y*/"
+        want = {
+            "deny_sep_one_end_web": op + " " + uniq_sep[:73700],
+            "deny_comma_two_end_web": op + "," + uniq_comma[:73690] + "," + cl,
+            "deny_markup_two_end_web": "<b>" + op + " " + uniq_comma[:73680] + " " + cl + "</b>",
+            "money_js_comment_cat": (("/" + '*c*/"a " + "b " ') * 4500)[:k],
+        }
+        cases = V.bench_cases()
+        for name, arg in sorted(want.items()):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertEqual(cases[name][1], arg, name)
+            self.assertGreaterEqual(len(arg), k - 16, name)
+            self.assertEqual(cases[name][0](arg), 0, name)
+        for name in ("deny_sep_one_end_web", "deny_comma_two_end_web", "deny_markup_two_end_web"):
+            arg = want[name]
+            for at in (40, len(arg) // 3, len(arg) // 2, len(arg) - 40):
+                for ins in (" " + self.CAN + self.HND + " ", " '" + self.CAN + "'+'" + self.HND + "' ",
+                            " my" + self.CON + "-x ", " '" + self.CON[:3] + "' + '" + self.CON[3:] + "' + ' ' + 'x' "):
+                    self.assertGreaterEqual(V.deny_hits(arg[:at] + ins + arg[at:], True), 1, (name, at, ins))
+        arg = want["money_js_comment_cat"]
+        for at in (5, len(arg) // 2, len(arg) - 30):
+            self.assertGreaterEqual(V.money_unlabelled(arg[:at] + '\n"$" + "5' + '0";\n' + arg[at:], True), 1, at)
+
+    def test_d2_i1_sub_hits_matches_brute_force(self):
+        """D2-I-1: the strided/record window passes of _sub_hits find exactly what a brute-force scan of every
+        window of every span finds (whole entries, right boundary at span end, digit and camelCase hump)."""
+        def naive(spans):
+            found = set()
+            for sp in spans:
+                low = sp.lower().encode("ascii")
+                for (size, crc), sha in V._SUB_FULL.items():
+                    for p in range(len(low) - size + 1):
+                        w = low[p:p + size]
+                        if zlib.crc32(w) != crc or hashlib.sha256(w).hexdigest()[:32] != sha:
+                            continue
+                        if (size, crc) in V._SUB_RB:
+                            e = p + size
+                            nxt = sp[e] if e < len(sp) else "\x00"
+                            if nxt.isalpha() and not (sp[e - 1].islower() and nxt.isupper()):
+                                continue
+                        found.add(w)
+            return found
+
+        rnd = random.Random(631)
+        ins = (self.CAN + self.HND, self.CON, self.CON.capitalize() + "Q", self.CON + "q", self.CON + "7",
+               (self.CAN + self.HND).upper())
+        hits = 0
+        for _ in range(400):
+            spans = set()
+            for _ in range(rnd.randint(1, 10)):
+                s = "".join(rnd.choice("abzAZ019") for _ in range(rnd.choice((0, 3, 6, 7, 12, 23, 24, 25, 61))))
+                if rnd.random() < 0.6:
+                    p = rnd.randint(0, len(s))
+                    s = s[:p] + rnd.choice(ins) + s[p:]
+                if len(s) >= 6:
+                    spans.add(s)
+            spans = sorted(spans)
+            got = V._sub_hits(spans)
+            self.assertEqual(got, naive(spans), spans)
+            hits += bool(got)
+        self.assertGreater(hits, 100)
+
+    def test_d2_i1_delta_regions_cover_every_new_compound(self):
+        """D2-I-1: with edits at both ends and in the middle, every compound a view adds to its base view is
+        read by _delta_compounds (the anchored multi-range diff)."""
+        rnd = random.Random(1631)
+        seps = (" ", ",", "-", ".", "_", "'", "+", "*", "/", "<", ">", "\n")
+        edits = ("\\u0061", "<b>", "</b>", "*", "'+'", " ", "x", "", "&#97;", "-", ".")
+        for trial in range(60):
+            toks = ["%x" % rnd.randrange(1 << 24) for _ in range(rnd.choice((300, 1500, 3000)))]
+            base = "".join(t + rnd.choice(seps) for t in toks)
+            v = base
+            for _ in range(rnd.randint(1, 6)):
+                p = rnd.randrange(len(v) + 1)
+                q = min(len(v), p + rnd.randint(0, 6))
+                v = v[:p] + rnd.choice(edits) + v[q:]
+            want = V._compounds(v) - V._compounds(base)
+            self.assertLessEqual(want, V._delta_compounds(base, v), trial)
+        self.assertEqual(V._delta_compounds("ab cd", "ab cd"), set())
+
+    def test_d2_i1_strip_markup_equals_regex(self):
+        """D2-I-1: the faster _strip_markup (tag pass, then C-level emphasis delete) equals _MARKUP_RE.sub."""
+        rnd = random.Random(2631)
+        for _ in range(3000):
+            t = "".join(rnd.choice("<>ab*`~\n /") for _ in range(rnd.randint(0, 300)))
+            self.assertEqual(V._strip_markup(t), V._MARKUP_RE.sub("", t), repr(t))
+        long_tag = "<" + "a" * 300 + "*>"
+        self.assertEqual(V._strip_markup(long_tag), V._MARKUP_RE.sub("", long_tag))
+
+    def test_d2_i2_space_literal_fold(self):
+        """D2-I-2 (G5): a space literal in a JS concatenation keeps the right boundary; the 8 English controls
+        stay 0 in the same shape."""
+        c = self.CON
+        for pre in ("", "my"):
+            t = "var s = '" + pre + c[:3] + "' + '" + c[3:] + "' + ' ' + 'foo';"
+            self.assertGreaterEqual(V.deny_hits(t, True), 1, t)
+            self.assertGreaterEqual(V.deny_hits(t.replace("'", '"'), True), 1, t)
+            self.assertGreaterEqual(V.deny_hits(t.replace(" + ' '", " /" + "*c*/ + ' '"), True), 1, t)
+        self.assertEqual(len(self.NEG), 8)
+        for n in self.NEG:
+            for t in ("var s = 'a' + ' ' + '" + n + "' + ' ' + 'b';", "var s = '" + n + "' + ' ' + 'foo';",
+                      "var s = '" + n[:3] + "' + '" + n[3:] + "' + ' ' + 'b';"):
+                self.assertEqual(V.deny_hits(t, True), 0, t)
+                self.assertEqual(V.deny_hits(t), 0, t)
+
+    def test_d2_i2_fold_composes_with_clean_and_markup(self):
+        """D2-I-2 (G3/G5/G6): JS concatenation composed with ignorables (raw and entity), full-width forms and
+        tags, in deny_hits, handle_hits, host_hits and money_unlabelled; labelled amounts stay 0."""
+        zw, ent = "\u200b", "&#" + "8203;"
+        can = self.CAN
+        for x in (zw + self.HND, ent + self.HND, "\uff48" + self.HND[1:], "<b>" + self.HND + "</b>"):
+            t = 'var s = "' + can + '" + "' + x + '";'
+            self.assertGreaterEqual(V.deny_hits(t, True), 1, t)
+        self.assertGreaterEqual(V.handle_hits('var u = "@" + "' + zw + 'someone";', True), 1)
+        self.assertGreaterEqual(V.handle_hits('var u = "@" + "<b>someone</b>";', True), 1)
+        self.assertGreaterEqual(V.host_hits('var h = "evil" + "\uff0ec' + 'om";', True), 1)
+        self.assertGreaterEqual(V.host_hits('var h = "evil" + "<b>.c' + 'om</b>";', True), 1)
+        money = ['var a = "$" + "' + ent + '5' + '00";\n', 'var a = "cost USD " + "' + ent + '5' + '00";\n',
+                 'var a = "\uff04" + "5' + '00";\n', 'var a = "cost \uff35\uff33\uff24 " + "5' + '00";\n',
+                 'var a = "$" + "<b>5' + '00</b>";\n']
+        for t in money:
+            self.assertGreaterEqual(V.money_unlabelled(t, True), 1, t)
+            self.assertEqual(V.money_unlabelled(t.replace(";\n", ' + " ' + V.SIM + '";\n'), True), 0, t)
+        self.assertEqual(V.money_unlabelled('var a = "M7 " + "is 4 of 6";\n', True), 0)
+        self.assertEqual(V.handle_hits('var u = "a" + "' + zw + 'b";', True), 0)
+
+    def test_d2_i3_bracket_keys_writeln_navigator_caches(self):
+        """D2-I-3 (G3/G4): writeln, navigator and caches bracket keys on any receiver; clean bundle stays 0."""
+        q, bq = '"', "`"
+        wl, nv, ch = "writ" + "eln", "navi" + "gator", "cach" + "es"
+        pocs = ["var d = document; d[" + q + wl + q + ']("x");', "document[" + bq + wl + bq + ']("x");',
+                "window[" + q + nv + q + "].clipboard.readText();", "self[" + bq + nv + bq + "].storage.estimate();",
+                "window[" + q + ch + q + "].match(r);"]
+        for t in pocs:
+            for t2 in (t, t.replace('"', "'")):
+                n = P.count_tokens(t2, V.NETWORK_TOKENS) + P.count_tokens(t2, V.SINK_TOKENS, P.BANNED_CASE)
+                self.assertGreaterEqual(n, 1, t2)
+        keys = V._bracket_keys(wl, nv, ch)
+        self.assertTrue(set(keys) <= set(V.NETWORK_TOKENS) | set(V.SINK_TOKENS))
+        for rel in sorted(V.WEB):
+            self.assertEqual(P.count_tokens(_text(rel), keys), 0, rel)
 
 
 if __name__ == "__main__":
