@@ -1156,6 +1156,117 @@ class Delta5VerifierTests(unittest.TestCase):
                 self.assertLessEqual(wall, 0.001, "%s wall %.5f" % (s, wall))
 
 
+_D6_X = "var a = \"x<L>\"; "
+_D6_B = "var a = \"x" + _O + "\";\n"
+_D6_BW = "document<c>.write(\"x\"); var z = '\"" + _C + "';"
+# D5-I-1: a member "." right after a digit (identifier, float, exponent, hex or "1..") before a comment run.
+D6_I1_POCS = tuple(_cw(p) for p in (
+    _D6_X + "var x1 = { return: 1 }; x1.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "var x1 = { return: 1 }; x1.<c>return / \"/\"; el[\"inner\" + <c> \"HTML\"] = s; var z = '\"';",
+    _D6_X + "var x1 = { return: 1 }; x1.<c>return / \"/\"; " + D5_EVIL,
+    _D6_X + "var x1 = { return: 1 }; x1.<c>return / \"/\"; var d = \"da\" + <c> \"ta:text/html,1\"; var z = '\"';",
+    _D6_X + "var x1 = { if: function(){ return 1; } }; x1.<c>if (1) / \"/\"; " + D5_DW,
+    _D6_X + "var x0 = { while: function(){ return 1; } }; x0.<c>while (1) / \"/\"; " + D5_DW,
+    _D6_X + "var v54 = { for: function(){ return 1; } }; v54.<c>for (1) / \"/\"; " + D5_DW,
+    _D6_X + "var a9 = { with: function(){ return 1; } }; a9.<c>with (1) / \"/\"; " + D5_DW,
+    _D6_X + "var _0 = { return: 1 }; _0.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "var x1 = { if: function(){ return 1; } }; if (x1.<c>if (1) / \"/\") {} " + D5_DW,
+    _D6_B + "var x1 = { return: 1 }; x1.<L>\nreturn / \"/\"; " + _D6_BW,
+    _D6_X + "1..<c>return / \"/\"; " + D5_DW,
+    _D6_X + "1..<c>if (1) / \"/\"; " + D5_DW,
+    _D6_X + "1.0.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "1e2.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "1e+2.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "1e-2.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "0x1.<c>return / \"/\"; " + D5_DW,
+))
+# D5-I-2: a spread "..." or an ASI-ended trailing-dot decimal ("1.") is not a member dot.
+D6_I2_POCS = tuple(_cw(p) for p in (
+    _D6_X + "var s = [...typeof /\"/]; " + D5_DW,
+    _D6_X + "var s = [...typeof /\"/]; el[\"inner\" + <c> \"HTML\"] = s; var z = '\"';",
+    _D6_X + "var s = [...typeof /\"/]; " + D5_EVIL,
+    _D6_X + "var s = [...typeof /\"/]; var d = \"da\" + <c> \"ta:text/html,1\"; var z = '\"';",
+    _D6_X + "var s = ({ ...void /\"/ }); " + D5_DW,
+    _D6_X + "var s = ({ ...delete /\"/ }); " + D5_DW,
+    "function* g() { " + _D6_X + "var s = [...yield /\"/]; " + D5_DW + " }",
+    "async function g() { " + _D6_X + "var s = [...await /\"/]; " + D5_DW + " }",
+    "function f() { " + _D6_B + "var x = 1.\nreturn /\"/; " + _D6_BW + " }",
+    "function f() { " + _D6_B + "var x = 1_000.\nreturn /\"/; " + _D6_BW + " }",
+    _D6_B + "var x = 1.\nif (1) /\"/; " + _D6_BW,
+    _D6_B + "var x = 1.\nwhile (0) /\"/; " + _D6_BW,
+    "function f() { " + _D6_B + "var x = 1.\nthrow /\"/; " + _D6_BW + " }",
+    "async function g(y) { " + _D6_B + "var x = 1.\nfor await (var i of y) /\"/; " + _D6_BW + " }",
+))
+# Further node --check rc=0 variants: "a1e+2." (a member-free "a1e + 2."), "1.5e+2." / "1.e+2." numbers with a
+# member dot, "$1." / "0b1." / "0o1." / "1_000e+2." member dots, and a spread across a comment run.
+D6_EXTRA = tuple(_cw(p) for p in (
+    "function f() { " + _D6_B + "var a1e = 1; var x = a1e+2.\nreturn /\"/; " + _D6_BW + " }",
+    _D6_X + "1.5e+2.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "1.e+2.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "1_000e+2.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "var $1 = { return: 1 }; $1.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "0b1.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "0o1.<c>return / \"/\"; " + D5_DW,
+    _D6_X + "var s = [...<c>typeof /\"/]; " + D5_DW,
+    "function f() { " + _D6_B + "var e = 1; var x = 1.5.e+2.\nreturn /\"/; " + _D6_BW + " }",
+))
+
+
+class Delta6VerifierTests(unittest.TestCase):
+    """Regression tests for D5-I-1 and D5-I-2 (Item 594 Delta-6)."""
+
+    def test_d5_pocs_blocked(self):
+        css, js = _bundle_text("app.css"), _bundle_text("app.js")
+        self.assertEqual((len(D6_I1_POCS), len(D6_I2_POCS)), (18, 14))
+        for p in D6_I1_POCS + D6_I2_POCS + D6_EXTRA:
+            self.assertGreater(_hits(css, js, p), 0, p)
+            # "...yield /re/" and "...await /re/" are the counted ambiguous (regex-by-default) keyword cases.
+            self.assertEqual(V._js_strip(p)[1], int("yield /" in p or "await /" in p), p)
+
+    def test_d5_member_dot_semantics(self):
+        f = V._js_is_member_dot
+        member = ("x.", "?.", "x?.", "1..", ").", "].", ".", "x1.", "_0.", "$1.", "1.0.", "0x1.", "0b1.", "0o1.",
+                  "1e2.", "1E2.", "1e+2.", "1e-2.", "1_000e+2.", "1.5e+2.", "1.e+2.", " 1.e-2.", "x\n.1e+2.",
+                  "(1e+2.", "a + 1e+2.")
+        decimal = ("1.", "0.", "42.", "1_000.", " 1.", "a1e+2.", "x = 1.", "x.e+2.", "1.1.e+2.", "0x1.e+2.",
+                   "...", "x...", "[...", "", "x", "1", "e+2.", "+2.", "x = -2.", "_1e+2.", "_1.e+2.",
+                   "x._1e-2.")
+        for s in member:
+            self.assertTrue(f(s), s)
+            self.assertTrue(V._js_is_member_prefix(s), s)
+        for s in decimal:
+            self.assertFalse(f(s), s)
+        self.assertTrue(V._js_is_member_prefix("this.#"))
+        self.assertFalse(V._js_is_member_prefix("x = 1."))
+        self.assertEqual(len("0" * 73720 + "."), KIB72 - 7)
+        self.assertFalse(f("0" * 73720 + "."))
+        g = V.strip_comments
+        cases = [
+            ("x1.<c>return / 2 / <c>3", "x1. return / 2 /  3"),
+            ("1e+2.<c>return / 2 / <c>3", "1e+2. return / 2 /  3"),
+            ("1..<c>if (1) / 2 / <c>3", "1.. if (1) / 2 /  3"),
+            ("x = 1.<c>return /'/; z = 'q<L>'<c>", "x = 1. return /'/; z = 'q<L>' "),
+            ("x = a1e+2.<c>return /'/; z = 'q<L>'<c>", "x = a1e+2. return /'/; z = 'q<L>' "),
+            ("x = [...<c>typeof /'/]; z = 'q<L>'<c>", "x = [... typeof /'/]; z = 'q<L>' "),
+            ("x = [...typeof /'/]; z = 'q<L>'<c>", "x = [...typeof /'/]; z = 'q<L>' "),
+            ("x = 1.\nreturn /'/; z = 'q<L>'<c>", "x = 1.\nreturn /'/; z = 'q<L>' "),
+            ("x = 1.\nfor await (y of z) /'/; z = 'q<L>'<c>", "x = 1.\nfor await (y of z) /'/; z = 'q<L>' "),
+            ("x1.for await (y) / 2 / <c>3", "x1.for await (y) / 2 /  3"),
+        ]
+        for src, want in cases:
+            self.assertEqual(g(_cw(src)), _cw(want), src)
+
+    def test_d5_end_to_end_sandbox(self):
+        for p in D6_I1_POCS + D6_I2_POCS + D6_EXTRA:
+            tmp, pin = _sandbox(self, js_extra=p)
+            with _patched(V, COMP=tmp, MANIFEST_SHA256=pin):
+                ok, out = V.run_check(None)
+            self.assertEqual((ok, out["status"]), (False, "V54_POSTER_NO_GO"), p)
+            self.assertTrue(out["checks"]["manifest_parity"], p)
+            self.assertFalse(out["checks"]["bundle_banned_api_zero"] and out["checks"]["external_urls_zero"] and
+                             out["checks"]["css_js_no_data_blob_scheme"], p)
+
+
 def _d3_bombs():
     """72 KiB inputs aimed at the JS-aware scanner (D2-I-1 fix)."""
     k, q, b = KIB72, "\"", "`"
@@ -1242,6 +1353,12 @@ def _d5_bombs():
         "member_dots": ("if((" + ". " * k)[:k],
         "esc_cc_raw": (ESC + "x=/" + "[" * k)[:k],
         "esc_member_cmt_kw": (ESC + ("x." + cm + "if(1)/2;") * k)[:k],
+        "d6_digit_dot": "0" * 73720 + ".",
+        "d6_digit_dot_cmt": "x=" + "0" * (k - 24) + "." + cm + "return/2",
+        "d6_exp_dot_cmt": ("x=1" + "0" * (k - 40) + "e+" + "0" * 8 + "." + cm + "return/2")[:k],
+        "d6_digit_dot_flood": (("1e+2." + cm + "return/2;") * k)[:k],
+        "d6_spread_flood": ("[...typeof/2/," * k)[:k],
+        "d6_decimal_nl_flood": ("x=1.\nreturn/2/;" * k)[:k],
     }
 
 

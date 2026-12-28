@@ -385,6 +385,50 @@ def decoded_view(text):
 
 
 _OP, _VAL, _RUN, _AMB_OP, _AMB_VAL = 0, 1, 2, 3, 4
+_JS_DIG_ = "0123456789_"
+
+
+def _js_digits_start(s, j):
+    """Start index of the run of [0-9_] characters ending right before s[j] (j when there is none)."""
+    while j > 0 and s[j - 1] in _JS_DIG_:
+        j -= 1
+    return j
+
+
+def _js_is_member_dot(s):
+    """Whether the final "." of s is a member-access dot (or the dot of "?."), not a spread/rest "..." and not
+    the dot of a trailing-dot decimal literal ("1.", "42.", "1_000."). Linear in the trailing digit run, no
+    regex. A dot right after a [0-9_] run is a member dot when that run ends an identifier ("x1.", "_0.": a
+    leading "_" never starts a number), a number that already holds a "." or a letter ("1.0.", "0x1.", "1e2.")
+    or a signed exponent ("1e+2.", "1.5e-2.", "1.e+2."); "a1e+2." is "a1e + 2." (a trailing-dot decimal)."""
+    if not s.endswith(".") or s.endswith("..."):
+        return False
+    i = len(s) - 1
+    j = _js_digits_start(s, i)
+    if j == i or s[j] == "_":
+        return True
+    if j == 0:
+        return False
+    ch = s[j - 1]
+    if ch in _JS_IDCH or ch == ".":
+        return True
+    if (ch == "+" or ch == "-") and j >= 2 and s[j - 2] in "eE":
+        k = _js_digits_start(s, j - 2)
+        if k == j - 2:
+            # "1.e+2." (a number) versus "x.e+2." / "1.1.e+2." (a member "e" plus a trailing-dot decimal).
+            if k == 0 or s[k - 1] != ".":
+                return False
+            k = _js_digits_start(s, k - 1)
+            if k == j - 3 or s[k] == "_":
+                return False
+            return k == 0 or (s[k - 1] not in _JS_IDCH and s[k - 1] != ".")
+        return s[k] != "_" and (k == 0 or s[k - 1] not in _JS_IDCH)
+    return False
+
+
+def _js_is_member_prefix(h):
+    """Whether the code h (right-stripped) ends in a member "." / "?." or a private-name "#"."""
+    return h.endswith("#") or _js_is_member_dot(h)
 
 
 def _js_tail_word(text, s, e, cdot=False):
@@ -393,7 +437,7 @@ def _js_tail_word(text, s, e, cdot=False):
     r = text[s:e]
     head = r.rstrip(_JS_IDCH)
     h = head.rstrip()
-    return r[len(head):], h.endswith((".", "#")) or (cdot and not h)
+    return r[len(head):], _js_is_member_prefix(h) or (cdot and not h)
 
 
 def _js_run_state(text, s, e, cdot=False):
@@ -435,8 +479,8 @@ def _js_is_cond(text, ps, pe, cfor=False, cdot=False):
     head = text[ps:pe - 5].rstrip()
     if not head:
         return cfor
-    return head.endswith("for") and head[:-3].rstrip(_JS_IDCH) == head[:-3] and not head[:-3].rstrip().endswith(
-        (".", "#"))
+    return head.endswith("for") and head[:-3].rstrip(_JS_IDCH) == head[:-3] and not _js_is_member_prefix(
+        head[:-3].rstrip())
 
 
 def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
@@ -497,8 +541,7 @@ def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
             fw = (prev == _RUN and text.endswith("for", ps, pe) and
                   _js_tail_word(text, ps, pe, cdot) == ("for", False))
             # One bit for a member "." / "?." right before the comment run (not a number's "1." or a spread).
-            dw = (prev == _RUN and text[pe - 1] == "." and
-                  not (pe - 2 >= ps and ("0" <= text[pe - 2] <= "9" or text[pe - 2] == ".")))
+            dw = prev == _RUN and text[pe - 1] == "." and _js_is_member_dot(text[ps:pe])
             pos = _JS_CMT_RUN(text, pos).end()
             out.append(text[keep:cs])
             out.append(" ")
