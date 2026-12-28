@@ -620,5 +620,168 @@ class Delta1Tests(unittest.TestCase):
             self.assertTrue(se.startswith("REFUSED"), argv)
 
 
+class Delta2Tests(unittest.TestCase):
+    """Regression tests for the Delta-2 fixes (D1-I-1..D1-I-3) of the Delta-1 blind review. Every probe string
+    is built by concatenation so that this file stays clean under the gate's own scans."""
+
+    maxDiff = None
+    CAN = "zzv55canary"
+    HND = "handle"
+    CON = "con" + "tra"
+
+    def _syn(self):
+        syn = {"%09x" % (i * 7919) for i in range(10294)} | {"%032x" % (i * 104729) for i in range(10294)}
+        return {i.upper() for i in syn}
+
+    def test_d1_i1_bench_probes_registered(self):
+        """D1-I-1 (G8): both 72 KiB probes are registered, required, and hold the review's exact inputs."""
+        cases = V.bench_cases()
+        uniq_sp = " ".join("%06x" % i for i in range(11000))[:73728]
+        want_deny = "/" + "*x*/'\\u0061'+'b' " + uniq_sp[:73710]
+        want_cased = "\\u0061" + "0" * 73728 + "\\u0062"
+        self.assertEqual(cases["deny_uniq_js_multi_web"][1], want_deny)
+        self.assertEqual(cases["cased_syn_two_end_esc"][1], want_cased)
+        for name in ("deny_uniq_js_multi_web", "cased_syn_two_end_esc"):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertGreaterEqual(len(cases[name][1]), V.KIB72)
+        syn_cased = self._syn()
+        self.assertGreater(V.cased_id_hits(want_cased, syn_cased, [9, 32]), 0)
+        self.assertEqual(cases["cased_syn_two_end_esc"][0](want_cased), V.cased_id_hits(want_cased, syn_cased, [9, 32]))
+        self.assertEqual(V.cased_id_hits("\\u0061" + "1" * V.KIB72 + "\\u0062", syn_cased, [9, 32]), 0)
+        # The delta-sliced views still find an entry anywhere in the long web input.
+        self.assertEqual(V.deny_hits(want_deny, True), 0)
+        for at in (20, 36000, len(want_deny) - 30):
+            t = want_deny[:at] + " " + self.CAN + self.HND + " " + want_deny[at:]
+            self.assertGreaterEqual(V.deny_hits(t, True), 1, at)
+            t2 = want_deny[:at] + " '" + self.CAN + "'+'" + self.HND + "' " + want_deny[at:]
+            self.assertGreaterEqual(V.deny_hits(t2, True), 1, at)
+
+    def test_d1_i1_cased_site_windows_parity(self):
+        """D1-I-1 (G2): decoded site windows find exactly what a full decoded scan finds (zero vs non-zero),
+        with escapes at both ends, in the middle and far apart."""
+        syn_cased = self._syn()
+        lens = [9, 32]
+        m2, pref2 = P._id_index(syn_cased, lens)
+
+        def naive(text):
+            seen, hits = set(), 0
+            for v in (text, P.decoded_view(text)):
+                for run in V._CASED_RUN_RE.findall(v):
+                    if run not in seen:
+                        seen.add(run)
+                        hits += P._run_hits(run, syn_cased, lens, m2, pref2)
+            return hits
+
+        ids = sorted(syn_cased)[:6]
+        fmts = ("\\u%04x", "&#%d;", "\\x%02x", "&#x%x;")
+        texts = []
+        for n, ident in enumerate(ids):
+            for k in (0, 1, len(ident) // 2, len(ident) - 1):
+                esc = "".join(fmts[(n + j) % 4] % ord(c) for j, c in enumerate(ident[k:]))
+                for pad in (0, 3, 70, 400):
+                    z = "1" * pad
+                    texts.append("\\u0061" + z + ident[:k] + esc + z + "\\u0062")
+                    texts.append("&amp;" + z + esc + "q" + z + "&#65;")
+        texts.append("\\u0061" + "1" * 5000 + "\\u0062")
+        texts.append("&#x5c;u0041" + "1" * 300)
+        for t in texts:
+            self.assertEqual(V.cased_id_hits(t, syn_cased, lens) > 0, naive(t) > 0, t[:60])
+        self.assertGreater(sum(1 for t in texts if naive(t) > 0), 50)
+        windows = V._site_windows("a\\u0062" + "x" * 1000 + "&amp;" + "y" * 10, 31)
+        self.assertEqual(len(windows), 2)
+
+    def test_d1_i2_nul_stripping(self):
+        """D1-I-2 (G3/G5/G6): a decoded NUL (&#0; or \\u0000) never splits a token, host, handle or amount."""
+        nul = "&#" + "0;"
+        self.assertGreaterEqual(V.deny_hits(self.CAN + nul + self.HND), 1)
+        self.assertGreaterEqual(V.deny_hits(self.CAN + "\\u" + "0000" + self.HND), 1)
+        self.assertGreaterEqual(V.host_hits("evil" + nul + ".c" + "om"), 1)
+        self.assertGreaterEqual(V.handle_hits("@" + nul + "someone"), 1)
+        self.assertGreaterEqual(V.money_unlabelled("<p>Cost is $" + nul + "50</p>\n"), 1)
+        self.assertEqual(V._clean("a\x00b"), "ab")
+        self.assertEqual(V.nfkc_views("a\x00b"), ["a\x00b", "ab"])
+
+    def test_d1_i2_composed_plain_views(self):
+        """D1-I-2: decode, ignorable-strip and markup-strip compose (entities, U+200B raw and escaped)."""
+        zw_raw, zw_esc = "\u200b", "\\u" + "200b"
+        for web in (False, True):
+            self.assertGreaterEqual(V.deny_hits(self.CAN + "<b>&#x" + "68;andle</b>", web), 1, web)
+            self.assertGreaterEqual(V.deny_hits(self.CAN + "<b>" + zw_raw + self.HND + "</b>", web), 1, web)
+            self.assertGreaterEqual(V.deny_hits(self.CAN + "<b>" + zw_esc + self.HND + "</b>", web), 1, web)
+        self.assertGreaterEqual(V.host_hits("evil<b>&#" + "46;com</b>"), 1)
+        self.assertGreaterEqual(V.handle_hits("<b>@</b>" + zw_raw + "someone"), 1)
+        self.assertGreaterEqual(V.handle_hits("<b>@</b>" + zw_esc + "someone"), 1)
+        self.assertGreaterEqual(V.money_unlabelled("<p>Cost is &#" + "36;<b>50</b></p>\n"), 1)
+        self.assertGreaterEqual(V.money_unlabelled("<p>Cost is $<b>&#" + "53;0</b></p>\n"), 1)
+        for t in ("<p>Cost is &#" + "36;<b>50</b> [simulated]</p>\n", "<b>a</b>" + zw_raw + "b"):
+            self.assertEqual(V.money_unlabelled(t), 0, t)
+        self.assertEqual(V.handle_hits("a<b>@</b>" + zw_raw + "b"), 0)
+
+    def test_d1_i2_js_money_fold(self):
+        """D1-I-2 (G6): JS comments stripped and literals folded with their inner spaces kept."""
+        for t in ('var a = "cost USD " + "5' + '00";\n', 'var a = "price " + "5' + '0" + " RM only";\n',
+                  'var a = "paid rm " + "5' + '0";\n', 'var a = "$" /' + '*c*/ + "5' + '00";\n',
+                  'var a = "$" + "  5' + '00";\n', 'var a = "$" + /' + '*c*/ "5' + '00";\n'):
+            self.assertGreaterEqual(V.money_unlabelled(t, True), 1, t)
+            self.assertEqual(V.money_unlabelled(t.replace(";\n", ' + " ' + V.SIM + '";\n'), True), 0, t)
+            # A label that only sits in a comment does not count once comments are stripped.
+            self.assertGreaterEqual(V.money_unlabelled(t.replace(";\n", "; /" + "/ " + V.SIM + "\n"), True), 1, t)
+        self.assertEqual(V.money_unlabelled(_text("web/v55/app.js"), True), 0)
+        for t in ('var a = "M7 " + "is 4 of 6";\n', 'var a = "x" + "y";\n', 'var a = "form " + "2";\n'):
+            self.assertEqual(V.money_unlabelled(t, True), 0, t)
+
+    def test_d1_i3_bracket_sinks_any_receiver(self):
+        """D1-I-3 (G3/G4): quoted and backtick bracket keys on any receiver or alias; clean bundle stays 0."""
+        q, bq = '"', "`"
+        pocs = ["document[" + bq + "wri" + "te" + bq + ']("x");', "document[" + bq + "coo" + "kie" + bq + "];",
+                "window[" + bq + "loca" + "tion" + bq + "];"]
+        for recv in ("self", "top", "parent", "frames"):
+            pocs.append(recv + "[" + q + "op" + "en" + q + ']("x");')
+        pocs += ["var d = document; d[" + q + "wri" + "te" + q + ']("x");',
+                 "var d = document; d[" + q + "coo" + "kie" + q + "];",
+                 "var w = window; w[" + q + "op" + "en" + q + ']("x");',
+                 "document[" + q + "dom" + "ain" + q + '] = "x";',
+                 "window[" + q + "setTime" + "out" + q + ']("x", 0);',
+                 "window[" + q + "setInter" + "val" + q + "](fn, 0);"]
+        self.assertEqual(len(pocs), 13)
+        for t in pocs:
+            for t2 in (t, t.replace('"', "'"), t.replace('["', "[ `").replace('"]', "` ]")):
+                n = P.count_tokens(t2, V.NETWORK_TOKENS) + P.count_tokens(t2, V.SINK_TOKENS, P.BANNED_CASE)
+                self.assertGreaterEqual(n, 1, t2)
+        for rel in sorted(V.WEB):
+            text = _text(rel)
+            self.assertEqual(P.count_tokens(text, V.NETWORK_TOKENS), 0, rel)
+            self.assertEqual(P.count_tokens(text, V.SINK_TOKENS, P.BANNED_CASE), 0, rel)
+        for t in ('a["opened"]', "x.open(1)", 'k["domains"]', "write(1)"):
+            n = P.count_tokens(t, V.NETWORK_TOKENS) + P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE)
+            self.assertEqual(n, 0, t)
+
+    def test_d1_i3_right_boundary_entry_at_separators(self):
+        """D1-I-3 (G5): the right-boundary entry ends at "-", "_" or "." inside a compound; the 8 English
+        superstrings stay clean (raw and web views)."""
+        c = self.CON
+        pos = ["my" + c + "-profile", "x-my" + c + "-profile", ("my" + c + "_profile").upper(), "my" + c + "_work",
+               "my" + c + ".i" + "o", "my" + c[0].upper() + c[1:] + "_work"]
+        for t in pos:
+            self.assertGreaterEqual(V.deny_hits(t), 1, t)
+            self.assertGreaterEqual(V.deny_hits(t, True), 1, t)
+            self.assertGreaterEqual(V.deny_hits("<p>" + t + "</p>", True), 1, t)
+        for t in ("my" + c + " profile", "my" + c + "\nprofile", "'my" + c + "' + 'x'"):
+            self.assertGreaterEqual(V.deny_hits(t), 1, t)
+            self.assertGreaterEqual(V.deny_hits(t, True), 1, t)
+        neg = ["contrast", "contrast_label", "contrastive", "contrary", "contradiction", "subcontract", "high-contrast",
+               "CONTRAST"]
+        self.assertEqual(len(neg), 8)
+        for t in neg:
+            self.assertEqual(V.deny_hits(t), 0, t)
+            self.assertEqual(V.deny_hits(t, True), 0, t)
+            self.assertEqual(V.deny_hits("a " + t + " b", True), 0, t)
+        for rel in V.NEW_FILES:
+            for v in V.nfkc_views(_text(rel)):
+                self.assertEqual(V.deny_hits(v, rel in V.WEB), 0, rel)
+                self.assertEqual(V.host_hits(v, rel in V.WEB), 0, rel)
+                self.assertEqual(V.handle_hits(v, rel in V.WEB), 0, rel)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
