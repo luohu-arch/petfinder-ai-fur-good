@@ -13,31 +13,41 @@ that module; this file only adds the v5.5-specific gates:
   web/v55/MANIFEST.json matches its pin and the bundle bytes.
 - G2 train leak: --train-csv is required; 0 training PetID/RescuerID values in the 8 files, case-insensitive
   (v54 id_hits on raw and decoded views) and case-sensitive (original-case IDs on raw and decoded runs).
-- G3 network: 0 external URLs (v54 URL tokens), 0 bare hosts or IPv4 literals, the exact CSP, the v54 HTML
-  structure check, 0 network/storage APIs and the full v54 banned-API scan on the web bundle.
-- G4 DOM sinks: 0 raw-HTML, dynamic-code and DOM-parsing sinks on the web bundle.
+- G3 network: 0 external URLs (v54 URL tokens), 0 bare hosts or IPv4 literals (also on the folded and
+  comment-stripped views of the web bundle), the exact CSP, the v54 HTML structure check, 0 network/storage
+  APIs (dot and bracket notation) and the full v54 banned-API scan on the web bundle.
+- G4 DOM sinks: 0 raw-HTML, dynamic-code and DOM-parsing sinks (dot and bracket notation) on the web bundle.
 - G5 identity: 0 emails, home paths, secrets (v54), 0 phone numbers, 0 at-handles and 0 hashed denylisted
-  identity or commercial tokens in the 8 files.
-- G6 honesty: every money amount sits on a line or string carrying [simulated]; every field metric is
-  UNMEASURED_PENDING_PILOT; the donor sensitivity rows are recomputed from the frozen cost summary and the
-  25-donor net equals 282.30; the reproducibility card quotes only pinned values.
+  identity or commercial tokens in the 8 files (whole tokens, and for the longer entries also inside glued,
+  prefixed, suffixed, camelCase and separator-joined spans, on the folded web views too).
+- G6 honesty: every money amount (any case, spaced, trailing code, entity-encoded) sits on a line or string
+  carrying [simulated], in the docs, the page and the script; every field metric is UNMEASURED_PENDING_PILOT;
+  the donor sensitivity rows are recomputed from the frozen cost summary and the 25-donor net equals 282.30;
+  the reproducibility card quotes only pinned values.
 - G7 i18n: EN/BM/ZH key parity and placeholders (v54 check_i18n), BM/ZH flagged NEEDS_NATIVE_REVIEW in the page
-  and in the consent explainer, and [C1]..[C8] parity across the three explainer sections.
-- G8 performance: every scanner used here runs in <= 25.0 ms (best of 5 after one warmup, CPU and wall) on
-  >= 72 KiB adversarial inputs, with the cyclic GC both disabled and enabled.
+  and in the consent explainer, [C1]..[C8] parity across the three explainer sections, and exactly one
+  markdown table (the count-only weekly sheet) with no personal or payment column anywhere.
+- G8 performance: the deterministic part (in check) is that every scanner used here has a registered >= 72 KiB
+  adversarial bench input; the live timing (every scanner <= 25.0 ms, best of 5 after one warmup, CPU and
+  wall, cyclic GC disabled and enabled) runs only in the separate bench command, so that check is
+  byte-for-byte deterministic.
 - G9 hygiene: LF only, single trailing LF, 0 CR, 0 TAB; pure ASCII except the ZH section of the outreach kit,
-  where only CJK ideographs and CJK/full-width punctuation are allowed (strict UTF-8).
+  where only assigned CJK Unified Ideographs (U+4E00..U+9FFC) and a fixed list of Chinese punctuation are
+  allowed (strict UTF-8; no full-width ASCII, no half-width forms, no unassigned code point).
+  Wherever non-ASCII text is allowed, the G2/G3/G5/G6 scanners also read its NFKC-normalized view.
 
 All regular expressions here are linear: bounded quantifiers, fixed-width lookarounds, no nested repetition of
 overlapping classes.
 
 Usage:
     python3 -I -B scripts/v55_verify.py check --train-csv P
+    python3 -I -B scripts/v55_verify.py bench [--train-csv P]
     python3 -I -B scripts/v55_verify.py manifest
 
-Prints one sorted ASCII JSON document. Exit 0 = V55_GO, 1 = V55_NO_GO. Any refusal (missing or empty argument,
-symlink, header-only CSV, pin mismatch of the reused verifier) prints nothing on stdout, one line starting
-with REFUSED on stderr, and exits 2.
+check prints one sorted ASCII JSON document. Exit 0 = V55_GO, 1 = V55_NO_GO. bench prints one sorted ASCII JSON
+document with the worst CPU and wall milliseconds per case. Exit 0 = V55_BENCH_GO, 1 = V55_BENCH_NO_GO. Any
+refusal (missing or empty argument, symlink, header-only CSV, pin mismatch of the reused verifier) prints
+nothing on stdout, one line starting with REFUSED on stderr, and exits 2.
 """
 
 import csv
@@ -51,7 +61,9 @@ import stat
 import sys
 import time
 import types
+import unicodedata
 import zlib
+from itertools import compress
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -319,55 +331,125 @@ NETWORK_TOKENS = (
     "local" + "storage", "session" + "storage", "indexed" + "db", "document." + "cookie", "cook" + "iestore",
     "cach" + "es.", "opendata" + "base", "broadcast" + "channel", "requestfile" + "system", "storage" + "manager",
     "navig" + "ator.", "post" + "message", "import" + "scripts", "imp" + "ort(",
+    # Bracket notation (matched on the lowercase whitespace-compacted views).
+    'document["' + 'cookie"', "document['" + "cookie'", "cach" + "es[", 'window["' + 'open"', "window['" + "open'",
+    '"work' + 'er"', "'work" + "er'", '"loca' + 'tion"', "'loca" + "tion'", "navig" + "ator[", "global" + "this",
 )
 SINK_TOKENS = (
     "inner" + "html", "outer" + "html", "insertadjacent" + "html", "document." + "write", "ev" + "al",
     "sethtml" + "unsafe", "dom" + "parser", "parsefrom" + "string", "createcontextual" + "fragment",
     "new" + "function", "src" + "doc", "java" + "script:", "settimeout(" + '"', "settimeout(" + "'",
-    "setinterval(",
+    "setinterval(", 'document["' + 'write', "document['" + "write",
 )
 # Hashed denylist (G5): lowercase identity handles and commercial platform terms, stored as (length, CRC-32,
-# SHA-256 prefix) so that no handle is spelled out in this repository. Includes one test canary.
+# SHA-256 prefix, CRC-32 of the first 6 characters or 0, needs a right word boundary) so that no handle is
+# spelled out in this repository. Includes one test canary. Every entry is matched as a whole token (as
+# before). Entries with a non-zero prefix CRC (length >= 6, letters and digits only) are also matched inside
+# any alphanumeric span, after joining spans split by single "-", "_" or "." (glued, prefixed, suffixed,
+# camelCase, dotted or dashed compounds of any length). The one entry flagged True is a prefix of common
+# English words, so inside a span it only counts where the span ends after it or a camelCase hump starts.
 DENY = (
-    (3, 10342300, "636396f02b6571e40d8fe91cba550515"),
-    (4, 234845514, "f5cf54db6908c91965133489697f3606"),
-    (5, 146920958, "98e4fc91dc0b82e5174872817c1bff31"),
-    (5, 1412955242, "954f775230679543d69509c294e19c39"),
-    (6, 1476896055, "ba94f3933307554e5edb84cc6ed8cfc3"),
-    (6, 1643473538, "c1e84f7c3e4f76b97c1a6b5c8c72a0cb"),
-    (6, 2163729524, "3de23188cf7378564413523a6b369aed"),
-    (6, 2340239053, "2270e73a86e507f7a99d98e739a62f96"),
-    (6, 2860197571, "01d7cf631cf0e0a821e5d9fe44fed3aa"),
-    (6, 3721398899, "af8ecfb3c77643e162f496d927efe095"),
-    (7, 1572116790, "7a94b114da6dd61ecf9beb7bc7fb03f3"),
-    (7, 3622305699, "296d897cc1dc7f2e9473b2b623f6c42e"),
-    (8, 659839829, "55affc5c14234e953c93c38f9def0061"),
-    (9, 3386104376, "0547ad6614c7bb0fdf2994167dd7013a"),
-    (10, 453870521, "f497996593b9e02c0ac35e80ad889eaf"),
-    (10, 1278136808, "33cd8916347d25767df0e00578cf5ce2"),
-    (10, 1577091276, "114bd026e1d89d2253283c865db3c475"),
-    (10, 2552180758, "4383ba4689458ef1551880adc0f5498c"),
-    (11, 1290221628, "4825b1466dcc56321208c79571c2e536"),
-    (13, 1951476008, "5754ded116d90a956fd706aa0a826da5"),
-    (17, 1480607570, "5e5685def79e3a222a1e5b4ea799dc17"),
+    (3, 10342300, "636396f02b6571e40d8fe91cba550515", 0, False),
+    (4, 234845514, "f5cf54db6908c91965133489697f3606", 0, False),
+    (5, 146920958, "98e4fc91dc0b82e5174872817c1bff31", 0, False),
+    (5, 1412955242, "954f775230679543d69509c294e19c39", 0, False),
+    (6, 1476896055, "ba94f3933307554e5edb84cc6ed8cfc3", 1476896055, False),
+    (6, 1643473538, "c1e84f7c3e4f76b97c1a6b5c8c72a0cb", 1643473538, False),
+    (6, 2163729524, "3de23188cf7378564413523a6b369aed", 2163729524, False),
+    (6, 2340239053, "2270e73a86e507f7a99d98e739a62f96", 2340239053, True),
+    (6, 2860197571, "01d7cf631cf0e0a821e5d9fe44fed3aa", 2860197571, False),
+    (6, 3721398899, "af8ecfb3c77643e162f496d927efe095", 3721398899, False),
+    (7, 1572116790, "7a94b114da6dd61ecf9beb7bc7fb03f3", 3555214520, False),
+    (7, 3622305699, "296d897cc1dc7f2e9473b2b623f6c42e", 3846651314, False),
+    (8, 659839829, "55affc5c14234e953c93c38f9def0061", 3436709986, False),
+    (9, 3386104376, "0547ad6614c7bb0fdf2994167dd7013a", 2998575245, False),
+    (10, 453870521, "f497996593b9e02c0ac35e80ad889eaf", 0, False),
+    (10, 1278136808, "33cd8916347d25767df0e00578cf5ce2", 1566868948, False),
+    (10, 1577091276, "114bd026e1d89d2253283c865db3c475", 3846651314, False),
+    (10, 2552180758, "4383ba4689458ef1551880adc0f5498c", 0, False),
+    (11, 1290221628, "4825b1466dcc56321208c79571c2e536", 0, False),
+    (13, 1951476008, "5754ded116d90a956fd706aa0a826da5", 672557606, False),
+    (17, 1480607570, "5e5685def79e3a222a1e5b4ea799dc17", 2993118469, False),
 )
 _DENY_LENS = frozenset(d[0] for d in DENY)
 _DENY_CRC = frozenset(d[1] for d in DENY)
 _DENY_SHA = frozenset(d[2] for d in DENY)
-_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*")
+_SUB_FULL = {(d[0], d[1]): d[2] for d in DENY if d[3]}
+_SUB_RB = frozenset((d[0], d[1]) for d in DENY if d[3] and d[4])
+_SUB_PRE = {}
+for _d in DENY:
+    if _d[3]:
+        _SUB_PRE[_d[3]] = tuple(sorted(set(_SUB_PRE.get(_d[3], ())) | {_d[0]}))
+del _d
+_SUB_MIN = 6
+# Compounds with at least 3 characters or one separator (a lone 1-2 character run can never be or form an
+# entry, so it is skipped without building a string). A match always starts at a run start: where it fails
+# there, it fails at every later position of that run.
+_CCOMP_RE = re.compile(r"[0-9A-Za-z]{3,}(?:[-_.][0-9A-Za-z]+)*|[0-9A-Za-z]{1,2}(?:[-_.][0-9A-Za-z]+)+")
+_SEPC_RE = re.compile(r"(?<![0-9a-z])[0-9a-z]+(?:[-_.][0-9a-z]+)+")
+# Whole runs of >= 3 characters (a shorter run can never be an entry; a match always starts at a run start).
+_RUN3_RE = re.compile(r"[0-9a-z]{3,}")
+_MARKUP_RE = re.compile(r"<[^<>\n]{0,256}>|[*`~]")
+_IGN_RE = re.compile(u"[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+                     u"\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3"
+                     u"\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
+_WIDE_TBL = str.maketrans({chr(c): " " for c in range(128) if not (chr(c).isalnum() or chr(c) in "-_.")})
+_SEP_DEL = {ord("-"): None, ord("_"): None, ord("."): None}
+_SPAN_RE = re.compile(r"[0-9A-Za-z]{6,}")
 _CASED_RUN_RE = re.compile(r"[0-9A-Za-z]+")
 _PHONE_RE = re.compile(r"(?<![0-9A-Za-z+.])(?:\+?60[ -]?|0)[1-9][0-9]?[ -]?[0-9]{3,4}[ -]?[0-9]{4}(?![0-9A-Za-z])"
                        r"|(?<![0-9A-Za-z])\+[0-9]{1,3}[ -]?[0-9]{2,4}[ -]?[0-9]{3,4}[ -]?[0-9]{3,4}(?![0-9A-Za-z])")
 _HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+\-])@[A-Za-z0-9_]")
-_HOST_RE = re.compile(r"(?<=[0-9A-Za-z\-])\.(?:com|org|net|io|my|ai|dev|app|co|gov|edu|info|me|ly|be|gl|to|xyz|"
-                      r"site|page|link|biz|us|uk|sg|cn|tv)(?![0-9A-Za-z\-])", re.I)
-_IPV4_RE = re.compile(r"(?<![0-9A-Za-z.])[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?![0-9A-Za-z.])")
-_MONEY_RE = re.compile(r"(?:\$|\bUSD ?|\bMYR ?|\bRM ?)-?[0-9]|[0-9] ?(?:USD|MYR)\b")
+TLDS = ("com", "org", "net", "io", "my", "ai", "dev", "app", "co", "gov", "edu", "info", "me", "ly", "be", "gl", "to",
+        "xyz", "site", "page", "link", "biz", "us", "uk", "sg", "cn", "tv")
+
+
+def _word_trie(words):
+    """Regex source matching exactly the given literal words, as a character trie (each attempt reads at
+    most the longest word; no nested quantifier)."""
+    trie = {}
+    for w in words:
+        node = trie
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = {}
+
+    def build(node):
+        alts = [re.escape(ch) + build(node[ch]) for ch in sorted(node) if ch]
+        if not alts:
+            return ""
+        body = "(?:" + "|".join(alts) + ")"
+        return body + "?" if "" in node else body
+
+    return build(trie)
+
+
+# Bare host names on LOWERCASE views: the literal dot comes first (fast search), then a fixed-width lookbehind
+# for the label character before it, the TLD trie and the right boundary.
+_HOST_RE = re.compile(r"\.(?<=[0-9a-z\-]\.)" + _word_trie(TLDS) + r"(?![0-9a-z\-])")
+_IPV4_RE = re.compile(r"[0-9](?<![0-9A-Za-z.][0-9])[0-9]{0,2}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?![0-9A-Za-z.])")
+_MONEY_RE = re.compile(r"(?:\$ ?|\b(?:USD|MYR|RM) {0,2})-?[0-9]|[0-9] {0,2}(?:USD|MYR|RM)\b", re.I)
 _ID_ATTR_RE = re.compile(r'<(input|select|button)\s[^<>]{0,300}?\bid="([a-z][a-z0-9\-]{0,30})"')
 _NONASCII_RE = re.compile(r"[^\x00-\x7f]")
-_CJK_OK_RE = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
+# G9: assigned CJK Unified Ideographs (U+4E00..U+9FFC, all assigned since Unicode 13 / Python 3.9) and a fixed
+# list of Chinese punctuation; never full-width ASCII, half-width forms or an unassigned code point.
+_CJK_CLASS = (u"\u4e00-\u9ffc\u3000-\u3002\u3008-\u3011\u3014\u3015\uff01\uff08\uff09\uff0c\uff1a\uff1b"
+              u"\uff1f")
+_CJK_OK_RE = re.compile("[" + _CJK_CLASS + "]")
+_ZH_BAD_RE = re.compile("[^\x00-\x7f" + _CJK_CLASS + "]")
+_TABLE_FORBIDDEN = ("name", "email", "phone", "address", "contact", "bank", "account", "card", "iban", "payment",
+                    "donor", "handle")
 LIMIT_S = 0.025
 KIB72 = 72 * 1024
+# G8: bench cases that must be registered (one or more per scanner of every gate) and the minimum case count.
+BENCH_REQUIRED = (
+    "cased_syn_zeros_esc", "deny_camel_flood", "deny_glued_hex", "deny_ignorables", "deny_markup",
+    "deny_prefix_flood", "deny_web_views", "handle_ignorables", "handle_web_views", "host_markup_ignorables",
+    "host_web_views", "hygiene_zh", "hygiene_zh_punct", "ids_ci_zeros", "ids_cs_zeros_esc", "kit_sections",
+    "kit_tables", "money_entities", "money_js_escapes", "money_js_fold", "money_lines", "nfkc_view", "phone_digits",
+    "scan_css_js", "v54_banned_comments", "v54_net_tokens", "v54_sink_tokens", "v54_urls_escapes",
+)
+BENCH_MIN_CASES = 50
 
 
 class Refuse(Exception):
@@ -506,16 +588,51 @@ def load_train_ids_cased(path):
 # ---------------------------------------------------------------------------------------------- scanners
 
 
+def _clean(text):
+    """NFKC form of text without default-ignorable code points (soft hyphen, zero-width, BiDi controls,
+    variation selectors, fillers, tags); text itself when ASCII."""
+    if text.isascii():
+        return text
+    return unicodedata.normalize("NFKC", _IGN_RE.sub("", text))
+
+
+def nfkc_views(text):
+    """[text] plus its NFKC-normalized form (default-ignorables removed) when that differs (only possible for
+    non-ASCII text)."""
+    nf = _clean(text)
+    return [text] if nf == text else [text, nf]
+
+
+def _plain_views(text, dec):
+    """Raw text, its decoded view, the markup-stripped raw text (HTML tags and markdown emphasis removed, so
+    "a<b>b</b>c" and "a**b**c" read "abc") and the cleaned decoded view (_clean), each once."""
+    out = [text]
+    for v in (dec, _MARKUP_RE.sub("", text) if ("<" in text or "*" in text or "`" in text or "~" in text)
+              else text, _clean(dec)):
+        if v not in out:
+            out.append(v)
+    return out
+
+
 def cased_id_hits(text, ids, lengths):
-    """Distinct original-case training IDs inside raw or decoded alphanumeric runs (case-sensitive)."""
+    """Distinct original-case training IDs inside raw or decoded alphanumeric runs (case-sensitive). The
+    decoded view is only scanned where it differs from the raw view (plus a window margin), as v54 id_hits."""
     m = v54()
     lengths = sorted(set(lengths))
     if not ids or not lengths:
         return 0
     mn, pref = m._id_index(ids, lengths)
+    dec = m.decoded_view(text)
+    parts = [text]
+    if dec != text:
+        p, s = m._common_affix(text, dec)
+        margin = max(lengths) - 1
+        lo = max(0, p - margin)
+        hi = min(len(dec), max(p, len(dec) - s) + margin)
+        parts.append(dec[lo:hi])
     seen = set()
     hits = 0
-    for v in (text, m.decoded_view(text)):
+    for v in parts:
         for run in _CASED_RUN_RE.findall(v):
             if run not in seen:
                 seen.add(run)
@@ -527,45 +644,152 @@ def phone_hits(text):
     return len(_PHONE_RE.findall(text))
 
 
-def handle_hits(text):
-    return len(_HANDLE_RE.findall(text))
+def handle_hits(text, web=False):
+    """At-handles on the raw, decoded, markup-stripped and cleaned views; with web=True also on the
+    case-preserving folded/comment-stripped views ("@" + "someone")."""
+    m = v54()
+    dec = m.decoded_view(text)
+    vs = _plain_views(text, dec)
+    if web:
+        vs += [v for v in m.case_views(text, dec, True) if v not in vs]
+    return sum(len(_HANDLE_RE.findall(v)) for v in vs)
 
 
-def host_hits(text):
-    """Bare host names (label.tld) and IPv4 literals on the raw and decoded views."""
-    dec = v54().decoded_view(text)
+def host_hits(text, web=False):
+    """Bare host names (label.tld) and IPv4 literals on the raw and decoded views; with web=True also on the
+    lowercase folded/comment-stripped views ("evil" + ".com")."""
+    m = v54()
+    dec = m.decoded_view(text)
+    vs = []
+    for v in _plain_views(text, dec):
+        v = v.lower()
+        if v not in vs:
+            vs.append(v)
+    if web:
+        for v in m.case_views(text, dec, True):
+            v = v.lower()
+            if v not in vs:
+                vs.append(v)
     n = 0
-    for v in ((text,) if dec == text else (text, dec)):
+    for v in vs:
         n += len(_HOST_RE.findall(v)) + len(_IPV4_RE.findall(v))
     return n
 
 
-def deny_hits(text):
-    """Denylisted tokens: every lowercase alphanumeric run, every dotted/dashed/underscored compound and its
-    separator-free form, on the raw and decoded views; CRC-32 prefilter, SHA-256 confirmation."""
+def _sub_hits(spans):
+    """Denylist entries with a prefix CRC that occur inside the given case-preserving alphanumeric spans: one
+    C-level pass takes the CRC-32 of every 6-character window, the windows whose CRC is an entry prefix give
+    the candidate starts, and the full entry lengths for that prefix are confirmed there (CRC-32, then
+    SHA-256). Linear in the total span length; prefix floods only add C-level slices per candidate."""
+    if not spans:
+        return set()
+    s = "\x00".join(spans)
+    low = s.lower().encode("ascii", "replace")
+    n = len(low)
+    if n < _SUB_MIN:
+        return set()
+    get = low.__getitem__
+    crcs = list(map(zlib.crc32, map(get, map(slice, range(n - _SUB_MIN + 1), range(_SUB_MIN, n + 1)))))
+    pos = list(compress(range(len(crcs)), map(_SUB_PRE.__contains__, crcs)))
+    groups = {}
+    for p in pos:
+        groups.setdefault(crcs[p], []).append(p)
+    found = set()
+    for c6, ps in sorted(groups.items()):
+        for size in _SUB_PRE[c6]:
+            ends = list(map(size.__add__, ps))
+            for w in set(map(get, map(slice, ps, ends))):
+                key = (size, zlib.crc32(w))
+                if len(w) != size or key not in _SUB_FULL:
+                    continue
+                if hashlib.sha256(w).hexdigest()[:32] != _SUB_FULL[key]:
+                    continue
+                if key not in _SUB_RB:
+                    found.add(w)
+                    continue
+                # Right boundary: the span ends, a non-letter follows, or a camelCase hump starts.
+                for p in ps:
+                    if low[p:p + size] != w:
+                        continue
+                    e = p + size
+                    nxt = s[e] if e < len(s) else "\x00"
+                    if not nxt.isalpha() or (s[e - 1].islower() and nxt.isupper()):
+                        found.add(w)
+                        break
+    return found
+
+
+def _compounds(v):
+    """Distinct _CCOMP_RE compounds of v. ASCII text is first cut (C-level translate/split) into its distinct
+    maximal runs of letters, digits, "-", "_" and "."; compounds never cross those runs, so the regex then only
+    reads the distinct runs (repetitive input shrinks to a few characters)."""
+    if v.isascii():
+        return set(_CCOMP_RE.findall(" ".join(set(v.translate(_WIDE_TBL).split()))))
+    return set(_CCOMP_RE.findall(v))
+
+
+def deny_hits(text, web=False):
+    """Distinct denylisted strings. Whole tokens: every lowercase alphanumeric run, every dotted/dashed/
+    underscored compound and its separator-free form (any length). Longer entries also inside the
+    separator-joined spans of those compounds (_sub_hits). Views: raw, decoded, markup-stripped and cleaned
+    (_plain_views; non-ASCII views also lowercased); with web=True also every v54 folded/comment-stripped/
+    decoded view (string concatenation, comment-split tokens). One regex pass per view; everything after it
+    works on the distinct compounds, joined by NUL (C-level). CRC-32 prefilter, SHA-256 confirmation."""
     m = v54()
-    low = text.lower()
-    dec = m.decoded_view(text).lower()
-    toks = set()
-    for v in ((low,) if dec == low else (low, dec)):
-        toks.update(m._RUN_RE.findall(v))
-        for c in _TOKEN_RE.findall(v):
-            if len(c) <= 64 and ("-" in c or "_" in c or "." in c):
-                toks.add(c)
-                toks.add(c.replace("-", "").replace("_", "").replace(".", ""))
-    cands = [t for t in toks if len(t) in _DENY_LENS]
-    hit = [t for t in cands if zlib.crc32(t.encode("ascii", "replace")) in _DENY_CRC]
-    return sum(1 for t in hit if hashlib.sha256(t.encode("ascii", "replace")).hexdigest()[:32] in _DENY_SHA)
+    dec = m.decoded_view(text)
+    plain = _plain_views(text, dec)
+    deep = [v for v in m.case_views(text, dec, True) if v not in plain] if web else []
+    # With web=True the deep views hold the whitespace-compacted raw and decoded text, whose spans contain every
+    # span of the raw and decoded views, so those two are not window-scanned twice.
+    subsumed = (text, dec) if web else ()
+    comps, span_comps = set(), set()
+    for v in plain + deep:
+        got = _compounds(v)
+        if not v.isascii():
+            got |= _compounds(v.lower())
+        comps |= got
+        if v not in subsumed:
+            span_comps |= got
+    if not comps:
+        return 0
+    low = "\x00".join(comps).lower()
+    toks = set(low.split("\x00"))
+    seps = "\x00".join(_SEPC_RE.findall(low))
+    if seps:
+        toks.update(_RUN3_RE.findall(seps))
+        toks.update(seps.translate(_SEP_DEL).split("\x00"))
+    cands = [t.encode("ascii", "replace") for t in toks if len(t) in _DENY_LENS]
+    hit = {t for t in cands if zlib.crc32(t) in _DENY_CRC and hashlib.sha256(t).hexdigest()[:32] in _DENY_SHA}
+    spans = sorted(set(_SPAN_RE.findall("\x00".join(span_comps).translate(_SEP_DEL))))
+    return len(hit | _sub_hits(spans))
 
 
-def money_unlabelled(text):
-    """Lines holding a money amount without [simulated] on the same line."""
-    return sum(1 for line in text.split("\n") if _MONEY_RE.search(line) and SIM not in line)
+def money_unlabelled(text, js=False):
+    """Lines holding a money amount (any case, "$ 50", "USD  50", "50 RM") without [simulated] on the same line,
+    on the raw, decoded ("&#36;50"), markup-stripped and cleaned (NFKC) views. With js=True the raw view has
+    its JS escapes blanked first, so the hex digits of an escape never read as an amount (the decoded view still
+    holds the decoded text), and the raw and decoded views are also read with spaces dropped and adjacent
+    string literals folded."""
+    m = v54()
+    dec = m.decoded_view(text)
+    raw = m._JS_ESC_RE.sub(" ", text) if js else text
+    vs = _plain_views(raw, dec)
+    if js:
+        # String concatenation inside one line: spaces dropped, then adjacent literals folded ("$" + "500").
+        for v in (raw, dec):
+            f = m._fold(v.replace(" ", ""))
+            if f not in vs:
+                vs.append(f)
+    n = 0
+    for v in vs:
+        n += sum(1 for line in v.split("\n") if _MONEY_RE.search(line) and SIM not in line)
+    return n
 
 
 def hygiene(data, allow_zh=False):
     """(ok, reason). LF only, single trailing LF, 0 CR, 0 TAB, strict UTF-8; non-ASCII only when allow_zh and
-    only inside the ZH explainer section, and there only CJK ideographs or CJK/full-width punctuation."""
+    only inside the ZH explainer section, and there only assigned CJK Unified Ideographs or the fixed Chinese
+    punctuation list (_CJK_CLASS)."""
     if b"\r" in data or b"\t" in data or not data.endswith(b"\n") or data.endswith(b"\n\n") or len(data) < 2:
         return False, "lf_cr_tab"
     try:
@@ -582,8 +806,15 @@ def hygiene(data, allow_zh=False):
         return False, "zh_section"
     if not (text[:lo].isascii() and text[hi:].isascii()):
         return False, "non_ascii_outside_zh"
-    bad = [ch for ch in _NONASCII_RE.findall(text[lo:hi]) if not _CJK_OK_RE.fullmatch(ch)]
+    sect = text[lo:hi]
+    bad = _ZH_BAD_RE.search(sect) is not None or any(
+        unicodedata.category(ch) == "Cn" for ch in set(sect) if ord(ch) > 0x7F)
     return (not bad), ("zh_codepoints" if bad else "")
+
+
+def cjk_ok(ch):
+    """True for a non-ASCII character that G9 allows inside the ZH section."""
+    return _CJK_OK_RE.fullmatch(ch) is not None and unicodedata.category(ch) != "Cn"
 
 
 # ------------------------------------------------------------------------------------------ sensitivity
@@ -747,12 +978,20 @@ def check_repro(js, files):
     return errs
 
 
-def groupcv_verdict():
+def groupcv_verdict(data):
+    """Verdict of the GroupCV report from the bytes G1 already read and pinned (no second disk read), with the
+    same byte rules and strict JSON parsing as the ablation script's load_report."""
     abl = _exec_verified(ABL_REL, ABL_SHA256, "v54_groupcv_ablation_for_v55")
+    if not isinstance(data, bytes) or len(data) > abl.MAX_REPORT_BYTES:
+        return None
+    if (any(b > 127 for b in data) or b"\r" in data or b"\t" in data or not data.endswith(b"\n")
+            or data.endswith(b"\n\n")):
+        return None
     try:
-        rep = abl.check_report(abl.load_report(str(COMP / REPORT_REL)))
+        rep = abl.check_report(json.loads(data.decode("ascii"), parse_constant=abl._reject_constant,
+                                          object_pairs_hook=abl._no_dupes))
         return rep["verdict"] if rep.get("ok") else None
-    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+    except (ValueError, KeyError, AttributeError, TypeError):
         return None
 
 
@@ -807,7 +1046,30 @@ def check_kit(kit):
             errs.append("consent_extra_" + s.split()[1])
     if kit.count("\n" + SHEET_HEADER + "\n") != 1:
         errs.append("sheet_header")
+    return errs + kit_table_errors(kit)
+
+
+def kit_table_errors(kit):
+    """Exactly one markdown table (the weekly sheet), and no table-like line names a personal or payment
+    field (N-1)."""
+    errs = []
+    lines = kit.split("\n")
+    heads = [lines[i - 1] for i in range(1, len(lines)) if _is_table_sep(lines[i])]
+    if heads != [SHEET_HEADER]:
+        errs.append("kit_tables")
+    for ln in lines:
+        if ln.lstrip().startswith("|") or ln.rstrip().endswith("|"):
+            low = ln.lower()
+            if any(w in low for w in _TABLE_FORBIDDEN):
+                errs.append("kit_table_forbidden_column")
+                break
     return errs
+
+
+def _is_table_sep(line):
+    """A markdown table delimiter row: only |, -, : and spaces, with at least one - and one |."""
+    t = line.strip()
+    return bool(t) and "-" in t and "|" in t and not t.strip("|-: ")
 
 
 # ------------------------------------------------------------------------------------------------ G8 bench
@@ -819,11 +1081,36 @@ def bench_cases(ids=None, lengths=None, cased=None):
     syn = {"%09x" % (i * 7919) for i in range(10294)} | {"%032x" % (i * 104729) for i in range(10294)}
     ids = ids if ids is not None else syn
     lengths = lengths if lengths is not None else [9, 32]
-    cased = cased if cased is not None else {i.upper() for i in syn}
+    syn_cased = {i.upper() for i in syn}
+    cased = cased if cased is not None else syn_cased
     low_ids = {i.lower() for i in ids}
     uniq = "".join("%06x" % i for i in range(13000))[:KIB72]
     toks5 = " ".join("%05d" % i for i in range(13000))[:KIB72]
+    canary6 = "zzv55c"
+    js_mix = (("ab'+'cd/" + "*x*/ ") * KIB72)[:KIB72]
     return {
+        "cased_syn_zeros_esc": (lambda s: cased_id_hits(s, syn_cased, [9, 32]), "\\u0061" + "0" * KIB72),
+        "ids_cs_zeros_esc": (lambda s: cased_id_hits(s, cased, lengths), "\\u0061" + "0" * KIB72),
+        "scan_css_js": (lambda s: m.scan_css_js(s, s), ((("/" + "*u*/'+'da") + "ta") * KIB72)[:KIB72]),
+        "deny_glued_hex": (deny_hits, uniq),
+        "deny_prefix_flood": (deny_hits, (canary6 * KIB72)[:KIB72]),
+        "deny_camel_flood": (deny_hits, ((canary6[:5] + "C") * KIB72)[:KIB72]),
+        "deny_web_views": (lambda s: deny_hits(s, True), js_mix),
+        "deny_escaped": (deny_hits, ("\\u007a" * KIB72)[:KIB72]),
+        "host_web_views": (lambda s: host_hits(s, True), (("a'+'.co/" + "*x*/") * KIB72)[:KIB72]),
+        "handle_web_views": (lambda s: handle_hits(s, True), (("'@'+'a/" + "*x*/") * KIB72)[:KIB72]),
+        "money_entities": (money_unlabelled, ("&#36;1\n" * KIB72)[:KIB72]),
+        "money_js_escapes": (lambda s: money_unlabelled(s, True), ("\\u0024 1 usd" * KIB72)[:KIB72]),
+        "money_spaced_lower": (money_unlabelled, ("1  rm usd  " * KIB72)[:KIB72]),
+        "nfkc_view": (nfkc_views, ("\uff21\u4e2d" * KIB72)[:KIB72]),
+        "hygiene_zh_punct": (lambda s: hygiene(s.encode("utf-8"), True),
+                             "a\n" + KIT_SECTIONS[2] + "\n" + ("\u4e2d\uff0c\u3002" * KIB72)[:KIB72] + "\n## x\n"),
+        "deny_markup": (deny_hits, ("ab<b>cd</b>**e`" * KIB72)[:KIB72]),
+        "deny_ignorables": (deny_hits, ("ab\\u200bcd&#173;" * KIB72)[:KIB72]),
+        "host_markup_ignorables": (host_hits, (("a<i>." + "co</i>\\u200b." + "my ") * KIB72)[:KIB72]),
+        "handle_ignorables": (handle_hits, ((" \\u200b" + "@" + "a<b>" + "@" + "</b>") * KIB72)[:KIB72]),
+        "money_js_fold": (lambda s: money_unlabelled(s, True), ("\"$\"+\"1\" \\uff04" * KIB72)[:KIB72]),
+        "kit_tables": (kit_table_errors, ("| a |\n|---|\n" * KIB72)[:KIB72]),
         "v54_urls_escapes": (m.count_external_urls, ("\\u" * KIB72)[:KIB72]),
         "v54_urls_entities": (m.count_external_urls, ("&#x" * KIB72)[:KIB72]),
         "v54_banned_ws": (m.count_banned, (" \t\n" * KIB72)[:KIB72]),
@@ -948,14 +1235,17 @@ def run_check(train_csv):
     texts = {rel: b.decode("utf-8", "replace") for rel, b in new.items()}
     html, css, js = (texts[BUNDLE_REL + "/" + n] for n in BUNDLE_FILES)
 
+    # Every scanner of G2/G3/G5/G6 reads each text and, for non-ASCII text, also its NFKC form.
+    nviews = {rel: nfkc_views(t) for rel, t in texts.items()}
+
     # G2 train leak (case-insensitive v54 id_hits and case-sensitive original-case runs).
-    ci = sum(m.id_hits(t, lower, lengths) for t in texts.values())
-    cs = sum(cased_id_hits(t, cased, lengths) for t in texts.values())
+    ci = sum(m.id_hits(v, lower, lengths) for vs in nviews.values() for v in vs)
+    cs = sum(cased_id_hits(v, cased, lengths) for vs in nviews.values() for v in vs)
     gates["G2_train_ids_zero"] = ci == 0 and cs == 0
 
     # G3 network.
-    urls = sum(m.count_external_urls(t, rel in WEB) for rel, t in texts.items())
-    hosts = sum(host_hits(t) for t in texts.values())
+    urls = sum(m.count_external_urls(v, rel in WEB) for rel, vs in nviews.items() for v in vs)
+    hosts = sum(host_hits(v, rel in WEB) for rel, vs in nviews.items() for v in vs)
     html_errs = m.check_html(html)
     csp_ok = m.CSP == CSP and html.count('<meta http-equiv="Content-Security-Policy" content="' + CSP + '">') == 1
     net = sum(m.count_tokens(texts[rel], NETWORK_TOKENS) for rel in sorted(WEB))
@@ -971,10 +1261,11 @@ def run_check(train_csv):
     gates["G4_dom_sinks_zero"] = sinks == 0
 
     # G5 identity.
-    priv = sum(m.count_privacy(t, rel in WEB) for rel, t in texts.items())
-    phones = sum(phone_hits(t) + phone_hits(m.decoded_view(t)) for t in texts.values())
-    handles = sum(handle_hits(t) + handle_hits(m.decoded_view(t)) for t in texts.values())
-    denied = sum(deny_hits(t) for t in texts.values())
+    priv = sum(m.count_privacy(v, rel in WEB) for rel, vs in nviews.items() for v in vs)
+    phones = sum(phone_hits(v) + phone_hits(m.decoded_view(v)) for vs in nviews.values() for v in vs)
+    handles = sum(handle_hits(v, rel in WEB) + handle_hits(m.decoded_view(v)) for rel, vs in nviews.items()
+                  for v in vs)
+    denied = sum(deny_hits(v, rel in WEB) for rel, vs in nviews.items() for v in vs)
     gates["G5_identity_zero"] = priv == 0 and phones == 0 and handles == 0 and denied == 0
 
     # G6 honesty.
@@ -988,10 +1279,12 @@ def run_check(train_csv):
     metric_errs = check_metrics(js, protocol, req, total)
     repro_errs = check_repro(js, frozen_bytes) if WRITEUP_REL in frozen_bytes and BUNDLE_WEIGHTS_REL in \
         frozen_bytes else ["repro_sources"]
-    verdict = groupcv_verdict()
+    verdict = groupcv_verdict(frozen_bytes.get(REPORT_REL))
     if verdict != "KEEP_BASELINE_V522":
         repro_errs.append("repro_groupcv")
-    unlabelled = sum(money_unlabelled(texts[rel]) for rel in (PROTOCOL_REL, KITDOC_REL, BUNDLE_REL + "/index.html"))
+    unlabelled = sum(money_unlabelled(v, rel == BUNDLE_REL + "/app.js")
+                     for rel in (PROTOCOL_REL, KITDOC_REL, BUNDLE_REL + "/index.html", BUNDLE_REL + "/app.js")
+                     for v in nviews[rel])
     checks["honesty_errors"] = sorted(sens_errs + step_errs + metric_errs + repro_errs)
     gates["G6_honesty"] = sens_ok and not checks["honesty_errors"] and unlabelled == 0 and req == 4
 
@@ -1000,13 +1293,15 @@ def run_check(train_csv):
     checks["i18n_errors"] = i18n_errs
     gates["G7_trilingual"] = not i18n_errs
 
-    # G8 performance on the real training IDs and on synthetic IDs.
-    worst = run_bench(cased, lengths, cased)
-    worst.update({"syn_" + k: v for k, v in run_bench().items() if k.startswith("ids_")})
-    slow = sorted(k for k, (c, w) in worst.items() if c > LIMIT_S or w > LIMIT_S)
-    checks["bench_cases"] = len(worst)
-    checks["bench_over_budget"] = slow
-    gates["G8_scanners_72kib_le_25ms"] = not slow
+    # G8 (deterministic part): every scanner has a registered >= 72 KiB bench input; the live timing runs only
+    # in the bench command, so this document and the exit code never depend on the machine load.
+    cases = bench_cases(cased, lengths, cased)
+    short = sorted(k for k, (fn, arg) in cases.items() if len(arg) < KIB72 - 16)
+    missing = sorted(set(BENCH_REQUIRED) - set(cases))
+    checks["bench_cases"] = len(cases)
+    checks["bench_inputs_short"] = short
+    checks["bench_cases_missing"] = missing
+    gates["G8_bench_cases_ge_72kib"] = not short and not missing and len(cases) >= BENCH_MIN_CASES
 
     counts = {"external_urls": urls, "bare_hosts_or_ipv4": hosts, "network_storage_api": net,
               "v54_banned_api": banned, "dom_sinks": sinks, "privacy": priv, "phones": phones,
@@ -1024,6 +1319,27 @@ def run_check(train_csv):
     return ok, out
 
 
+def run_bench_report(train_csv=None):
+    """(ok, document) of the live G8 timing: every bench case on synthetic IDs and, with train_csv, every
+    case again on the real training IDs (prefixed real_). Worst of GC-off/GC-on best-of-5, in milliseconds."""
+    worst = {k: v for k, v in run_bench().items()}
+    if train_csv is not None:
+        cased = load_train_ids_cased(train_csv)
+        lengths = sorted({len(i) for i in cased})
+        worst.update({"real_" + k: v for k, v in run_bench(cased, lengths, cased).items()
+                      if k.startswith("ids_")})
+    slow = sorted(k for k, (c, w) in worst.items() if c > LIMIT_S or w > LIMIT_S)
+    ms = {k: [round(c * 1000, 3), round(w * 1000, 3)] for k, (c, w) in sorted(worst.items())}
+    top_cpu = max(ms, key=lambda k: (ms[k][0], k))
+    top_wall = max(ms, key=lambda k: (ms[k][1], k))
+    out = {"kit": KIT, "version": VERSION, "status": "V55_BENCH_NO_GO" if slow else "V55_BENCH_GO",
+           "limit_ms": LIMIT_S * 1000, "cases": len(ms), "over_budget": slow, "worst_ms_cpu_wall": ms,
+           "worst_cpu": [top_cpu, ms[top_cpu][0]], "worst_wall": [top_wall, ms[top_wall][1]],
+           "min_input_chars": min(len(a) for _, a in bench_cases().values()),
+           "gc_modes": ["disabled", "enabled"], "best_of": 5}
+    return not slow, out
+
+
 def refuse(msg):
     sys.stderr.write("REFUSED: %s\n" % " ".join(str(msg).split()))
     return 2
@@ -1036,11 +1352,18 @@ def main(argv=None):
             files = {n: read_comp(BUNDLE_REL + "/" + n) for n in BUNDLE_FILES}
             sys.stdout.write(manifest_text(files))
             return 0
-        if len(argv) != 3 or argv[0] != "check" or argv[1] != "--train-csv":
-            return refuse("usage: v55_verify.py check --train-csv P | manifest")
-        if not argv[2].strip():
+        if argv == ["bench"]:
+            ok, out = run_bench_report()
+        elif len(argv) == 3 and argv[0] == "bench" and argv[1] == "--train-csv":
+            if not argv[2].strip():
+                return refuse("empty --train-csv")
+            ok, out = run_bench_report(argv[2])
+        elif len(argv) != 3 or argv[0] != "check" or argv[1] != "--train-csv":
+            return refuse("usage: v55_verify.py check --train-csv P | bench [--train-csv P] | manifest")
+        elif not argv[2].strip():
             return refuse("empty --train-csv")
-        ok, out = run_check(argv[2])
+        else:
+            ok, out = run_check(argv[2])
     except Refuse as exc:
         return refuse(exc)
     except (OSError, ValueError, UnicodeError) as exc:

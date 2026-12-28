@@ -342,18 +342,25 @@ class V55BundleTests(unittest.TestCase):
         self.assertIn(V.M7_DOC % (4, 6), _text("docs/v55_pilot_protocol.md"))
 
     def test_scanners_72kib_under_25ms(self):
-        """T-REDOS (G8): every scanner <= 25 ms best-of-5 (CPU and wall), GC off and on, >= 72 KiB inputs."""
+        """T-REDOS (G8): the bench command times every scanner <= 25 ms best-of-5 (CPU and wall), GC off and
+        on, >= 72 KiB inputs, on synthetic and real training IDs; check only verifies the registration."""
         ok, out = _full()
-        self.assertTrue(out["gates"]["G8_scanners_72kib_le_25ms"], out["checks"]["bench_over_budget"])
+        self.assertTrue(out["gates"]["G8_bench_cases_ge_72kib"])
+        self.assertEqual((out["checks"]["bench_inputs_short"], out["checks"]["bench_cases_missing"]), ([], []))
         cased = V.load_train_ids_cased(_train_csv())
         lengths = sorted({len(i) for i in cased})
         cases = V.bench_cases(cased, lengths, cased)
-        self.assertGreaterEqual(len(cases), 25)
+        self.assertGreaterEqual(len(cases), V.BENCH_MIN_CASES)
         for name, (fn, arg) in sorted(cases.items()):
             self.assertGreaterEqual(len(arg), V.KIB72 - 16, name)
-        for name, (cpu, wall) in sorted(V.run_bench(cased, lengths, cased).items()):
-            self.assertLessEqual(cpu, V.LIMIT_S, "%s cpu %.4f" % (name, cpu))
-            self.assertLessEqual(wall, V.LIMIT_S, "%s wall %.4f" % (name, wall))
+        rc, so, se = _quiet(["bench", "--train-csv", str(_train_csv())])
+        doc = json.loads(so)
+        self.assertEqual((rc, se, doc["status"], doc["over_budget"]), (0, "", "V55_BENCH_GO", []), doc["worst_cpu"])
+        for name in ("cased_syn_zeros_esc", "scan_css_js", "real_ids_cs_zeros_esc", "deny_web_views"):
+            self.assertIn(name, doc["worst_ms_cpu_wall"])
+        for name, (cpu, wall) in sorted(doc["worst_ms_cpu_wall"].items()):
+            self.assertLessEqual(cpu, 25.0, "%s cpu %.3f" % (name, cpu))
+            self.assertLessEqual(wall, 25.0, "%s wall %.3f" % (name, wall))
 
     def test_fail_closed_cli_refusals(self):
         """T-REFUSE: missing/extra/empty args, symlinks, header-only, missing and non-regular CSV -> rc 2."""
@@ -386,6 +393,231 @@ class V55BundleTests(unittest.TestCase):
             rc, so, se = _quiet(["check", "--train-csv", str(_train_csv())])
         self.assertEqual((rc, so, len(se.splitlines())), (2, "", 1))
         self.assertIn("pin mismatch", se)
+
+
+def _fw(s):
+    """Full-width form of the printable ASCII characters of s."""
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in s)
+
+
+def _zh_doc(payload):
+    """The shipped outreach kit with payload appended to the [C8] line of the ZH section."""
+    kit = _text("docs/v55_outreach_kit.md")
+    zh = kit.index("### ZH (")
+    i = kit.index("- [C8] ", zh)
+    j = kit.index("\n", i)
+    return kit[:j] + payload + kit[j:]
+
+
+def _nf_total(fn, text):
+    return sum(fn(v) for v in V.nfkc_views(text))
+
+
+class Delta1Tests(unittest.TestCase):
+    """Regression tests for the Delta-1 fixes (I-1..I-5, N-1, N-3) of the Round-0 blind review."""
+
+    maxDiff = None
+
+    def test_i1_cjk_allowlist_and_nfkc_views(self):
+        """I-1 (G9): no full-width ASCII, half-width forms, U+FFA0 or unassigned code point; NFKC views."""
+        for cp in range(0xFF01, 0xFF5F):
+            if cp not in (0xFF01, 0xFF08, 0xFF09, 0xFF0C, 0xFF1A, 0xFF1B, 0xFF1F):
+                self.assertFalse(V.cjk_ok(chr(cp)), hex(cp))
+        for cp in list(range(0xFF61, 0xFFF0)) + [0xFF00, 0xFFA0, 0x9FFD, 0x9FFE, 0x9FFF, 0x303F, 0x3003, 0x3016,
+                                                   0x200B, 0x202E, 0xFEFF, 0x2060, 0x00E9, 0x3400]:
+            self.assertFalse(V.cjk_ok(chr(cp)), hex(cp))
+        self.assertEqual(sum(1 for cp in range(0xFF01, 0xFF5F) if V.cjk_ok(chr(cp))), 7)
+        self.assertEqual(sum(1 for cp in range(0xFF61, 0xFFDD) if V.cjk_ok(chr(cp))), 0)
+        for cp in (0x4E00, 0x4E2D, 0x9FA5, 0x9FFC, 0x3000, 0x3001, 0x3002, 0x3008, 0x3011, 0x3014, 0x3015):
+            self.assertTrue(V.cjk_ok(chr(cp)), hex(cp))
+        kit = _text("docs/v55_outreach_kit.md")
+        self.assertEqual(V.hygiene(kit.encode("utf-8"), True), (True, ""))
+        nonascii = [c for c in kit if ord(c) > 0x7F]
+        self.assertEqual(len(nonascii), 291)
+        self.assertTrue(all(V.cjk_ok(c) for c in nonascii))
+        for cp in (0xFF04, 0xFF20, 0xFF0E, 0xFF0F, 0xFFA0, 0xFF00, 0xFFEF, 0x9FFF, 0xFF71):
+            doc = _zh_doc(chr(cp))
+            self.assertEqual(V.hygiene(doc.encode("utf-8"), True), (False, "zh_codepoints"), hex(cp))
+        cased = V.load_train_ids_cased(_train_csv())
+        lengths = sorted({len(i) for i in cased})
+        lower = {i.lower() for i in cased}
+        probe = sorted(cased)[0]
+        smuggled = {
+            "url": (lambda t: P.count_external_urls(t, False), _fw("https:" + SL2 + "evil")),
+            "host": (V.host_hits, _fw("evil." + "com")),
+            "email": (lambda t: P.count_privacy(t, False), _fw("user" + "@" + "example." + "org")),
+            "handle": (V.handle_hits, " " + _fw("@" + "someone")),
+            "deny": (V.deny_hits, _fw("zzv55canary" + "handle")),
+            "phone": (V.phone_hits, " " + _fw("012-345 " + "6789")),
+            "money": (V.money_unlabelled, _fw("$500")),
+            "ci_id": (lambda t: P.id_hits(t, lower, lengths), _fw(probe)),
+            "cs_id": (lambda t: V.cased_id_hits(t, cased, lengths), _fw(probe)),
+        }
+        for name, (fn, payload) in sorted(smuggled.items()):
+            doc = _zh_doc(payload)
+            self.assertFalse(V.hygiene(doc.encode("utf-8"), True)[0], name)
+            self.assertGreater(_nf_total(fn, doc), 0, name)
+            self.assertGreater(_nf_total(fn, doc.replace(payload, payload.replace("\uff0e", "\u200b\uff0e"))), 0, name)
+        self.assertEqual(V.nfkc_views("abc"), ["abc"])
+        self.assertEqual(V.nfkc_views(_fw("ab")), [_fw("ab"), "ab"])
+
+    def test_i2_cased_id_hits_affix_and_equivalence(self):
+        """I-2 (G2/G8): cased_id_hits scans the decoded view only where it differs, with the same result."""
+        cased = V.load_train_ids_cased(_train_csv())
+        lengths = sorted({len(i) for i in cased})
+
+        def naive(text, ids=cased, lens=lengths):
+            m2, pref2 = P._id_index(ids, lens)
+            seen, hits = set(), 0
+            for v in (text, P.decoded_view(text)):
+                for run in V._CASED_RUN_RE.findall(v):
+                    if run not in seen:
+                        seen.add(run)
+                        hits += P._run_hits(run, ids, lens, m2, pref2)
+            return hits
+
+        probes = sorted(cased)[:3]
+        esc = ["".join("\\u%04x" % ord(c) for c in p) for p in probes]
+        texts = ["x " + probes[0] + " y", esc[0], "a" + esc[1] + "b", "\\u0061" + "0" * 5000,
+                 probes[2][:5] + "".join("\\x%02x" % ord(c) for c in probes[2][5:]) + "Z",
+                 "&#" + str(ord(probes[1][0])) + ";" + probes[1][1:], "q" * 40 + esc[2] + "q" * 40, "plain"]
+        for t in texts:
+            self.assertEqual(V.cased_id_hits(t, cased, lengths) > 0, naive(t) > 0, t[:40])
+        self.assertGreater(V.cased_id_hits(esc[0], cased, lengths), 0)
+        cases = V.bench_cases()
+        fn, arg = cases["cased_syn_zeros_esc"]
+        self.assertEqual(arg, "\\u0061" + "0" * V.KIB72)
+        syn = {"%09x" % (i * 7919) for i in range(10294)} | {"%032x" % (i * 104729) for i in range(10294)}
+        syn_cased = {i.upper() for i in syn}
+        self.assertGreater(naive(arg, syn_cased, [9, 32]), 0)
+        self.assertGreater(V.cased_id_hits(arg, syn_cased, [9, 32]), 0)
+        self.assertEqual(fn(arg), V.cased_id_hits(arg, syn_cased, [9, 32]))
+        self.assertEqual(V.cased_id_hits("\\u0061" + "1" * V.KIB72, syn_cased, [9, 32]), 0)
+        self.assertIn("scan_css_js", cases)
+
+    def test_i2_n3_check_is_deterministic_and_untimed(self):
+        """I-2/N-3: check never runs the live bench, reads the GroupCV report from the pinned bytes, and two
+        runs print byte-identical documents."""
+        csv_path = str(_train_csv())
+
+        def boom(*a, **k):
+            raise RuntimeError("check must not time anything")
+
+        with _patched(V, run_bench=boom, timed=boom):
+            rc1, so1, se1 = _quiet(["check", "--train-csv", csv_path])
+            rc2, so2, se2 = _quiet(["check", "--train-csv", csv_path])
+        self.assertEqual((rc1, se1, rc2, se2), (0, "", 0, ""))
+        self.assertEqual(so1, so2)
+        doc = json.loads(so1)
+        self.assertEqual(doc["status"], "V55_GO")
+        self.assertNotIn("bench_over_budget", doc["checks"])
+        self.assertNotIn("G8_scanners_72kib_le_25ms", doc["gates"])
+        rep = (COMP / "docs" / "v54_groupcv_ablation_report.json").read_bytes()
+        self.assertEqual(V.groupcv_verdict(rep), "KEEP_BASELINE_V522")
+        for bad in (rep.replace(b"\n", b"\r\n"), rep + b"\n", rep[:-1], rep.replace(b"{", b"[", 1), b"", None):
+            self.assertIsNone(V.groupcv_verdict(bad))
+        opened = []
+        real_open = os.open
+
+        def spy(path, *a, **k):
+            opened.append(str(path))
+            return real_open(path, *a, **k)
+
+        with _patched(os, open=spy):
+            self.assertEqual(V.groupcv_verdict(rep), "KEEP_BASELINE_V522")
+        self.assertFalse(any(p.endswith("v54_groupcv_ablation_report.json") for p in opened), opened)
+
+    def test_i3_deny_glued_compound_and_folded(self):
+        """I-3 (G5): denylisted entries inside glued, camelCase, prefixed/suffixed and long compounds, and in
+        JS string concatenation or comment-split tokens of the web bundle."""
+        c = "zzv55canary" + "handle"
+        hits = [c, "zzv55-canary-" + "handle", "\\u007a" + c[1:], "&#122;" + c[1:], "my" + c, c + "2",
+                "pre" + c + "post", "fooZzv55Canary" + "HandleBar", "my-zzv55-canary-" + "handle",
+                "zzv55-canary-" + "handle-bot", "user_zzv55_canary_" + "handle", "sub.zzv55-canary-" + "handle",
+                "a-" * 30 + "zzv55-canary-" + "handle", "x" * 100 + c + "y" * 100, c.upper()]
+        for t in hits:
+            self.assertGreaterEqual(V.deny_hits(t), 1, t[:60])
+        for t in ('var a = "zzv55canary" + "' + 'handle";', "var a = zzv55canary/" + "*c*/handle;",
+                  "var a = 'zzv55can' + 'ary' + '" + "handle';"):
+            self.assertEqual(V.deny_hits(t), 0, t)
+            self.assertGreaterEqual(V.deny_hits(t, True), 1, t)
+        js = _text("web/v55/app.js")
+        self.assertGreaterEqual(V.deny_hits(js + 'var q = "zzv55canary" + "' + 'handle";\n', True), 1)
+        for t in ("contrast_label and contrastive", "zzv55canar" + "yhandl", "zzv55 canary " + "handle"):
+            self.assertEqual(V.deny_hits(t), 0, t)
+        for rel in V.NEW_FILES:
+            for v in V.nfkc_views(_text(rel)):
+                self.assertEqual(V.deny_hits(v, rel in V.WEB), 0, rel)
+
+    def test_i4_bracket_sinks_and_folded_hosts(self):
+        """I-4 (G3/G4): bracket-notation sinks and APIs; hosts and handles built by concatenation."""
+        net = ['document["' + 'cookie"]', 'caches["' + 'open"]("v1");', 'window["' + 'open"]("x");',
+               'var W = window["' + 'Worker"]; new W("x");', 'globalThis["' + 'location"] = "x";',
+               'navigator["' + 'clipboard"].readText();', "document [ 'coo" + "kie' ]"]
+        for t in net:
+            self.assertGreater(P.count_tokens(t, V.NETWORK_TOKENS), 0, t)
+        for t in ('document["' + 'write"]("x");', "document['" + "write']('x');"):
+            self.assertGreater(P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE), 0, t)
+        for t in ('var h = "evil" + ".com";', 'var ip = "10.1." + "2.3";', 'var e = "user@" + "ex" + ".com";'):
+            self.assertEqual(V.host_hits(t), 0, t)
+            self.assertGreater(V.host_hits(t, True), 0, t)
+        t = 'var u = "@" + "someone";'
+        self.assertEqual(V.handle_hits(t), 0)
+        self.assertGreater(V.handle_hits(t, True), 0)
+        for rel in sorted(V.WEB):
+            text = _text(rel)
+            self.assertEqual(P.count_tokens(text, V.NETWORK_TOKENS), 0, rel)
+            self.assertEqual(P.count_tokens(text, V.SINK_TOKENS, P.BANNED_CASE), 0, rel)
+            self.assertEqual(V.host_hits(text, True), 0, rel)
+            self.assertEqual(V.handle_hits(text, True), 0, rel)
+
+    def test_i5_money_variants_and_script(self):
+        """I-5 (G6): lowercase codes, trailing RM, spaced amounts, entities, and the script outside I18N."""
+        for t in ("Cost is usd 100\n", "Cost is rm 50\n", "Cost is myr 20\n", "Cost is 50 RM\n", "Cost is $ 50\n",
+                  "Cost is USD  50\n", "<p>Cost is &#36;50</p>\n", "<p>Cost is &#x24;50</p>\n", "Cost 20 usd\n"):
+            self.assertGreater(V.money_unlabelled(t), 0, t)
+            self.assertEqual(V.money_unlabelled(t.replace("\n", " " + V.SIM + "\n")), 0, t)
+        for t in ("form 2", "perform 3 steps", "2 rms", "x86", "version 1.0.0", "M7 is 4 of 6"):
+            self.assertEqual(V.money_unlabelled(t), 0, t)
+        js = _text("web/v55/app.js")
+        self.assertEqual(V.money_unlabelled(js, True), 0)
+        bad = js + 'function f(item) { return "$5' + '00 " + item.value; }\n'
+        self.assertEqual(V.check_i18n_review(bad, _text("web/v55/index.html")), [])
+        self.assertGreater(V.money_unlabelled(bad, True), 0)
+        self.assertGreater(V.money_unlabelled('var a = "\\u0024' + '500";\n', True), 0)
+        for rel in (V.PROTOCOL_REL, V.KITDOC_REL, "web/v55/index.html"):
+            self.assertEqual(V.money_unlabelled(_text(rel)), 0, rel)
+
+    def test_markup_ignorables_and_concatenated_money(self):
+        """Beyond the review: markup-split and zero-width-split tokens, and money built by concatenation."""
+        c1, c2 = "zzv55canary", "handle"
+        for t in (c1 + "<b>" + c2 + "</b>", c1 + "**" + c2 + "**", c1 + "`" + c2 + "`",
+                  '"' + c1 + "\\u200b" + c2 + '"', '"' + c1 + "\\u00ad" + c2 + '"', c1 + "&#8203;" + c2):
+            self.assertGreaterEqual(V.deny_hits(t), 1, t)
+            self.assertGreaterEqual(V.deny_hits("<p>" + t + "</p>", True), 1, t)
+        for t in ("evil<i>" + ".co" + "m</i>", '"evil\\u200b' + '.co' + 'm"'):
+            self.assertGreater(V.host_hits(t), 0, t)
+        self.assertGreater(V.handle_hits('"\\u200b@' + 'someone"'), 0)
+        self.assertGreater(V.money_unlabelled('var a = "$" + "5' + '00";\n', True), 0)
+        self.assertGreater(V.money_unlabelled("cost $<b>5</b>0\n"), 0)
+        self.assertGreater(V.money_unlabelled('"\\uff04\\uff15\\uff10"\n', True), 0)
+        self.assertEqual(V.nfkc_views("a\u200bb"), ["a\u200bb", "ab"])
+
+    def test_n1_single_table_and_bench_cli(self):
+        """N-1 (G7): exactly one markdown table and no personal/payment column; bench CLI refusals."""
+        kit = _text("docs/v55_outreach_kit.md")
+        self.assertEqual(V.check_kit(kit), [])
+        extra = kit.rstrip("\n") + "\n\n| donor_name | bank_account | card_number |\n|---|---|---|\n| a | b | c |\n"
+        errs = V.check_kit(extra)
+        self.assertIn("kit_tables", errs)
+        self.assertIn("kit_table_forbidden_column", errs)
+        self.assertIn("kit_table_forbidden_column", V.check_kit(kit.rstrip("\n") + "\n\n| email |\n"))
+        self.assertIn("kit_tables", V.check_kit(kit.rstrip("\n") + "\n\n| a | b |\n| :-: | --- |\n"))
+        for argv in (["bench", "x"], ["bench", "--train-csv"], ["bench", "--train-csv", ""],
+                     ["bench", "--train-csv", " "], ["bench", "--csv", "x"], ["check", "bench"]):
+            rc, so, se = _quiet(argv)
+            self.assertEqual((rc, so, len(se.splitlines())), (2, "", 1), argv)
+            self.assertTrue(se.startswith("REFUSED"), argv)
 
 
 if __name__ == "__main__":
