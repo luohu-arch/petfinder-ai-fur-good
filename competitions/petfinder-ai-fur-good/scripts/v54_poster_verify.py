@@ -182,8 +182,15 @@ _JS_AMB_KW = ("of", "yield", "await")
 
 
 def _js_rx_body(excl=""):
-    """Regex literal up to (not including) its closing slash; excl lists characters the body may not hold."""
-    return (r"/(?![/*])[^/\\\[\n%s]*(?:(?:\\[^\n%s]|\[[^\]\\\n%s]*(?:\\[^\n%s][^\]\\\n%s]*)*\]?)[^/\\\[\n%s]*)*" %
+    """Regex literal up to (not including) its closing slash; excl lists characters the body may not hold.
+
+    A deterministic character scanner (ECMA-262 RegularExpressionBody): outside a class every character is
+    either a plain body character, a backslash escape or a "[" that opens a class; inside a class every
+    character is a plain class character (including "/", "[" and quotes), a backslash escape or the "]" that
+    closes it. The classes of each state are disjoint and a class must be closed by its "]", so every
+    character has exactly one reading and the match (and any backtracking into it) is linear in its length;
+    a "/" inside a class never ends the literal. An unclosed class is handled once, by _JS_RX_LIT."""
+    return (r"/(?![/*])[^/\\\[\n%s]*(?:(?:\\[^\n%s]|\[[^\]\\\n%s]*(?:\\[^\n%s][^\]\\\n%s]*)*\])[^/\\\[\n%s]*)*" %
             ((excl,) * 6))
 
 
@@ -210,18 +217,24 @@ def _js_step(in_cond, in_tpl):
     # Inside a condition / template expression the chunk is counted for "(" / "{}" after removing its quoted
     # and template literals, so an in-chunk regex literal may not hold those characters or any quote.
     excl = ("\"'`" if (in_cond or in_tpl) else "") + ("(" if in_cond else "") + ("{}" if in_tpl else "")
-    after_kw = "|".join(r"(?<=%s)(?<![\w$.#]%s)" % (w, w) for w in _JS_RX_KW)
-    els.append(r"(?=\s*/)(?:(?<=[=(,:;!&|?{\[~^%%*<>+\-])(?<!\+\+)(?<!--)|%s)\s*%s/[A-Za-z]*(?=\s*%s)" %
-               (after_kw, _js_rx_body(excl), nxt))
+    # Only after an operator: a slash after a keyword ends the chunk and is decided by the Python loop
+    # (_js_run_state), which sees member names across white space, newlines and comments ("x . return / 2").
+    els.append(r"(?=\s*/)(?<=[=(,:;!&|?{\[~^%%*<>+\-])(?<!\+\+)(?<!--)\s*%s/[A-Za-z]*(?=\s*%s)" %
+               (_js_rx_body(excl), nxt))
     chunk = r"(\s*(?:%s)(?:%s)*)?\s*" % ("|".join(first), "|".join(els))
     return re.compile(chunk + _JS_TOKEN.replace("<RB>", r"\}+")).match
 
 
 _JS_STEPS = ((_js_step(False, False), _js_step(False, True)), (_js_step(True, False), _js_step(True, True)))
 _JS_TPL_STEP = re.compile(r"[^`\\$]*(?:(?:\\[\s\S]|\$(?!\{))[^`\\$]*)*(?:(`)|(\$\{)|\\?\Z)").match
-_JS_RX_LIT = re.compile(_js_rx_body() + r"/?[A-Za-z]*").match
+# A regex literal from its "/": closed (with flags), or unterminated at a line end, where a class left open
+# by the body runs to the line end (handled once, after the body loop).
+_JS_RX_LIT = re.compile(_js_rx_body() + r"(?:/[A-Za-z]*|\[[^\]\\\n]*(?:\\[^\n][^\]\\\n]*)*\\?)?").match
 _JS_CMT_RUN = re.compile(r"(?:\s*(?:" + _JS_CMT + r")|[ \t]*\n\s*-->[^\n]*)*").match
 _JS_CKW_PAREN_RE = re.compile(r"(?<![\w$.#])(?:if|for|while|with)\s*\(")
+# A member call of a keyword-named property ("x . if (", "x?.\nwhile (") inside a "(" opener chain is a
+# plain "(" opener, never a condition (D4-I-1).
+_JS_MEMBER_CKW_RE = re.compile(r"\.\s*(?:if|for|while|with)\s*\(")
 _JS_NOT_OPEN_RE = re.compile(r"[^({]+")
 _JS_LIT_RE = re.compile(_JS_STR + "|" + _JS_TPL0)
 # Labelled break/continue before a "/" (the label is not a value: the slash opens a regex literal); refused.
@@ -374,20 +387,22 @@ def decoded_view(text):
 _OP, _VAL, _RUN, _AMB_OP, _AMB_VAL = 0, 1, 2, 3, 4
 
 
-def _js_tail_word(text, s, e):
-    """(trailing identifier word of text[s:e], whether it is a member/private name: preceded by '.' or '#')."""
+def _js_tail_word(text, s, e, cdot=False):
+    """(trailing identifier word of text[s:e], whether it is a member/private name: preceded by '.' or '#',
+    across white space; cdot: the chunk directly follows a comment run that came right after a member '.')."""
     r = text[s:e]
     head = r.rstrip(_JS_IDCH)
-    return r[len(head):], head.rstrip().endswith((".", "#"))
+    h = head.rstrip()
+    return r[len(head):], h.endswith((".", "#")) or (cdot and not h)
 
 
-def _js_run_state(text, s, e):
+def _js_run_state(text, s, e, cdot=False):
     """Whether a "/" right after the code chunk text[s:e] starts a regex literal (_OP), is a division (_VAL)
     or is ambiguous (_AMB_OP: after "}" or of/yield/await, regex by default; _AMB_VAL: after ++/--, division
     by default)."""
     c = text[e - 1]
     if c in _JS_IDCH:
-        word, member = _js_tail_word(text, s, e)
+        word, member = _js_tail_word(text, s, e, cdot)
         if member:
             return _VAL
         if word in _JS_RX_KW_SET:
@@ -404,12 +419,13 @@ def _js_run_state(text, s, e):
     return _OP
 
 
-def _js_is_cond(text, ps, pe, cfor=False):
+def _js_is_cond(text, ps, pe, cfor=False, cdot=False):
     """Whether a "(" right after the code chunk text[ps:pe] opens an if/for/while/with/for-await condition.
-    cfor: the chunk directly follows a comment run that came right after a (non-member) "for" word."""
+    cfor: the chunk directly follows a comment run that came right after a (non-member) "for" word; cdot:
+    the same after a member "." ("x./*c*/if (" is a member call)."""
     if not text.endswith(("if", "for", "while", "with", "await"), ps, pe):
         return False
-    word, member = _js_tail_word(text, ps, pe)
+    word, member = _js_tail_word(text, ps, pe, cdot)
     if member:
         return False
     if word in _JS_COND:
@@ -445,7 +461,7 @@ def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
         out.append(" ")
     prev, ps, pe = _OP, 0, 0
     cond, tstack = [], []
-    fw = cfor = False
+    fw = cfor = dw = cdot = False
     budget = JS_STEP_LIMIT
     while amb < stop:
         budget -= 1
@@ -458,9 +474,10 @@ def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
         if k is None:
             break
         cf, fw = fw, False
+        cd, dw = dw, False
         if m.start(1) >= 0:
             ps, pe = m.span(1)
-            prev, lce, cfor = _RUN, pe, cf
+            prev, lce, cfor, cdot = _RUN, pe, cf, cd
             if cond or tstack:
                 seg = text[ps:pe]
                 if "\"" in seg or "'" in seg or "`" in seg:
@@ -477,7 +494,11 @@ def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
                     continue
                 nl = text.find("\n", pos)
                 pos = len(text) if nl < 0 else nl
-            fw = prev == _RUN and text.endswith("for", ps, pe) and _js_tail_word(text, ps, pe) == ("for", False)
+            fw = (prev == _RUN and text.endswith("for", ps, pe) and
+                  _js_tail_word(text, ps, pe, cdot) == ("for", False))
+            # One bit for a member "." / "?." right before the comment run (not a number's "1." or a spread).
+            dw = (prev == _RUN and text[pe - 1] == "." and
+                  not (pe - 2 >= ps and ("0" <= text[pe - 2] <= "9" or text[pe - 2] == ".")))
             pos = _JS_CMT_RUN(text, pos).end()
             out.append(text[keep:cs])
             out.append(" ")
@@ -486,7 +507,7 @@ def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
         if k == 3:
             prev = _VAL
         elif k == 5:
-            st = _js_run_state(text, ps, pe) if prev == _RUN else prev
+            st = _js_run_state(text, ps, pe, cdot) if prev == _RUN else prev
             if st >= _AMB_OP:
                 amb += 1
                 rx = (st == _AMB_OP) != flip
@@ -499,7 +520,7 @@ def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
                 prev = _OP
         elif k == 6:
             s6, e6 = m.span(6)
-            is_cond = prev == _RUN and _js_is_cond(text, ps, pe, cfor)
+            is_cond = prev == _RUN and _js_is_cond(text, ps, pe, cfor, cdot)
             last = text[e6 - 1]
             if last == "(":
                 if not cond:
@@ -509,7 +530,10 @@ def _js_strip(text, flip=False, stop=JS_AMB_LIMIT):
                     cond.append(depth)
                 if e6 - s6 > 1:
                     # Later openers in order: "{" marks a keyword-introduced (condition) one, "(" a plain one.
-                    seq = _JS_NOT_OPEN_RE.sub("", _JS_CKW_PAREN_RE.sub("{", text[s6 + 1:e6]))
+                    seq = text[s6 + 1:e6]
+                    if "." in seq:
+                        seq = _JS_MEMBER_CKW_RE.sub("(", seq)
+                    seq = _JS_NOT_OPEN_RE.sub("", _JS_CKW_PAREN_RE.sub("{", seq))
                     cond.extend(compress(range(depth + 1, depth + 1 + len(seq)), map("{".__eq__, seq)))
                     depth += len(seq)
                 prev = _OP

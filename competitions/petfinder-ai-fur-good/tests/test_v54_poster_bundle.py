@@ -1033,6 +1033,129 @@ class Delta4VerifierTests(unittest.TestCase):
                              out["checks"]["css_js_no_data_blob_scheme"], p)
 
 
+# D4-B-1: a "/" (or a quote) inside a regex character class followed by a division (node --check rc=0).
+D5_B1_POCS = tuple(_cw(p) for p in (
+    "var a = \"x<L>\"; var r = /[/\"/]/ / 1; document<c>.write(\"x\"); var z = '\"';",
+    "var a = \"x<L>\"; var x = /[/]/ / \"/\"; document<c>.write(\"x\"); var z = '\"';",
+    "var a = \"x<L>\"; var x = /[/]/ / \"/\"; el[\"inner\" + <c> \"HTML\"] = s; var z = '\"';",
+    "var a = \"x<L>\"; var x = /[/]/ / \"/\"; var u = \"ht\" + <c> \"tps:\" + \"/\" + <c> \"/" + EVIL +
+    "/a\"; var z = '\"';",
+    "var a = \"x<L>\"; var x = /[/]/ / `/`; document<c>.write(\"x\"); var z = \"`\";",
+    "var a = \"x<L>\"; var r = /[/\"/]/ / 1; var d = \"da\" + <c> \"ta:text/html,1\"; var z = '\"';",
+))
+D5_DW = "document<c>.write(\"x\"); var z = '\"';"
+D5_EVIL = "var u = \"ht\" + <c> \"tps:\" + \"/\" + <c> \"/" + EVIL + "/a\"; var z = '\"';"
+# D4-I-1: white space, a newline or a comment after a member "." / "?." before a keyword-named property.
+D5_I1_POCS = tuple(_cw(p) for p in (
+    "var a = \"x<L>\"; var x = { return: 1 }; x . return / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { return: 1 }; x . return / \"/\"; el[\"inner\" + <c> \"HTML\"] = s; var z = '\"';",
+    "var a = \"x<L>\"; var x = { return: 1 }; x . return / \"/\"; " + D5_EVIL,
+    "var a = \"x<L>\"; var x = { return: 1 }; x . return / \"/\"; var d = \"da\" + <c> \"ta:text/html,1\"; "
+    "var z = '\"';",
+    "var a = \"x<L>\"; var x = { return: 1 }; x ?. return / \"/\"; " + D5_DW,
+    "var a = \"x" + _O + "\";\nvar x = { return: 1 }; x.\nreturn / \"/\"; document<c>.write(\"x\"); var z = '\"" +
+    _C + "';",
+    "var a = \"x<L>\"; var x = { return: 1 }; x.<c>return / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { return: 1 }; x.<c>return / `/`; var u = 'ht' + <c> 'tps:' + '/' + <c> '/" + EVIL +
+    "/a'; var z = \"`\";",
+    "var a = \"x<L>\"; var x = { return: 1 }; x?.<c>return / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { if: function(){ return 1; } }; x.<c>if (1) / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { if: function(){ return 1; } }; x?.<c>if (1) / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { while: function(){ return 1; } }; x.<c>while (1) / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { if: function(){ return 1; } }; if (x . if (1) / \"/\") {} " + D5_DW,
+    "var a = \"x<L>\"; var x = { if: function(){ return 1; } }; if (x . if (1) / \"/\") {} " + D5_EVIL,
+))
+# Further node --check rc=0 variants: other keywords, U+2028-free newlines, comment runs, "?." with spaces,
+# a comment before the dot, a member keyword call nested in a condition chain, and a class-escaped "]".
+D5_EXTRA = tuple(_cw(p) for p in (
+    "var a = \"x<L>\"; var x = { typeof: 1 }; x\n.\ntypeof / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { in: 1 }; x . in / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { delete: 1 }; x <c> . <c> delete / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { return: 1 }; x. <c>\n<c> return / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { void: 1 }; x ?.\n void / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { for: function(){ return 1; } }; x.<c>for (1) / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = { with: function(){ return 1; } }; while (x ?.\nwith (1) / \"/\") {} " + D5_DW,
+    "var a = \"x<L>\"; var x = /[\\]/]/ / \"/\"; " + D5_DW,
+    "var a = \"x<L>\"; var x = 1; if (x) /[/\"]/ / 1; " + D5_DW,
+))
+
+
+class Delta5VerifierTests(unittest.TestCase):
+    """Regression tests for D4-B-1 and D4-I-1 (Item 594 Delta-5)."""
+
+    def test_d4_pocs_blocked(self):
+        css, js = _bundle_text("app.css"), _bundle_text("app.js")
+        for p in D5_B1_POCS + D5_I1_POCS + D5_EXTRA:
+            self.assertGreater(_hits(css, js, p), 0, p)
+            self.assertEqual(V._js_strip(p)[1], 0, p)
+
+    def test_d4_b1_regex_class_semantics(self):
+        f = V.strip_comments
+        lit = V._JS_RX_LIT
+        cases = [
+            ("x = /[/]/ / '/' <c>", "x = /[/]/ / '/'  "),
+            ("x = /[/\"/]/ / 1 <c>", "x = /[/\"/]/ / 1  "),
+            ("x = /[\\]/]/ / 2 <c>", "x = /[\\]/]/ / 2  "),
+            ("x = /a\\/[/]b/g / 2 <c>", "x = /a\\/[/]b/g / 2  "),
+            ("x = /[[[/]/ / 2 <c>", "x = /[[[/]/ / 2  "),
+            ("if (a) /[/)]/.test(b) <c>", "if (a) /[/)]/.test(b)  "),
+        ]
+        for src, want in cases:
+            self.assertEqual(f(_cw(src)), _cw(want), src)
+        self.assertEqual(lit("/[/]/g;").group(), "/[/]/g")
+        self.assertEqual(lit("/[a/b\n/").group(), "/[a/b")
+        self.assertEqual(lit("/a[b\\]c/\n").group(), "/a[b\\]c/")
+        self.assertEqual(lit("/ab\n").group(), "/ab")
+        self.assertEqual(lit("/[" + "[" * 40 + SL2).group(), "/[" + "[" * 40 + SL2)
+
+    def test_d4_i1_member_keyword_semantics(self):
+        f = V.strip_comments
+        cases = [
+            ("x . return / 2 / <c>3", "x . return / 2 /  3"),
+            ("x ?. return / 2 / <c>3", "x ?. return / 2 /  3"),
+            ("x.\nreturn / 2 / <c>3", "x.\nreturn / 2 /  3"),
+            ("x.<c>return / 2 / <c>3", "x. return / 2 /  3"),
+            ("x?.<c> <c>return / 2 / <c>3", "x?. return / 2 /  3"),
+            ("x.<c>if (1) / 2 / <c>3", "x. if (1) / 2 /  3"),
+            ("if (x . if (1) / 2) /'/; z = 'q<L>'<c>", "if (x . if (1) / 2) /'/; z = 'q<L>' "),
+            ("return /'/; z = 'q<L>'<c>", "return /'/; z = 'q<L>' "),
+            ("x = 1.<c>return /'/; z = 'q<L>'<c>", "x = 1. return /'/; z = 'q<L>' "),
+            ("x = [...<c>y]; return /'/; z = 'q<L>'<c>", "x = [... y]; return /'/; z = 'q<L>' "),
+            ("x.y <c> return /'/; z = 'q<L>'<c>", "x.y   return /'/; z = 'q<L>' "),
+            ("if (a) <c> if (b) /'/; z = 'q<L>'<c>", "if (a)   if (b) /'/; z = 'q<L>' "),
+            ("for <c> await (x of y) /'/; z = 'q<L>'<c>", "for   await (x of y) /'/; z = 'q<L>' "),
+            ("x.<c>for <c> await (y) / 2 / <c>3", "x. for   await (y) / 2 /  3"),
+        ]
+        for src, want in cases:
+            self.assertEqual(f(_cw(src)), _cw(want), src)
+        for rel in ("web/v54_poster/app.js", "web/v54/app.js", "web/v52/app_v52.js"):
+            t = (COMP / rel).read_bytes().decode("utf-8")
+            with _patched(V, JS_STEP_LIMIT=V.JS_STEP_LIMIT // 8):
+                self.assertLess(V._js_strip(t)[1], V.JS_AMB_LIMIT, rel)
+            self.assertFalse(V.js_scan(t)[1], rel)
+
+    def test_d4_end_to_end_sandbox(self):
+        for p in D5_B1_POCS + D5_I1_POCS + D5_EXTRA:
+            tmp, pin = _sandbox(self, js_extra=p)
+            with _patched(V, COMP=tmp, MANIFEST_SHA256=pin):
+                ok, out = V.run_check(None)
+            self.assertEqual((ok, out["status"]), (False, "V54_POSTER_NO_GO"), p)
+            self.assertTrue(out["checks"]["manifest_parity"], p)
+            self.assertFalse(out["checks"]["bundle_banned_api_zero"] and out["checks"]["external_urls_zero"] and
+                             out["checks"]["css_js_no_data_blob_scheme"], p)
+
+    def test_d4_b1_class_bombs_small(self):
+        """The 25-40 B exponential class bombs of D4-B-1 (160 ms .. 3 s before the fix) now take < 1 ms."""
+        bombs = ["var x = /" + "[" * n + "]/ " + _O + "c" + _C + ";" for n in (14, 16, 18, 20, 22)]
+        bombs += ["x=/" + "[" * n + SL2 for n in (14, 16, 18, 20, 22, 24)]
+        for s in bombs:
+            self.assertLessEqual(len(s), 40, s)
+            for fn in (V.strip_comments, V.js_comment_views, V.count_banned):
+                cpu, wall = _timed(fn, s)
+                self.assertLessEqual(cpu, 0.001, "%s cpu %.5f" % (s, cpu))
+                self.assertLessEqual(wall, 0.001, "%s wall %.5f" % (s, wall))
+
+
 def _d3_bombs():
     """72 KiB inputs aimed at the JS-aware scanner (D2-I-1 fix)."""
     k, q, b = KIB72, "\"", "`"
@@ -1097,7 +1220,44 @@ def _d4_bombs():
     return out
 
 
+def _d5_bombs():
+    """72 KiB inputs for D4-B-1 (regex character classes) and D4-I-1 (member keywords across white space,
+    newlines and comments)."""
+    k, cm = KIB72, _O + "c" + _C
+    return {
+        "cc_raw": "x=/" + "[" * (k - 5) + SL2,
+        "cc_valid": "var x = /" + "[" * (k - 18) + "]/ " + cm + ";",
+        "cc_cond": ("if(x=/" + "[" * k)[:k],
+        "cc_tpl": ("`${x=/" + "[" * k)[:k],
+        "cc_open_slash": ("=/[/" * k)[:k],
+        "cc_closed_div": ("x=/[/]/ / " * k)[:k],
+        "cc_escapes": ("x=/[" + "\\]" * k)[:k],
+        "cc_quote_div": ("x=/[/\"/]/ / 1;" * k)[:k],
+        "member_ws_kw": ("x . return / 2;" * k)[:k],
+        "member_nl_kw": ("x?.\nreturn / 2;" * k)[:k],
+        "member_cmt_kw": (("x." + cm + "return / 2;") * k)[:k],
+        "member_cmt_flood": (("x." + cm) * k)[:k],
+        "member_ckw_chain": ("if(x . if(" * k)[:k],
+        "member_dot_ws": ("if((" + "." + " " * k)[:k],
+        "member_dots": ("if((" + ". " * k)[:k],
+        "esc_cc_raw": (ESC + "x=/" + "[" * k)[:k],
+        "esc_member_cmt_kw": (ESC + ("x." + cm + "if(1)/2;") * k)[:k],
+    }
+
+
 class ReDoSTests(unittest.TestCase):
+    def test_72kib_d4_b1_classes_and_i1_members(self):
+        css = _bundle_text("app.css")
+        for name, s in sorted(_d5_bombs().items()):
+            self.assertGreaterEqual(len(s), KIB72 - 16, name)
+            t = SL2 + "\n" + s
+            for tag, fn, arg in (("strip", V.strip_comments, s), ("flip", lambda x: V._js_strip(x, True), s),
+                                 ("views", V.js_comment_views, s), ("banned", V.count_banned, t),
+                                 ("urls", V.count_external_urls, t), ("css_js", lambda x: V.scan_css_js(css, x), t),
+                                 ("rx_lit", lambda x: V._JS_RX_LIT(x, x.find("/")), s)):
+                cpu, wall = _timed(fn, arg)
+                self.assertLessEqual(cpu, LIMIT_S, "%s %s cpu %.4f" % (name, tag, cpu))
+                self.assertLessEqual(wall, LIMIT_S, "%s %s wall %.4f" % (name, tag, wall))
     def test_72kib_d3_i3_escaped_and_ls_ps(self):
         css = _bundle_text("app.css")
         for name, s in sorted(_d4_bombs().items()):
