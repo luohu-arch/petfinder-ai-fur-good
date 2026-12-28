@@ -946,5 +946,195 @@ class Delta3Tests(unittest.TestCase):
             self.assertEqual(P.count_tokens(_text(rel), keys), 0, rel)
 
 
+CMT = "/" + "*"
+
+
+def _splice_n(s, ins, n):
+    """s with ins at n evenly spaced cut points (independent of v55_verify._splice)."""
+    out, last = [], 0
+    for k in range(1, n + 1):
+        cut = len(s) * k // (n + 1)
+        out += [s[last:cut], ins]
+        last = cut
+    return "".join(out) + s[last:]
+
+
+def _web_total(t):
+    """Sum of the 10 web scanners of check on t read as web/v55/app.js."""
+    return (P.count_external_urls(t, True) + V.host_hits(t, True) + P.count_tokens(t, V.NETWORK_TOKENS)
+            + P.count_banned(t) + P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE) + P.count_privacy(t, True)
+            + V.phone_hits(t) + V.handle_hits(t, True) + V.deny_hits(t, True) + V.money_unlabelled(t, True))
+
+
+class Delta4Tests(unittest.TestCase):
+    """Regression tests for the Delta-4 fixes (D3-I-1..D3-I-3) of the Delta-3 blind review. Every probe string
+    is built by concatenation so that this file stays clean under the gate's own scans."""
+
+    maxDiff = None
+    CAN = "zzv55canary"
+    HND = "handle"
+    CON = "con" + "tra"
+
+    NEG = Delta3Tests.NEG
+
+    def _probes(self):
+        k = V.KIB72
+        uniq_sep = " ".join("%06x-%06x" % (i, i + 1) for i in range(5500))[:k]
+        uniq_comma = ",".join("%06x" % i for i in range(11000))[:k]
+        op, cl = CMT + "x*/'\\u0061'+'b'", "'c'+'\\u0064'" + CMT[0] + "*y*/"
+        mk, sp = "<i>" + CMT + "m*/</i>", " " + CMT + "m*/ "
+        return {
+            "F2_mid_markup_web": "<b>" + op + " " + _splice_n(uniq_comma[:73668], mk, 1) + " " + cl + "</b>",
+            "F3_mid_sep_web": op + " " + _splice_n(uniq_sep[:73680], sp, 1) + " " + cl,
+            "F6_17edit_markup_web": "<b>" + op + " " + _splice_n(uniq_comma[:73668], mk, 17) + " " + cl + "</b>",
+            "F7_17edit_sep_web": op + " " + _splice_n(uniq_sep[:73680], sp, 17) + " " + cl,
+        }
+
+    def test_d3_i1_bench_probes_registered(self):
+        """D3-I-1 (G8): F2, F3, F6 and F7 of the review are registered, required, >= 72 KiB and byte-exact, read
+        0 and stay under 25 ms (best of 3, GC on); an entry injected next to any edit is still found."""
+        cases = V.bench_cases()
+        for name, arg in sorted(self._probes().items()):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertEqual(cases[name][1], arg, name)
+            self.assertGreaterEqual(len(arg), V.KIB72 - 16, name)
+            self.assertEqual(cases[name][0](arg), 0, name)
+            best = min(V.timed(cases[name][0], arg)[0] for _ in range(3))
+            self.assertLessEqual(best, V.LIMIT_S, (name, best))
+            mid = len(arg) // 2
+            for at in (40, len(arg) // 18, mid - 3, mid, mid + 9, len(arg) - 40):
+                for ins in (" " + self.CAN + self.HND + " ", " '" + self.CAN + "'+'" + self.HND + "' ",
+                            " my" + self.CON + "-x ", "-" + self.CON + "-", CMT + "q*/" + self.CAN + self.HND):
+                    self.assertGreaterEqual(V.deny_hits(arg[:at] + ins + arg[at:], True), 1, (name, at, ins))
+        for name in ("handle_lit_comment_tag_web", "money_annexb_comments"):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertGreaterEqual(len(cases[name][1]), V.KIB72 - 16, name)
+
+    def test_d3_i1_anchor_fallback_keeps_regions_small(self):
+        """D3-I-1: an edit at the midpoint (and edits on the midpoint/quarter lattice) no longer turn a whole
+        view into one delta range: every secondary view of F2..F7 differs from its base in < 4 KiB of ranges."""
+        m = P
+        for name, arg in sorted(self._probes().items()):
+            dec = m.decoded_view(arg)
+            for v in (V._strip_markup(arg), m.strip_comments_naive(arg), V._JS_CAT_RE.sub("", arg)):
+                got = sum(b - a for a, b in V._delta_regions(arg, v))
+                self.assertLess(got, 4096, (name, got))
+            c0 = m._squeeze(arg)
+            for v in V._deep_views(arg, dec)[1:]:
+                if v.isascii():
+                    got = sum(b - a for a, b in V._delta_regions(c0, v))
+                    self.assertLess(got, 8192, (name, got))
+
+    def test_d3_i1_delta_equals_full_scan(self):
+        """D3-I-1: the delta/clip/chained-base deny_hits equals a full compound scan of every view (no delta at
+        all) on long separated, comma and glued texts with scattered comment, tag, fold and entry edits."""
+        rnd = random.Random(4631)
+        c = self.CAN + self.HND
+        pieces = (c, "zzv55-canary-" + self.HND, "zzv55" + CMT + "m*/canary" + self.HND, self.CON,
+                  "my" + self.CON + "-x", self.CON + "Q", self.CON + "7", "sub" + self.CON + "ct", "con", "tra",
+                  CMT + "m*/", "<i>", "</i>", "'+'", " ", "-", "--", ".", "_", "\\u0061", "&#97;", "\n", "x")
+        fills = (lambda n: " ".join("%06x-%06x" % (i, i + 1) for i in range(n // 13 + 1))[:n],
+                 lambda n: ",".join("%06x" % i for i in range(n // 7 + 1))[:n],
+                 lambda n: "-".join("%05x" % i for i in range(n // 6 + 1))[:n],
+                 lambda n: "".join("%06x" % i for i in range(n // 6 + 1))[:n])
+        full = lambda base, v, skip=None: V._compounds(v)  # noqa: E731
+        hits = 0
+        for trial in range(120):
+            s = rnd.choice(fills)(rnd.choice((3000, 9000, 20000)))
+            for _ in range(rnd.randint(1, 20)):
+                k = rnd.randrange(len(s) + 1)
+                s = s[:k] + "".join(rnd.choice(pieces) for _ in range(rnd.randint(1, 3))) + s[k:]
+            for web in (False, True):
+                got = V.deny_hits(s, web)
+                with _patched(V, _delta_compounds=full):
+                    want = V.deny_hits(s, web)
+                self.assertEqual(got, want, (trial, web))
+                hits += got > 0
+        self.assertGreater(hits, 60)
+
+    def test_d3_i1_match_len_and_case_views_replica(self):
+        """D3-I-1: _match_len (galloping + XOR locator) equals a character loop, on any code points and
+        offsets; _case_views (one shared JS scan) returns exactly the v54 case_views."""
+        rnd = random.Random(5631)
+        for _ in range(4000):
+            x = "".join(rnd.choice("ab\u00e9\U0001f600") for _ in range(rnd.choice((3, 70, 300, 2500))))
+            y = list(rnd.choice(("", "XY")) + x)
+            off = len(y) - len(x)
+            for _ in range(rnd.randint(0, 3)):
+                y[rnd.randrange(len(y))] = rnd.choice("abc\u00e9")
+            y = "".join(y)
+            step = rnd.choice((1, -1))
+            i = rnd.randrange(len(x)) if step > 0 else rnd.randint(1, len(x))
+            n = rnd.randint(0, len(x) - i if step > 0 else i)
+            k = 0
+            while k < n and (x[i + k] == y[i + off + k] if step > 0 else x[i - k - 1] == y[i + off - k - 1]):
+                k += 1
+            self.assertEqual(V._match_len(x, i, y, i + off, n, step), k)
+        al = ("/", "*", '"', "'", "`", "+", " ", "\n", "\\", "u", "0", "{", "}", "<", "!", "-", ">", "a", "(", ")",
+              "&#97;", "\\u0061", "\\u{61}", "\u00e9", SL2, CMT, "*/", "<" + "!--", "--" + ">", "=", "return")
+        for _ in range(6000):
+            t = "".join(rnd.choice(al) for _ in range(rnd.randint(0, 40)))
+            d = P.decoded_view(t)
+            self.assertEqual(V._case_views(P, t, d, {}), list(P.case_views(t, d, True)), repr(t))
+
+    def test_d3_i2_literal_comment_and_annex_b(self):
+        """D3-I-2 (G3/G5/G6): a string literal holding a comment opener followed by a real comment, a comment
+        opener in an earlier literal, Annex-B HTML-like comments and tags after the comment no longer hide a
+        token from the 10 web scanners; the 8 English controls stay 0 in the same shapes and a label kept
+        inside the string after two slashes still labels the amount."""
+        co, at = CMT, "@"
+        lit = ('"a ' + SL2 + ' "', '"a ' + co + ' "')
+        pocs = []
+        for a in lit:
+            pocs += ["const s = " + a + ' + "con" ' + co + 'c*/ + "tra" + " " + "foo";',
+                     "const s = " + a + ' + "mycon" ' + co + 'c*/ + "tra" + " " + "foo";',
+                     "const s = " + a + ' + "' + self.CAN + '" ' + co + 'c*/ + "<b>' + self.HND + '</b>";',
+                     "const s = " + a + ' + "' + at + '" ' + co + 'c*/ + "<b>some' + 'one</b>";',
+                     "const s = " + a + ' + "evil" ' + co + 'c*/ + "<b>.co' + 'm</b>";']
+        pocs += ['const a = "x ' + co + ' ";\nconst s = "con" ' + co + 'c*/ + "tra" + " " + "foo";',
+                 'var a = "$' + '500"; <' + '!-- [simulated]\n',
+                 'const s = "con" <' + '!-- c\n + "tra" + " " + "foo";',
+                 'var s = "con"\n--' + '> c\n+ "tra" + " " + "foo";']
+        self.assertEqual(len(pocs), 14)
+        for t in pocs:
+            self.assertGreaterEqual(_web_total(t), 1, t)
+        self.assertEqual(len(self.NEG), 8)
+        for n in self.NEG:
+            for a in lit:
+                for t in ("const s = " + a + ' + "' + n[:3] + '" ' + co + 'c*/ + "' + n[3:] + '" + " " + "foo";',
+                          "const s = " + a + ' + "' + n + '" ' + co + 'c*/ + "<b>x</b>";',
+                          'const s = "' + n[:3] + '" <' + '!-- c\n + "' + n[3:] + '" + " " + "foo";'):
+                    self.assertEqual(_web_total(t), 0, t)
+        self.assertEqual(V.money_unlabelled('var a = "$' + '5 ' + SL2 + ' [simulated]";\n', True), 0)
+        for rel in sorted(V.WEB):
+            self.assertEqual(_web_total(_text(rel)), 0, rel)
+
+    def test_d3_i3_aliased_dot_sinks_and_reflect(self):
+        """D3-I-3 (G3/G4): aliased dot-notation sinks (d.write, d.writeln, d.cookie, d.domain), the window
+        aliases of open and location, self["document"].write and the Reflect API are found; the clean bundle
+        stays 0 for every new token."""
+        q = '"'
+        wr, wl, ck, dm = "wri" + "te", "writ" + "eln", "coo" + "kie", "dom" + "ain"
+        op, lc, doc, win = "op" + "en", "loca" + "tion", "docu" + "ment", "win" + "dow"
+        rf = "Ref" + "lect"
+        pocs = ["var d = " + doc + "; d." + wr + '("x");', "var d = " + doc + "; d." + wl + '("x");',
+                "self[" + q + doc + q + "]." + wr + '("x");', "var d = " + doc + "; var c = d." + ck + ";",
+                "var d = " + doc + "; d." + dm + ' = "x";']
+        pocs += ["var f = " + w + "." + op + '; f("x");' for w in ("self", "top", "parent", "frames")]
+        pocs += ["var l = " + w + "." + lc + '; l.href = "x";' for w in (win, "self", doc, "top")]
+        for key in (wr, wl, ck, dm, op, "navi" + "gator", "cach" + "es", "set" + "Timeout", "set" + "Interval"):
+            pocs.append(rf + ".get(" + win + ", " + q + key + q + ");")
+        pocs.append(rf + ".set(" + doc + ", " + q + dm + q + ', "x");')
+        for t in pocs:
+            n = P.count_tokens(t, V.NETWORK_TOKENS) + P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE)
+            self.assertGreaterEqual(n, 1, t)
+        new = (".coo" + "kie", ".dom" + "ain", ".loca" + "tion", "self." + op, "top." + op, "parent." + op,
+               "frames." + op, "ref" + "lect", ".wri" + "te(", ".writ" + "eln(") + V._bracket_keys(
+                   "docu" + "ment", "win" + "dow", "ref" + "lect")
+        self.assertTrue(set(new) <= set(V.NETWORK_TOKENS) | set(V.SINK_TOKENS))
+        for rel in sorted(V.WEB):
+            self.assertEqual(P.count_tokens(_text(rel), new), 0, rel)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
