@@ -1,0 +1,19 @@
+{
+  "files": {
+    "app.css": {
+      "bytes": 1485,
+      "sha256": "eb98d093306f04936a61c8d7f08657f98f71144fb479b8dccc40b0ac411a4120"
+    },
+    "app.js": {
+      "bytes": 36451,
+      "sha256": "e909a1aa320cfeee171d86e437659aed89c78069c66e5a26ff25d1d0d485921c"
+    },
+    "index.html": {
+      "bytes": 6224,
+      "sha256": "1145d76a283198a391cbdf710cb35bcc7ee49b7f5272f322bd1a6b61619ea073"
+    }
+  },
+  "identity": "academic",
+  "kit": "petfinder-v55-shelter-outreach",
+  "version": "1.0.0"
+}
