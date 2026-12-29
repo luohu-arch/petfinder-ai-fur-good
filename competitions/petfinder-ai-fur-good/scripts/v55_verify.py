@@ -369,6 +369,11 @@ SINK_TOKENS = _bracket_keys("wri" + "te", "writ" + "eln", _TIMEOUT, "setinter" +
     # d.write`x`, d?.write?.(x), self["document"].writeln(...)).
     ".wri" + "te", ".writ" + "eln",
 )
+# The single-character contexts above cannot list every way to hand setTimeout a string (a parenthesised,
+# variable, indexed, sequence, conditional, comment-led or String(...) argument, a call on the next line):
+# timer_sink_hits counts every setTimeout that is not directly followed by "(function(" on the lowercase
+# whitespace-compacted views, so a function expression is the only argument form left allowed.
+_TIMER_RE = re.compile(re.escape(_TIMEOUT) + r"(?!\(function\()")
 # Hashed denylist (G5): lowercase identity handles and commercial platform terms, stored as (length, CRC-32,
 # SHA-256 prefix, CRC-32 of the first 6 characters or 0, needs a right word boundary) so that no handle is
 # spelled out in this repository. Includes one test canary. Every entry is matched as a whole token (as
@@ -434,6 +439,9 @@ _WIDE_TBL = str.maketrans({chr(c): " " for c in range(128) if not (chr(c).isalnu
 _SEP_TBL = {**_WIDE_TBL, ord("_"): "-", ord("."): "-"}
 _SEP_DEL = {ord("-"): None, ord("_"): None, ord("."): None}
 _SEP_NUL = {ord("-"): "\x00", ord("_"): "\x00", ord("."): "\x00"}
+# The same two maps for ASCII bytes (C-level bytes.translate: a 256-byte table, and the deleted characters).
+_SEP_NUL_B = bytes.maketrans(b"-_.", b"\x00\x00\x00")
+_SEP_CHARS_B = b"-_."
 _CASED_RUN_RE = re.compile(r"[0-9A-Za-z]+")
 _PHONE_RE = re.compile(r"(?<![0-9A-Za-z+.])(?:\+?60[ -]?|0)[1-9][0-9]?[ -]?[0-9]{3,4}[ -]?[0-9]{4}(?![0-9A-Za-z])"
                        r"|(?<![0-9A-Za-z])\+[0-9]{1,3}[ -]?[0-9]{2,4}[ -]?[0-9]{3,4}[ -]?[0-9]{3,4}(?![0-9A-Za-z])")
@@ -479,19 +487,32 @@ _JS_CAT8_RE = re.compile(r"['\"`][ \n]{0,8}\+[ \n]{0,8}['\"`]")
 # with an ampersand) and the slack around one site that any chained decode can reach.
 _SITE_PAD = 64
 _SITE_RES = {}
-# A delta range longer than this is split at an anchor looked up in the base view (_delta_regions): at most
-# _DELTA_ANCHORS anchors of _ANCHOR characters per view (at most _DELTA_PROBES probes per range).
+# A delta range longer than _DELTA_FINE is split at an anchor looked up in the base view (_delta_regions): at
+# most max(_DELTA_ANCHORS, len(view) // _DELTA_FINE) anchors of _ANCHOR characters per view (at most
+# _DELTA_PROBES probes per range), ranges taken first in first out, and at most _DELTA_ANCHORS lookups of a
+# probe in the whole matching range of the base view. The trial pass of _delta_compounds splits only ranges
+# longer than _DELTA_DIRECT, with at most _DELTA_TRIAL anchors; it is skipped for a view whose length differs
+# from the base view by more than _DELTA_SKEW characters (more edits than its anchors, as a rule).
 _DELTA_DIRECT = 1024
+_DELTA_FINE = 256
 _DELTA_ANCHORS = 32
+_DELTA_TRIAL = 24
+_DELTA_SKEW = 4 * _DELTA_TRIAL
 _DELTA_PROBES = 5
 _DELTA_NEAR = 1024
 _ANCHOR = 64
 # _delta_compounds cuts a changed run longer than _CLIP_RUN at separators at least _CLIP_MARGIN characters
 # around each range (a window of _DENY_MAX separator-free characters spans at most 2 * _DENY_MAX - 1 characters).
 _CLIP_RUN = 1024
-_CLIP_MARGIN = 64
+_CLIP_MARGIN = 2 * _DENY_MAX
 _CLIP_SPAN = 3 * _DENY_MAX
 _RUN_WIN = _CLIP_RUN
+# _delta_compounds reads a view by its new runs alone (C-level run set difference against the run set of the
+# base view) when those hold at most _RUNDIFF_CHARS characters in total: at once when the base view has at
+# most _RUNDIFF_RUNS runs (a cheap split), else when its trial delta pass runs out of anchors (a dense edit
+# stream); otherwise by its delta regions.
+_RUNDIFF_CHARS = 4 * _CLIP_RUN
+_RUNDIFF_RUNS = 1024
 _ID_ATTR_RE = re.compile(r'<(input|select|button)\s[^<>]{0,300}?\bid="([a-z][a-z0-9\-]{0,30})"')
 _NONASCII_RE = re.compile(r"[^\x00-\x7f]")
 # G9: assigned CJK Unified Ideographs (U+4E00..U+9FFC, all assigned since Unicode 13 / Python 3.9) and a fixed
@@ -507,8 +528,9 @@ KIB72 = 72 * 1024
 # G8: bench cases that must be registered (one or more per scanner of every gate) and the minimum case count.
 BENCH_REQUIRED = (
     "Q1_5probe_markup_sep", "Q2_5probe_dblsep_markup", "Q4_mid_dblsep_markup", "Q5_33edit_dblsep_markup",
-    "P2_shift1200_mid_sep", "deny_js_multiline_cat_web", "money_js_multiline_cat", "F2_mid_markup_web",
-    "F3_mid_sep_web", "F6_17edit_markup_web", "F7_17edit_sep_web", "handle_lit_comment_tag_web",
+    "P2_shift1200_mid_sep", "D2_65edit_single_dash_mk", "D2_65edit_spacepair_mk", "D2_129edit_single_dash_mk",
+    "D2_129edit_spacepair_mk", "timer_sink_flood", "deny_js_multiline_cat_web", "money_js_multiline_cat",
+    "F2_mid_markup_web", "F3_mid_sep_web", "F6_17edit_markup_web", "F7_17edit_sep_web", "handle_lit_comment_tag_web",
     "money_annexb_comments", "cased_syn_two_end_esc", "cased_syn_zeros_esc", "deny_camel_flood",
     "deny_comma_two_end_web", "deny_glued_hex", "deny_ignorables", "deny_markup", "deny_markup_two_end_web",
     "deny_prefix_flood", "deny_sep_one_end_web", "deny_uniq_js_multi_web", "deny_web_views", "handle_ignorables",
@@ -737,6 +759,14 @@ def cased_id_hits(text, ids, lengths):
                 seen.add(run)
                 hits += m._run_hits(run, ids, lengths, mn, pref)
     return hits
+
+
+def timer_sink_hits(text):
+    """setTimeout uses other than a direct setTimeout(function ...) call (_TIMER_RE) on every lowercase
+    whitespace-compacted view of v54 all_views (raw, decoded, comment-stripped and folded, so a comment, an
+    escape, a line break or a concatenation never hides one): setTimeout evaluates any string argument,
+    however it is computed, so only the literal function-expression argument stays allowed."""
+    return sum(len(_TIMER_RE.findall(v)) for v in v54().all_views(text, True)[1])
 
 
 def phone_hits(text):
@@ -1072,26 +1102,42 @@ def _diff_at(a, b, step):
     return n - 1 - lo - ((d.bit_length() - 1) >> 5)
 
 
-def _delta_regions(base, v):
+def _delta_regions(base, v, trial=False):
     """Half-open ranges of v outside which v is made of stretches that occur in base verbatim: the common prefix
-    and suffix, and, while a remaining range is longer than _DELTA_DIRECT (both ends of v differ from base:
-    an escape, comment, tag or fold site near each end), up to _DELTA_ANCHORS anchors: the _ANCHOR characters
-    in the middle of the range (or, when those are not found, 2 * _ANCHOR characters before or after it, or at
-    its first or third quarter: at most _DELTA_PROBES probes per range) are looked up in the matching range of
-    base (C-level find) and the match is extended both ways (_match_len: galloping C-level slice compares,
-    so extending a match costs about its own length). Every matched stretch is bounded by ranges (an empty one
-    where two matches touch), so a run of v that touches a match boundary always meets a range."""
+    and suffix, and, while a remaining range is longer than _DELTA_FINE (both ends of v differ from base: an
+    escape, comment, tag or fold site near each end), up to max(_DELTA_ANCHORS, len(v) // _DELTA_FINE) anchors
+    (one per _DELTA_FINE characters, so a dense stream of evenly spaced edits is split down to its edit sites
+    and never leaves a long range whole): the _ANCHOR characters in the middle of the range (or, when those are
+    not found, 2 * _ANCHOR characters before or after it, or at its first or third quarter: at most
+    _DELTA_PROBES probes per range) are looked up in the matching range of base (C-level find) and the match
+    is extended both ways (_match_len: galloping C-level slice compares, so extending a match costs about its
+    own length). Ranges are split first in first out, so a budget that runs out leaves every part of v about
+    equally split, never one unsplit half. Every matched stretch is bounded by ranges (an empty one where two
+    matches touch), so a run of v that touches a match boundary always meets a range. At most _DELTA_ANCHORS
+    midpoint lookups anywhere in range are made; past that a range whose probes are not found near their
+    aligned positions is split at its midpoint without a match. With trial=True only ranges longer than
+    _DELTA_DIRECT are split, with at most _DELTA_TRIAL anchors, and None is returned when that budget runs out
+    (a dense edit stream: _delta_compounds then reads the view by its new runs, or splits it in full)."""
     m = v54()
     p, s = m._common_affix(base, v)
     regions = []
     # (a, b, c, d, o): range v[a:b], its matching range base[c:d], and the offset o of the aligned position in
     # base (v[i] is expected near base[i + o]).
     todo = [(p, max(p, len(v) - s), p, max(p, len(base) - s), 0)]
-    budget = _DELTA_ANCHORS
+    direct = _DELTA_DIRECT if trial else _DELTA_FINE
+    budget = _DELTA_TRIAL if trial else max(_DELTA_ANCHORS, len(v) // _DELTA_FINE)
+    wide = _DELTA_ANCHORS
     h = _ANCHOR // 2
-    while todo:
-        a, b, c, d, o = todo.pop()
-        if b - a <= _DELTA_DIRECT or budget <= 0:
+    t = 0
+    while t < len(todo):
+        a, b, c, d, o = todo[t]
+        t += 1
+        if b - a <= direct:
+            regions.append((a, b))
+            continue
+        if budget <= 0:
+            if trial:
+                return None
             regions.append((a, b))
             continue
         # The midpoint first, then two anchors beside it and the two quarter points; a split spends one anchor.
@@ -1108,7 +1154,8 @@ def _delta_regions(base, v):
             q = base.find(v[mid - h:mid + h], max(c, e - _DELTA_NEAR), min(d, e + _DELTA_NEAR))
             if q >= 0:
                 break
-        if q < 0:
+        if q < 0 and wide > 0:
+            wide -= 1
             mid = k
             q = base.find(v[mid - h:mid + h], c, d)
         if q < 0:
@@ -1217,8 +1264,26 @@ def _delta_compounds(base, v, skip=None):
     each kept piece starts and ends at a real sub-run boundary (an entry that ends there is a right-boundary
     hit through the separated tails anyway) and is longer than any entry (no new whole token); every window
     of _DENY_MAX separator-free characters that meets a range lies inside the kept piece, and every other
-    window lies inside a stretch that occurs verbatim in base, so it is a window of a base compound."""
-    regions = sorted(_delta_regions(base, v))
+    window lies inside a stretch that occurs verbatim in base, so it is a window of a base compound.
+    When skip is given and the runs of v outside skip (C-level translate/split/set difference) hold at most
+    _RUNDIFF_CHARS characters (each edit cuts or glues a short run), the result is the compounds of those new
+    runs alone: the compounds of a run depend on that run only, so that is exactly _compounds(v) minus the
+    compounds of the runs in skip, with no anchor per edit. That is tried at once when skip has at most
+    _RUNDIFF_RUNS runs (a cheap split); otherwise a trial pass of _delta_regions (few anchors, long ranges)
+    reads a view with few edits, and only a dense edit stream that runs it out of anchors tries the new runs
+    (a view whose length differs from base by more than _DELTA_SKEW tries them at once: that many changed
+    characters are, as a rule, more edits than the trial anchors; either way only the cost differs). A view
+    whose edits glue long runs is split in full (_delta_regions down to _DELTA_FINE)."""
+    regions = None
+    if skip is None or (len(skip) > _RUNDIFF_RUNS and abs(len(v) - len(base)) <= _DELTA_SKEW):
+        regions = _delta_regions(base, v, True)
+    if regions is None:
+        if skip is not None:
+            new = set(filterfalse(skip.__contains__, v.translate(_WIDE_TBL).split()))
+            if sum(map(len, new)) <= _RUNDIFF_CHARS:
+                return _compounds(v, runs=new)
+        regions = _delta_regions(base, v)
+    regions = sorted(regions)
     w = v.translate(_SEP_TBL) if regions else v
     pieces = []
     for a, b in regions:
@@ -1254,19 +1319,21 @@ def deny_hits(text, web=False):
     # With web=True the deep views hold the whitespace-compacted raw and decoded text, whose spans contain every
     # span of the raw and decoded views, so those two are not window-scanned twice; and a compound of any other
     # plain view (markup-stripped, cleaned) that is also a compound of the raw or decoded view has the very same
-    # spans, so only the compounds that view adds are window-scanned (each span about once in total). A raw or
-    # decoded view counts as subsumed only when its compacted form really is one of the deep views (when the
-    # text holds no white space its compacted form IS that plain view and is scanned as such).
-    subsumed = tuple(v for v in (text, dec) if m._squeeze(v) in deep)
+    # spans, so only the compounds that view adds are window-scanned (each span about once in total). Any plain
+    # view (raw, decoded, markup-stripped, cleaned or space-preserving fold) whose compacted form really is one
+    # of the deep views is subsumed the same way: compacting only glues its compounds to their neighbours, so
+    # each of its spans lies inside a span of that deep view, which is window-scanned anyway (its compounds
+    # still give whole tokens, and their separator-free tails are checked for right-boundary entries). When
+    # the text holds no white space the compacted form IS that plain view and is scanned as such. A view that
+    # adds no compound needs no such check (it is compacted only when it adds one).
     comps, span_comps, base = set(), set(), set()
     base_runs = {}
     np = len(plain)
     views = plain + deep
     for i, v in enumerate(views):
-        # Secondary plain views (decoded, markup-stripped, cleaned, folded) are delta-sliced against the raw
-        # text, and secondary deep views against the first deep view (the compacted raw text): a compound they
-        # share with that base view is already in comps and in span_comps (or subsumed), so only the compounds
-        # they add are read.
+        # Secondary plain views (decoded, markup-stripped, cleaned, folded) and secondary deep views are
+        # delta-sliced against a view already read in the same section: a compound they share with that base
+        # view is already in comps and in span_comps (or subsumed), so only the compounds they add are read.
         # The run set of each ASCII base view is kept (base_runs), so a delta range that still spans unchanged
         # text (many scattered edits) drops the runs it shares with that base view in C before any regex pass.
         if i == 0 or i == np:
@@ -1276,21 +1343,21 @@ def deny_hits(text, web=False):
         elif not v.isascii():
             got = _compounds(v)
         else:
-            # Against the base view, or against the view just before it in the same section when that one is
-            # closer in length (consecutive views usually differ by one transform; every compound of every
-            # view already read is in comps and in span_comps, or subsumed, so any of them is a valid base).
-            b0 = text if i < np else deep[0]
-            prev = views[i - 1]
-            if i - 1 != np and abs(len(prev) - len(v)) < abs(len(b0) - len(v)):
-                got = _delta_compounds(prev, v, base_runs[0 if i < np else np])
-            else:
-                got = _delta_compounds(b0, v, base_runs[0 if i < np else np])
+            # Against the view already read in the same section that is closest in length (the latest on a tie):
+            # views usually differ by one transform, and two views built by the same transforms from the raw and
+            # the decoded text (or with and without one strip) differ only at those sites, so a near-equal
+            # length finds them; every compound of every view already read is in comps and in span_comps, or
+            # subsumed, so any of them is a valid base.
+            lo = 0 if i < np else np
+            n = len(v)
+            bv = min(reversed(views[lo:i]), key=lambda x: abs(len(x) - n))
+            got = _delta_compounds(bv, v, base_runs[lo])
         if not v.isascii():
             got |= _compounds(v.lower())
         comps |= got
-        if v in subsumed:
+        if i < np and deep and sum(map(len, got)) > _CLIP_RUN and m._squeeze(v) in deep:
             base |= got
-        elif base and v in plain:
+        elif base and i < np:
             span_comps |= got - base
         else:
             span_comps |= got
@@ -1298,21 +1365,21 @@ def deny_hits(text, web=False):
         return 0
     # Whole-token candidates: a compound without separators longer than every entry can neither be one nor
     # hold one as a whole token (its windows are read by _sub_hits), so it is not lowered and split again.
-    # All filters below are C-level (map/compress/filterfalse); compounds are ASCII, so str.encode is exact.
+    # All filters below are C-level (map/compress/filterfalse). Compounds are ASCII (_CCOMP_RE), so the tokens
+    # are built as ASCII bytes (C-level bytes translate/split, no str.encode per token), and only tokens of an
+    # entry length are kept (one set of candidates).
     comps = list(comps)
     sep_comps = list(filterfalse(str.isalnum, comps))
-    short = compress(comps, map(_DENY_MAX.__ge__, map(len, comps)))
-    toks = set("\x00".join(short).lower().split("\x00"))
+    short = filter(str.isalnum, compress(comps, map(_DENY_MAX.__ge__, map(len, comps))))
+    parts = ["\x00".join(short).encode("ascii").lower()]
     # A compound holding a separator is one separated run (every compound is letters/digits runs joined by
     # single separators, see _CCOMP_RE), so its tokens are the compound itself, its sub-runs and its
     # separator-free form: C-level translate/split, no regex pass.
     if sep_comps:
-        sep_low = "\x00".join(sep_comps).lower()
-        toks.update(sep_low.split("\x00"))
-        toks.update(sep_low.translate(_SEP_NUL).split("\x00"))
-        toks.update(sep_low.translate(_SEP_DEL).split("\x00"))
-    toks = list(toks)
-    cands = list(map(str.encode, compress(toks, map(_DENY_LENS.__contains__, map(len, toks)))))
+        sep_low = "\x00".join(sep_comps).encode("ascii").lower()
+        parts += [sep_low, sep_low.translate(_SEP_NUL_B), sep_low.translate(None, _SEP_CHARS_B)]
+    toks = b"\x00".join(parts).split(b"\x00")
+    cands = list(set(compress(toks, map(_DENY_LENS.__contains__, map(len, toks)))))
     crc_ok = compress(cands, map(_DENY_CRC.__contains__, map(zlib.crc32, cands)))
     hit = {t for t in crc_ok if hashlib.sha256(t).hexdigest()[:32] in _DENY_SHA}
     # Separator-free spans of the compounds (only letters, digits and NUL remain: split, keep >= _SUB_MIN).
@@ -1323,20 +1390,20 @@ def deny_hits(text, web=False):
     # the next word ("ab" + entry + " cd" -> one run), which only matters for a right-boundary entry at the very
     # end of that compound: its separator-free tail is checked the same way. Every other boundary (a digit or
     # camelCase hump after the entry) sits inside a span and is read by _sub_hits.
-    separated = "\x00".join(filterfalse(str.isalnum, span_comps))
-    tails = separated.lower().translate(_SEP_NUL).split("\x00") if separated else []
+    separated = "\x00".join(filterfalse(str.isalnum, span_comps)).encode("ascii")
+    tails = separated.lower().translate(_SEP_NUL_B).split(b"\x00") if separated else []
     if base:
-        tails += "\x00".join(base).translate(_SEP_DEL).lower().split("\x00")
+        tails += "\x00".join(base).encode("ascii").translate(None, _SEP_CHARS_B).lower().split(b"\x00")
     return len(hit | _sub_hits(spans) | _rb_suffix_hits(tails))
 
 
 def _rb_suffix_hits(words):
     """Right-boundary entries (_SUB_RB) that are the entry-long suffix of one of the given lowercase words
-    (distinct C-level suffix slices, CRC-32, then SHA-256)."""
+    (ASCII bytes; distinct C-level suffix slices, CRC-32, then SHA-256)."""
     hit = set()
     for size, crcs in _RB_CRC:
         longer = compress(words, map(size.__le__, map(len, words)))
-        sfx = list(map(str.encode, set(map(itemgetter(slice(-size, None)), longer))))
+        sfx = list(set(map(itemgetter(slice(-size, None)), longer)))
         for w in compress(sfx, map(crcs.__contains__, map(zlib.crc32, sfx))):
             if hashlib.sha256(w).hexdigest()[:32] == _SUB_FULL[(size, zlib.crc32(w))]:
                 hit.add(w)
@@ -1736,7 +1803,19 @@ def bench_cases(ids=None, lengths=None, cased=None):
     # comment that shifts the view by more than _DELTA_NEAR; (D4-I-2) indented multiline concatenation floods.
     uniq_dbl = "--".join("%06x" % i for i in range(11000))[:KIB72]
     cat_nl = ('"$" +\n        "1" ' * 6000)[:KIB72]
+    # Delta-5 review probes (D5-I-1): 65 or 129 evenly spaced markup edits (more than the trial anchors, gaps
+    # shorter than _DELTA_DIRECT) of a single-separator run and of a space-separated pair run, exactly 72 KiB.
+    dash = "-".join("%06x" % i for i in range(11000))
+    pair = " ".join("%06x-%06x" % (i, i + 1) for i in range(5500))
+
+    def dense(run, n):
+        head, tail = "<b>" + js_open + " ", " " + js_close + "</b>"
+        return head + _splice(run[:KIB72 - len(head) - len(tail) - n * len(mk)], mk, n) + tail
     return {
+        "D2_65edit_single_dash_mk": (lambda s: deny_hits(s, True), dense(dash, 65)),
+        "D2_65edit_spacepair_mk": (lambda s: deny_hits(s, True), dense(pair, 65)),
+        "D2_129edit_single_dash_mk": (lambda s: deny_hits(s, True), dense(dash, 129)),
+        "D2_129edit_spacepair_mk": (lambda s: deny_hits(s, True), dense(pair, 129)),
         "Q1_5probe_markup_sep": (lambda s: deny_hits(s, True),
                                  "<b>" + js_open + " " + _probe5(uniq_sep[:73680], mk) + " " + js_close + "</b>"),
         "Q2_5probe_dblsep_markup": (lambda s: deny_hits(s, True),
@@ -1799,6 +1878,7 @@ def bench_cases(ids=None, lengths=None, cased=None):
         "v54_decode_named": (m.decoded_view, ("&am" * KIB72)[:KIB72]),
         "v54_net_tokens": (lambda s: m.count_tokens(s, NETWORK_TOKENS), ("fe tc h" * KIB72)[:KIB72]),
         "v54_sink_tokens": (lambda s: m.count_tokens(s, SINK_TOKENS, m.BANNED_CASE), ("in ne r" * KIB72)[:KIB72]),
+        "timer_sink_flood": (timer_sink_hits, ((_TIMEOUT + "(function (") * KIB72)[:KIB72]),
         "ids_ci_unique_hex": (lambda s: m.id_hits(s, low_ids, lengths), uniq),
         "ids_ci_zeros": (lambda s: m.id_hits(s, low_ids, lengths), "0" * KIB72),
         "ids_cs_unique_hex": (lambda s: cased_id_hits(s, cased, lengths), uniq.upper()),
@@ -1935,7 +2015,8 @@ def run_check(train_csv):
                                 and not css_errs)
 
     # G4 DOM sinks.
-    sinks = sum(m.count_tokens(texts[rel], SINK_TOKENS, m.BANNED_CASE) for rel in sorted(WEB))
+    sinks = sum(m.count_tokens(texts[rel], SINK_TOKENS, m.BANNED_CASE) + timer_sink_hits(texts[rel])
+                for rel in sorted(WEB))
     gates["G4_dom_sinks_zero"] = sinks == 0
 
     # G5 identity.

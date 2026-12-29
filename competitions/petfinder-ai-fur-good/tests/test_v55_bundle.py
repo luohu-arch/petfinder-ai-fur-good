@@ -19,6 +19,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -1326,6 +1327,154 @@ class Delta5Tests(unittest.TestCase):
         for t in (st + "(function () { x(); }, 1000);", "x.reopen(1)", "x.rewrite(1)", "opener(1)"):
             n = P.count_tokens(t, V.NETWORK_TOKENS) + P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE)
             self.assertEqual(n, 0, t)
+
+
+class Delta6Tests(unittest.TestCase):
+    """Regression tests for the Delta-6 fixes (D5-I-1, D5-I-2) of the Delta-5 blind review. Every probe string
+    is built by concatenation so that this file stays clean under the gate's own scans."""
+
+    maxDiff = None
+    CAN = Delta4Tests.CAN
+    HND = Delta4Tests.HND
+    CON = Delta4Tests.CON
+    OP, CL = CMT + "x*/'\\u0061'+'b'", "'c'+'\\u0064'" + CMT[0] + "*y*/"
+    MK = "<i>" + CMT + "m*/</i>"
+
+    def _dense(self, run, n):
+        head, tail = "<b>" + self.OP + " ", " " + self.CL + "</b>"
+        return head + _splice_n(run[:V.KIB72 - len(head) - len(tail) - n * len(self.MK)], self.MK, n) + tail
+
+    def _probes(self):
+        dash = "-".join("%06x" % i for i in range(11000))
+        pair = " ".join("%06x-%06x" % (i, i + 1) for i in range(5500))
+        return {"D2_65edit_single_dash_mk": self._dense(dash, 65), "D2_65edit_spacepair_mk": self._dense(pair, 65),
+                "D2_129edit_single_dash_mk": self._dense(dash, 129),
+                "D2_129edit_spacepair_mk": self._dense(pair, 129)}
+
+    def test_d5_i1_dense_markup_probes_registered(self):
+        """D5-I-1 (G8): the 65- and 129-edit single-separator and space-pair markup probes of the review are
+        registered, required, exactly 72 KiB and byte-exact, read 0 and stay under 25 ms (best of 3, GC on);
+        an entry injected next to an edit, between two edits or at either end is still found."""
+        cases = V.bench_cases()
+        self.assertGreaterEqual(len(cases), V.BENCH_MIN_CASES)
+        for name, arg in sorted(self._probes().items()):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertEqual(cases[name][1], arg, name)
+            self.assertEqual(len(arg), V.KIB72, name)
+            self.assertEqual(cases[name][0](arg), 0, name)
+            best = min(V.timed(cases[name][0], arg)[0] for _ in range(3))
+            self.assertLessEqual(best, V.LIMIT_S, (name, best))
+            at0 = arg.find(self.MK, len(arg) // 2)
+            for at in (40, at0, at0 + len(self.MK), at0 + 200, len(arg) - 40):
+                for ins in (" " + self.CAN + self.HND + " ", "-" + self.CAN + self.HND + "-",
+                            " my" + self.CON + "-x ", "-" + self.CON + "-", CMT + "q*/" + self.CAN + self.HND):
+                    self.assertGreaterEqual(V.deny_hits(arg[:at] + ins + arg[at:], True), 1, (name, at, ins))
+
+    def test_d5_i1_trial_run_diff_and_fine_regions(self):
+        """D5-I-1: a dense edit stream runs the trial pass out of anchors (None) while a few edits do not; the
+        full pass splits a dense view down to its edit sites (no range longer than _DELTA_FINE, none left
+        whole), first in first out; on runs shorter than the clip length the new-run reading holds every compound
+        of v that is not one of the base view."""
+        for name, arg in sorted(self._probes().items()):
+            c0 = P._squeeze(arg)
+            dense = 0
+            for v in V._deep_views(arg, P.decoded_view(arg))[1:]:
+                if not v.isascii():
+                    continue
+                full = V._delta_regions(c0, v)
+                self.assertLessEqual(max([b - a for a, b in full] or [0]), V._DELTA_FINE, name)
+                self.assertLess(sum(b - a for a, b in full), 8192, name)
+                if V._delta_regions(c0, v, True) is None:
+                    dense += 1
+            self.assertGreater(dense, 0, name)
+        few = _splice_n("-".join("%06x" % i for i in range(3000)), self.MK, 3)
+        self.assertIsNotNone(V._delta_regions(P._squeeze(few), V._TAG_RE.sub("", few), True))
+        rnd = random.Random(6631)
+        pieces = (self.MK, " " + CMT + "m*/ ", "--", "-", " ", "<i>", "</i>", self.CAN, "ab", "'+'", ".", "__")
+        for trial in range(120):
+            base = rnd.choice((" ".join, ", ".join, " - ".join, "-x ".join))("%05x" % i for i in range(rnd.choice(
+                (300, 1500, 4000))))
+            v = base
+            for _ in range(rnd.choice((1, 9, 40, 70))):
+                k = rnd.randrange(len(v) + 1)
+                v = v[:k] + rnd.choice(pieces) + v[k:]
+            skip = V._runs(base)
+            want = V._compounds(v) - V._compounds(base)
+            got = V._delta_compounds(base, v, skip)
+            self.assertLessEqual(want, got, trial)
+            self.assertLessEqual(got, V._compounds(v), trial)
+
+    def test_d5_i1_subsumed_plain_views_equal_full_scan(self):
+        """D5-I-1: subsuming every plain view whose compacted form is a deep view, the closest-length delta base,
+        the trial / new-run / full delta paths and the byte-level token stage give exactly the result of a full
+        compound scan of every view, on dense markup, comment and separator edit streams."""
+        rnd = random.Random(6632)
+        c = self.CAN + self.HND
+        pieces = (c, "-" + c + "-", "zzv55" + CMT + "m*/canary" + self.HND, self.CON, "my" + self.CON + "-x",
+                  self.CON + "Q", "sub" + self.CON + "ct", self.MK, " " + CMT + "m*/ ", "<i>", "</i>", "'+'", " ",
+                  "-", "--", ".", "\\u0061", "&#97;", "\n")
+        fills = (lambda n: "-".join("%06x" % i for i in range(n // 7 + 1))[:n],
+                 lambda n: " ".join("%06x-%06x" % (i, i + 1) for i in range(n // 14 + 1))[:n],
+                 lambda n: ",".join("%06x" % i for i in range(n // 7 + 1))[:n])
+        full = lambda base, v, skip=None: V._compounds(v)  # noqa: E731
+        hits = 0
+        for trial in range(60):
+            s = rnd.choice(fills)(rnd.choice((4000, 12000)))
+            s = _splice_n(s, rnd.choice((self.MK, " " + CMT + "m*/ ")), rnd.choice((40, 65, 129)))
+            for _ in range(rnd.choice((0, 1, 3))):
+                k = rnd.randrange(len(s) + 1)
+                s = s[:k] + rnd.choice(pieces) + s[k:]
+            if trial % 2:
+                s = "<b>" + self.OP + " " + s + " " + self.CL + "</b>"
+            for web in (False, True):
+                got = V.deny_hits(s, web)
+                with _patched(V, _delta_compounds=full):
+                    want = V.deny_hits(s, web)
+                self.assertEqual(got, want, (trial, web))
+                hits += got > 0
+        self.assertGreater(hits, 10)
+
+    def test_d5_i2_timer_string_eval_sinks(self):
+        """D5-I-2 (G3/G4): the 10 Node-executed string-eval setTimeout calls of the review and the earlier
+        indirect / optional / aliased ones are sinks; G4 counts them; the clean bundle (setTimeout(function ...))
+        stays 0 and a 72 KiB flood reads in <= 1 ms CPU on its views."""
+        q, st, win = '"', "set" + "Time" + "out", "win" + "dow"
+        a = q + "alert(1)" + q
+        pocs = [st + "((" + a + "), 0);", "var c = " + a + "; " + st + "(c, 0);", st + "([" + a + "][0], 0);",
+                st + "((0, " + a + "), 0);", st + "(true ? " + a + " : " + q + q + ", 0);",
+                st + "(" + CMT + "c*/ (" + a + "), 0);", st + "\n((" + a + "), 0);",
+                "var c = " + a + "; " + win + "." + st + "(c, 0);", st + "(String(" + a + "), 0);",
+                st + "(String.fromCharCode(97) + " + q + "lert(1)" + q + ", 0);"]
+        self.assertEqual(len(pocs), 10)
+        pocs += [st + ".call(" + win + ", " + a + ", 0);", st + "?.(" + a + ", 0);", "var t = " + st + "; t(" + a
+                 + ", 0);", st + "(`alert(1)`, 0);", "(0, " + st + ")(" + a + ", 0);", "f(" + st + ", 1);",
+                 st + "(" + a + ", 0);", "set" + "TIME" + "OUT(c, 0);", st + " (c, 0);", st + "(\\u0063, 0);",
+                 "s" + "\\u0065tTimeout(c, 0);", "self['set' + 'Time" + "out'](c, 0);"]
+        for t in pocs:
+            self.assertGreaterEqual(V.timer_sink_hits(t), 1, t)
+            self.assertGreaterEqual(_web_total(t) + V.timer_sink_hits(t), 1, t)
+        for t in (st + "(function () { x(); }, 1000);", st + " ( function ( ) { x(); } , 1);",
+                  "clearTimeout(t);", "x.timeout = 1;"):
+            self.assertEqual(V.timer_sink_hits(t), 0, t)
+        for rel in sorted(V.WEB):
+            self.assertEqual(V.timer_sink_hits(_text(rel)), 0, rel)
+        self.assertEqual(_text("web/v55/app.js").count(st + "("), 1)
+        self.assertIn("timer_sink_flood", V.BENCH_REQUIRED)
+        flood = V.bench_cases()["timer_sink_flood"][1]
+        self.assertGreaterEqual(len(flood), V.KIB72)
+        views = P.all_views(flood, True)[1]
+        best = float("inf")
+        for _ in range(5):
+            t0 = time.process_time()
+            sum(len(V._TIMER_RE.findall(v)) for v in views)
+            best = min(best, time.process_time() - t0)
+        self.assertLessEqual(best, 0.001, best)
+        self.assertLessEqual(min(V.timed(V.timer_sink_hits, flood)[0] for _ in range(3)), V.LIMIT_S)
+        with _patched(V, timer_sink_hits=lambda t: 1):
+            ok, out = V.run_check(_train_csv())
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G4_dom_sinks_zero"])
+        self.assertEqual(out["counts"]["dom_sinks"], len(V.WEB))
 
 
 if __name__ == "__main__":
