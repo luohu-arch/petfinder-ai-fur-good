@@ -3,6 +3,7 @@
 The verifier is executed from its file as a private module (the same way it loads the pinned v5.5 gate). Every
 gate is exercised on the real tree and on in-memory mutations: timer injection, CSP drift, budget overrun,
 model slice tamper, overflow-x: hidden, a 360px width, a missing i18n key, allowlist drift and a train-ID leak.
+Delta1Tests replays every proof of concept of the Round-0 blind review (I-1..I-4, N-2, N-3).
 Train IDs are synthetic ('qz' prefix, never hex), so no real ID appears here. Temporary files go under the real
 path of the system temporary directory and are removed by the tests.
 """
@@ -209,7 +210,7 @@ class HtmlCssTests(unittest.TestCase):
     def test_css_width_360px(self):
         errs, wide = W.check_css(TXT["app.css"].replace(".panel {", ".panel {\n  width: 360px;", 1))
         self.assertIn("width_over_limit", errs)
-        self.assertEqual(wide, ["width: 360px"])
+        self.assertEqual(wide, ["width:360px"])
 
     def test_css_min_width_and_max_width(self):
         self.assertIn("width_over_limit", W.check_css(TXT["app.css"] + ".x {\n  min-width: 337px;\n}\n")[0])
@@ -416,6 +417,202 @@ class RefusalTests(unittest.TestCase):
             for p in (empty, head, nocol, link, os.path.join(d, "missing.csv"), d):
                 with self.subTest(p=os.path.basename(p)):
                     self.check_refused(["check", "--train-csv", p])
+
+
+def web_mutated(name, old, new):
+    """NEW with one web asset edited and MANIFEST.json regenerated, so only the targeted gate can fail."""
+    out = mutated(W.BUNDLE_REL + "/" + name, old, new)
+    web = {n: out[W.BUNDLE_REL + "/" + n] for n in W.WEB_FILES}
+    out[W.MANIFEST_REL] = W.manifest_text(web).encode("ascii")
+    return out
+
+
+CSP_LINE = [ln for ln in TXT["index.html"].split("\n") if "Content-Security-Policy" in ln][0] + "\n"
+RULE_44 = "button, select, input, [role=tab], .lang {\n  min-height: 44px;\n  min-width: 44px;\n}\n"
+GUARD = "if (LAZY.indexOf(name) < 0) {\n      done(false);\n      return;\n    }"
+CLICK = 'b.addEventListener("click", function (ev) {'
+
+
+class Delta1Tests(unittest.TestCase):
+    """Regressions for every R0 proof of concept (I-1..I-4) and the nits N-2/N-3."""
+
+    def html_errs(self, html):
+        return W.check_html(html, V55_HTML)
+
+    # I-1: http-equiv, CSP position and case-insensitive CSP count.
+    def test_i1_meta_refresh_reload_and_redirect(self):
+        for meta in ('<meta http-equiv="refresh" content="1">', '<meta http-equiv="refresh" content="0;url=evil">',
+                     '<meta HTTP-EQUIV="refresh" content="1">', '<meta http&#45;equiv="refresh" content="1">'):
+            with self.subTest(meta=meta):
+                html = TXT["index.html"].replace("<title", meta + "\n<title", 1)
+                self.assertIn("http_equiv", self.html_errs(html))
+
+    def test_i1_csp_in_body_or_after_script(self):
+        base = TXT["index.html"].replace(CSP_LINE, "", 1)
+        for html in (base.replace("<body>\n", "<body>\n" + CSP_LINE, 1),
+                     base.replace("</script>\n", "</script>\n" + CSP_LINE, 1)):
+            with self.subTest(at=html.index(CSP_LINE)):
+                self.assertIn("csp_order", self.html_errs(html))
+
+    def test_i1_duplicate_lowercase_csp(self):
+        dup = '<meta http-equiv="content-security-policy" content="default-src \'none\'">\n'
+        errs = self.html_errs(TXT["index.html"].replace("<title", dup + "<title", 1))
+        self.assertIn("csp_line", errs)
+        self.assertIn("http_equiv", errs)
+
+    def test_i1_full_gate_no_go(self):
+        ok, out = evaluate(new=web_mutated("index.html", "<title", '<meta http-equiv="refresh" content="1">\n<title'))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G5_html_csp"])
+        self.assertTrue(out["gates"]["G3_manifest"])
+
+    # I-2: CSS comments, width forms and late touch-target overrides.
+    def css_errs(self, css):
+        return W.check_css(css)[0]
+
+    def test_i2_commented_overflow(self):
+        for decl in ("overflow-x: /*c*/ hidden;", "overflow: /*c*/ hidden;", "overflow-x: clip;",
+                     "overflow: hidden auto;"):
+            with self.subTest(decl=decl):
+                errs = self.css_errs(TXT["app.css"].replace("body {", "body {\n  " + decl, 1))
+                self.assertIn("overflow_hidden", errs)
+
+    def test_i2_commented_out_44px_rule(self):
+        errs = self.css_errs(TXT["app.css"].replace(RULE_44, "/* " + RULE_44 + "*/\n", 1))
+        self.assertIn("css_comment", errs)
+        self.assertTrue(any(e.startswith("rule_button") for e in errs), errs)
+
+    def test_i2_any_comment_refused(self):
+        self.assertIn("css_comment", self.css_errs("/* note */\n" + TXT["app.css"]))
+        self.assertIn("css_comment", self.css_errs(TXT["app.css"] + "/* open\n"))
+        self.assertEqual(W.strip_css_comments("a/*x*/b/*y"), ("a b ", 2, True))
+
+    def test_i2_eof_touch_override(self):
+        for rule in ("button { min-height: 12px; min-width: 12px; }", "button { min-width: 0; }",
+                     ".lang { min-height: auto; }", "input { min-height: 2rem; }", "button { zoom: 0.2; }",
+                     "button { transform: scale(0.2); }", "button { all: unset; }"):
+            with self.subTest(rule=rule):
+                errs = self.css_errs(TXT["app.css"] + rule + "\n")
+                self.assertTrue({"touch_target_override", "css_forbidden_property"} & set(errs), errs)
+
+    def test_i2_width_forms(self):
+        decls = ("width:\n  500px;", "width:         500px;", "width: /*c*/ 500px;", "width: +500px;",
+                 "min-width: 30rem;", "width: calc(400px + 0px);", "min-inline-size: 500px;", "inline-size: 3.37e2px;",
+                 "width: calc(100px * 4);", "width: 200%;", "flex-basis: 400px;", "width: max-content;",
+                 "margin: 0 500px;", "padding-left: 30rem;", "grid-template-columns: repeat(2, 400px);",
+                 "width: 120vw;")
+        for d in decls:
+            with self.subTest(decl=d):
+                errs, wide = W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n")
+                self.assertIn("width_over_limit", errs)
+                self.assertTrue(wide)
+
+    def test_i2_allowed_forms(self):
+        for d in ("width: calc(100% - 10px);", "width: 336px;", "min-height: 48px;", "max-width: 1200px;",
+                  "flex-basis: 50%;", "font-size: 1.2rem;", "border: 1px solid #400000;", "width: auto !important;"):
+            with self.subTest(decl=d):
+                self.assertEqual(W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n"), ([], []))
+
+    def test_i2_braces_and_custom_properties(self):
+        self.assertIn("css_braces", self.css_errs(TXT["app.css"] + ".a { .b { width: 1px; } }\n"))
+        self.assertIn("css_braces", self.css_errs(TXT["app.css"] + ".a {\n"))
+        self.assertIn("css_custom_property", self.css_errs(TXT["app.css"] + ".a { --w: 1px; width: var(--w); }\n"))
+
+    def test_i2_full_gate_no_go(self):
+        ok, out = evaluate(new=web_mutated("app.css", "body {", "body {\n  overflow-x: /*c*/ hidden;"))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G6_css_360px_44px"])
+
+    # I-3: lazy loader on stripped, folded and decoded views; LAZY frozen; lazy identifier pinned.
+    def test_i3_commented_guard(self):
+        errs = W.check_lazy(js_with("core.js", GUARD, "/* " + GUARD + " */"))
+        self.assertIn("loader_guard", errs)
+        self.assertIn("lazy_identifier", errs)
+
+    def test_i3_lazy_push_and_alias(self):
+        d = js_with("core.js", "Object.freeze(LAZY);", 'Object.freeze(LAZY);\n  LAZY.push("evil.js");')
+        self.assertIn("lazy_identifier", W.check_lazy(d))
+        d = js_with("core.js", "var LOCALES", 'var lfn = lazy;\n  lfn("evil.js", function () {});\n  var LOCALES')
+        self.assertIn("lazy_identifier", W.check_lazy(d))
+        d = js_with("core.js", "var LOCALES", "var lfn = \\u006cazy;\n  var LOCALES")
+        self.assertIn("lazy_identifier", W.check_lazy(d))
+
+    def test_i3_freeze_required(self):
+        self.assertIn("lazy_identifier", W.check_lazy(js_with("core.js", "  Object.freeze(LAZY);\n", "")))
+
+    def test_i3_src_bypass_forms(self):
+        for new in ('s.setAttribute("src", name);', 's["src"] = name;', "(s).src = name;", "s[`src`] = name;",
+                    's["s" + "rc"] = name;', 's["\\x73rc"] = name;'):
+            with self.subTest(new=new):
+                errs = W.check_lazy(js_with("core.js", "s.src = name;", new))
+                self.assertTrue({"src_assignments", "core_dom_tokens", "loader_guard"} & set(errs), errs)
+
+    def test_i3_other_attribute_routes(self):
+        for name, extra in (("core.js", "Object.assign(s, {src: name});"),
+                            ("core.js", 's.setAttribute(["s", "r", "c"].join(""), name);'),
+                            ("core.js", "Element.prototype.setAttribute.call(s, k, name);"),
+                            ("core.js", 'var d = document.implementation.createHTMLDocument("");'),
+                            ("triage.js", 'b.setAttribute(["s", "r", "c"].join(""), u);'),
+                            ("extras.js", "el.setAttribute(k, u);")):
+            with self.subTest(name=name, extra=extra):
+                anchor = {"core.js": "var LOCALES", "triage.js": "var model = null;", "extras.js": "var watch ="}[name]
+                errs = W.check_lazy(js_with(name, anchor, extra + "\n  " + anchor))
+                self.assertTrue({"core_dom_tokens", "script_in_" + name} & set(errs), errs)
+
+    def test_i3_triage_concat_create_and_setattribute(self):
+        d = js_with("triage.js", "var model = null;", 'var model = null;\n  var e = document["create" + "Element"]'
+                    '("scr" + "ipt");\n  e.setAttribute("s" + "rc", "evil.js");')
+        self.assertIn("script_in_triage.js", W.check_lazy(d))
+
+    def test_i3_extras_hex_script_and_bracket_src(self):
+        d = js_with("extras.js", "var watch =", 'var e = document["createElement"]("\\x73cript");\n'
+                    '  e["s" + "rc"] = "evil.js";\n  var watch =')
+        self.assertIn("script_in_extras.js", W.check_lazy(d))
+
+    def test_i3_dynamic_tags_refused(self):
+        for name, old, new in (("triage.js", 'document.createElement("li")', "document.createElement(tagName)"),
+                               ("triage.js", "var model = null;", "var model = null; var ce = document.createElement;"),
+                               ("extras.js", 'cell("h3", core.t(headKey))', "cell(headKey, core.t(headKey))"),
+                               ("extras.js", 'document.createElement("div")', 'document.createElement("svg")')):
+            with self.subTest(name=name, new=new):
+                self.assertIn("script_in_" + name, W.check_lazy(js_with(name, old, new)))
+
+    def test_i3_full_gate_no_go(self):
+        ok, out = evaluate(new=web_mutated("core.js", GUARD, "/* " + GUARD + " */"))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G8_lazy_loader"])
+
+    # I-4: wiring checks on comment-stripped code; data-i18n-aria keys with digits.
+    def test_i4_commented_pagehide(self):
+        tok = 'self.addEventListener("pagehide", revokePending);'
+        self.assertTrue(any(e.startswith("blob_") for e in W.check_state(js_with("core.js", tok, "/* " + tok + " */"))))
+
+    def test_i4_commented_to_poster_click(self):
+        d = js_with("triage.js", CLICK, "/* " + CLICK + " core.prefill(x); }); */ var noop = (function (ev) {")
+        self.assertIn("unwired_to-poster", W.check_steps(d, TXT["index.html"])[2])
+
+    def test_i4_aria_key_with_digits(self):
+        html = TXT["index.html"].replace('data-i18n-aria="lang_label"', 'data-i18n-aria="missing_99"', 1)
+        self.assertIn("html_key_missing_99", W.check_i18n(JS, html))
+
+    def test_i4_full_gate_no_go(self):
+        tok = 'self.addEventListener("pagehide", revokePending);'
+        ok, out = evaluate(new=web_mutated("core.js", tok, "/* " + tok + " */"))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G9_handoff"])
+
+    # N-2 and N-3.
+    def test_n2_revoke_inside_toblob(self):
+        d = js_with("core.js", "URL.createObjectURL(blob);\n      revokePending();", "URL.createObjectURL(blob);")
+        self.assertTrue(any(e.startswith("blob_") for e in W.check_state(d)))
+
+    def test_n3_listing_types(self):
+        for old, new in (('"is_dog": 1, "pet_name": "Mochi"', '"is_dog": true, "pet_name": "Mochi"'),
+                         ('"is_dog": 1, "pet_name": "Mochi"', '"is_dog": 2, "pet_name": "Mochi"'),
+                         ('"photo_count": 3, "sim_id": "SIM-0001"', '"photo_count": -1, "sim_id": "SIM-0001"'),
+                         ('"photo_count": 3, "sim_id": "SIM-0001"', '"photo_count": 1.5, "sim_id": "SIM-0001"')):
+            with self.subTest(new=new):
+                self.assertIn("listing_SIM-0001", W.check_steps(js_with("triage.js", old, new), TXT["index.html"])[2])
 
 
 class PerfAndSourceTests(unittest.TestCase):

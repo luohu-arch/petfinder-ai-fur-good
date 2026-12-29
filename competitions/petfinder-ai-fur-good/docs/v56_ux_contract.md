@@ -27,6 +27,7 @@ the pinned scripts/v55_verify.py read-only); the unit tests are tests/test_v56_b
 
 - core.js holds the only script loader, `lazy(name, done)`, with the constant allowlist
   `["extras.js", "model_v51.js", "triage.js"]`. Any other name is refused before a script element is made.
+  The allowlist is frozen (`Object.freeze(LAZY)`) and the gate pins every use of `LAZY` and `lazy`.
 - Clicking "Open triage" (#nav-triage) loads triage.js, then model_v51.js. "Open optional tools" (#open-extras)
   loads extras.js. Each file loads at most once. Model status (#model-status) shows absent, loading, ready or
   failed; without the model the triage bands fall back to a synthetic age rule.
@@ -42,7 +43,8 @@ the pinned scripts/v55_verify.py read-only); the unit tests are tests/test_v56_b
 - Transport is one in-memory function call. No address bar hash or query, no storage, no messaging between
   windows. The typed listing is TYPED-1 (#typed-name, #typed-go).
 - State lives in memory only: locale, view, model, listings, selected, prefill, img, pending_blob_url.
-- pending_blob_url: the previous download link is revoked when the next download starts and on pagehide.
+- pending_blob_url: the previous download link is revoked when the next download starts, again inside the
+  toBlob callback right before the new link is stored (rapid double clicks), and on pagehide.
 
 ## 4. 360 px and 44px rules (app.css)
 
@@ -53,6 +55,8 @@ the pinned scripts/v55_verify.py read-only); the unit tests are tests/test_v56_b
   `overflow-wrap: anywhere`.
 - No fixed width or min-width above 336 px; no overflow-x: hidden (or overflow: hidden) anywhere, so the
   360 px no-horizontal-scroll invariant is not masked. The real-phone 360 px scroll check is NOT_YET_RUN.
+- app.css holds no CSS comment. No later rule may lower min-width or min-height below 44px (the only exception
+  is `.panel { min-width: 0; }`), and zoom, transform, scale, all, custom properties and var() are not used.
 
 ## 5. Zero-timer and zero-network invariants
 

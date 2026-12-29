@@ -14,21 +14,30 @@ the v5.6 gates only (contract: docs/v56_ux_contract.md, from the frozen Item 673
   assets) <= 327,680 B; model_v51.js is exactly the 28 B prefix + the frozen 249,087 B bundle + 2 B suffix.
 - G3 manifest: web/v56/MANIFEST.json is the sorted-key byte/sha list of the 6 web assets.
 - G4 hygiene: LF only, single trailing LF, no CR/TAB, pure ASCII; <= 120 columns for docs, scripts and tests.
-- G5 HTML: CSP meta line byte-identical to web/v55/index.html; only app.css and core.js load on first load;
-  noscript block; the 14 contract element IDs; allowed tags only; no inline handler, style or comment.
-- G6 CSS: 44 px touch targets, min(100%, 300px) grid, <= 400 px single column, max-width/box-sizing and
-  overflow-wrap rules; no width or min-width over 336 px; no overflow-x: hidden or overflow: hidden.
+- G5 HTML: CSP meta line byte-identical to web/v55/index.html, the only CSP and the only http-equiv on every
+  view (case-insensitive, decoded) and placed before the style sheet, the script and </head>; only app.css and
+  core.js load on first load; noscript block; the 14 contract element IDs; allowed tags only; no inline
+  handler, style or comment.
+- G6 CSS (no CSS comment at all; every check on the comment-stripped sheet): 44 px touch targets that no later
+  min-width/min-height (other than .panel min-width 0), zoom, transform, scale or all overrides; min(100%,
+  300px) grid, <= 400 px single column, max-width/box-sizing and overflow-wrap rules; width-like properties use
+  px <= 336, % <= 100, fr or 0 only (min/max/clamp/calc allowed); no other horizontal length over 336 px in any
+  unit; no custom property or var(); no overflow(-x|-inline): hidden or clip.
 - G7 network, sinks and timers: 0 external URLs, hosts, network/storage APIs, banned APIs, DOM/eval sinks
   and ABSOLUTE ZERO timer names (setTimeout, setInterval, requestIdleCallback, setImmediate,
   requestAnimationFrame) on every view of index.html, app.css, core.js, triage.js and extras.js; model_v51.js
   is proven to be one strict-JSON data literal and its frozen vocabulary keys are pinned (MODEL_TOKEN_PINS).
-- G8 lazy loader: one constant allowlist {extras.js, model_v51.js, triage.js}, one createElement("script"),
-  one guarded src assignment; no script creation or src assignment anywhere else.
-- G9 hand-off: STEPS lists <= 4 required actions (3), each wired to a real control; the 12 synthetic
-  listings SIM-0001..SIM-0012 (plus TYPED-1) and the in-memory prefill call.
+- G8 lazy loader: one constant, frozen allowlist {extras.js, model_v51.js, triage.js}, one
+  createElement("script"), one guarded src assignment; the identifiers LAZY and lazy are pinned to their
+  declaration, guard and three literal calls. Checked on every view (raw, decoded, concat-folded,
+  comment-stripped): no other src assignment, no "src" key or setAttribute, no aliased or bracket createElement
+  in core.js; triage.js and extras.js hold no "script", no "src" and only literal, allowlisted element tags.
+- G9 hand-off (wiring checked on comment-stripped code): STEPS lists <= 4 required actions (3), each wired to
+  a real control; the 12 synthetic listings SIM-0001..SIM-0012 (typed fields, plus TYPED-1), the in-memory
+  prefill call and blob-URL revocation (next download, inside the toBlob callback and on pagehide).
 - G10 i18n: EN/BM/ZH parity (v54 check_i18n), the 14 new Item 673 keys, NEEDS_NATIVE_REVIEW on BM/ZH only,
   UNMEASURED_PENDING_PILOT on M11, lang codes en | ms | zh-Hans, [untranslated] fallback, per-character ZH wrap,
-  no native-review claim.
+  no native-review claim; every data-i18n and data-i18n-aria key of index.html (digits allowed) exists in EN.
 - G11 honesty: money only next to [simulated]; donor sensitivity and repro card as pinned by v5.5; labels in the
   contract doc.
 - G12 train leak: --train-csv is required; 0 PetID/RescuerID values, case-insensitive and case-sensitive.
@@ -124,16 +133,65 @@ HONEST_LABELS = ("NEEDS_NATIVE_REVIEW", "UNMEASURED_PENDING_PILOT", "NOT_YET_RUN
 SIM_IDS = tuple("SIM-%04d" % i for i in range(1, 13))
 DOC_REQUIRED = ("65,536", "327,680", "249,117", "bf84f90a4bc8", "44px", "360", "336", "triage.js", "model_v51.js",
                 "extras.js", "pagehide") + HONEST_LABELS
-_WIDTH_RE = re.compile(r"(?<![a-z\-])(width|min-width)[ ]{0,8}:[ ]{0,8}([0-9]{1,9})(?:\.[0-9]{0,9})?px")
-_OVERFLOW_RE = re.compile(r"overflow(?:-x)?:hidden")
+# CSS (G6, checked on the comment-stripped, compacted, lowercase style sheet). Width-like properties take only
+# px, %, fr and zero, the functions min/max/clamp/calc (plus repeat/minmax for grid columns) and a few keywords;
+# every other declaration may not exceed 336 px in any absolute or font-relative unit. Touch targets: a
+# min-width/min-height below 44 px (or a keyword reset) is refused, except the frozen ".panel { min-width: 0 }".
+CSS_WIDTH_PROPS = frozenset(("width", "min-width", "inline-size", "min-inline-size", "flex-basis", "column-width",
+                             "grid-template-columns", "grid-auto-columns"))
+CSS_VERTICAL_PROPS = frozenset(("height", "min-height", "max-height", "block-size", "min-block-size",
+                                "max-block-size", "max-width", "max-inline-size"))
+CSS_MIN_PROPS = frozenset(("min-width", "min-height", "min-inline-size", "min-block-size"))
+CSS_FORBIDDEN_PROPS = frozenset(("zoom", "transform", "scale", "all"))
+CSS_OVERFLOW_PROPS = frozenset(("overflow", "overflow-x", "overflow-inline"))
+CSS_WIDTH_FUNCS = frozenset(("min", "max", "clamp", "calc", "repeat", "minmax"))
+CSS_WIDTH_WORDS = frozenset(("auto", "none", "initial", "inherit", "unset", "revert", "important", "auto-fit",
+                             "auto-fill"))
+CSS_UNIT_PX = {"px": 1.0, "rem": 16.0, "em": 16.0, "pt": 4.0 / 3, "pc": 16.0, "in": 96.0, "cm": 37.8, "mm": 3.78,
+               "q": 0.945, "ch": 8.0, "ex": 8.0, "vw": 3.6, "vi": 3.6, "vmin": 3.6, "vmax": 3.6, "svw": 3.6,
+               "lvw": 3.6, "dvw": 3.6, "cqw": 3.6, "lh": 24.0, "rlh": 24.0, "cap": 16.0, "ic": 16.0}
+CSS_MAX_VALUE = 160
+MIN_TOUCH_PX = 44
+_CSS_BRACE_RE = re.compile(r"[{}]")
+_CSS_TOK_RE = re.compile(r"([+\-]?)((?:[0-9]{1,12}(?:\.[0-9]{0,12})?|\.[0-9]{1,12})(?:e[+\-]?[0-9]{1,4})?)"
+                         r"([a-z%]{0,8})|([a-z][a-z\-]{0,30})(\(?)|([()*/,+\-! ])|(.)")
+# Compaction glues "500px solid" into "500pxsolid", so the unit is matched as a known prefix (hex colours hold
+# no unit letter after a digit except the exponent "e", which needs a digit after it).
+_CSS_NUM_RE = re.compile(r"((?:[0-9]{1,12}(?:\.[0-9]{0,12})?|\.[0-9]{1,12})(?:e[+\-]?[0-9]{1,4})?)"
+                         r"(vmin|vmax|rem|rlh|cap|svw|lvw|dvw|cqw|px|em|pt|pc|in|cm|mm|ch|ex|vw|vi|lh|ic|q)?")
+_OVERFLOW_RE = re.compile(r"overflow(?:-x|-inline)?:(?:hidden|clip)")
 _SRC_RE = re.compile(r"[a-z0-9_$]{1,64}\.src=[a-z0-9_$\"']{1,64}")
+_SRC_ANY_RE = re.compile(r"\.src(?![a-z0-9_$])")
+_CE_ARG_RE = re.compile(r"createelement\(([^)]{0,24})\)")
+_CE_SAFE_RE = re.compile(r'document\.createelement\(("[a-z0-9]{1,8}"|tag)\)')
+_CELL_RE = re.compile(r'cell\(("[a-z0-9]{1,8}"|tag),')
 _ID_RE = re.compile(r'\sid="([a-z][a-z0-9\-]{0,30})"')
 _CLAIM_RE = re.compile(r"reviewed by|review(?:ed)? (?:complete|done|passed)|verified by|native[- ]speaker approved"
                        r"|checked by a native", re.I)
-_I18N_ATTR_RE = re.compile(r'data-i18n="([a-z0-9_]{1,40})"')
+_I18N_ATTR_RE = re.compile(r'data-i18n(?:-aria)?="([a-z0-9_]{1,40})"')
 _LAZY_AT = r"(?:(?<![a-z0-9_$.])|(?<=function))lazy\("
 _LAZY_ANY_RE = re.compile(_LAZY_AT)
 _LAZY_CALL_RE = re.compile(_LAZY_AT + r'("[a-z0-9_.]{1,20}"(?=,function\()|name,done(?=\)\{))')
+# Case-sensitive identifier counts on the comment-stripped (not compacted) core.js views and their decoded views.
+_ID_LAZY_RE = re.compile(r"(?<![A-Za-z0-9_$])lazy(?![A-Za-z0-9_$])")
+_ID_LAZY_CONST_RE = re.compile(r"(?<![A-Za-z0-9_$])LAZY(?![A-Za-z0-9_$])")
+_LAZY_LIT_RE = re.compile(r'(?<![A-Za-z0-9_$.])lazy\("([a-z0-9_.]{1,20})",function\(')
+LAZY_DECL = 'varLAZY=["extras.js","model_v51.js","triage.js"];Object.freeze(LAZY);'
+LAZY_GUARD = "if(LAZY.indexOf(name)<0){done(false);return;}"
+LAZY_FN = "functionlazy(name,done){"
+LAZY_ID_COUNTS = (3, 4)
+SAFE_TAGS = frozenset(('"button"', '"div"', '"h3"', '"li"', '"p"', '"table"', '"td"', '"th"', '"tr"'))
+CORE_CREATE = ['"a"', '"canvas"', '"script"']
+# Forbidden on every view (raw, decoded, folded, comment-stripped) of the named JS files.
+CORE_FORBIDDEN = ('"src"', "'src'", "`src`", '"createelement"', "'createelement'", "`createelement`",
+                  "createelementns", "clonenode", "importnode", "adoptnode", "currentscript", "setattributens",
+                  "setattributenode", "fromcharcode", "fromcodepoint", "atob", "string.raw", "document.scripts",
+                  "src:", "implementation")
+# Every setAttribute in each JS file (any view, incl. .call/.apply forms) must name one of these literal attributes.
+SET_ATTRIBUTE_OK = {"core.js": ('setattribute("aria-',),
+                    "triage.js": ('setattribute("data-sim-id",',),
+                    "extras.js": ('setattribute("aria-live",', 'setattribute("scope",')}
+LAZY_JS_FORBIDDEN = CORE_FORBIDDEN + ("script", "src", ".concat(", ".reverse(")
 
 V = None
 M = None
@@ -224,6 +282,156 @@ def block(text, name):
         return None
 
 
+def code_views(text):
+    """Lowercase compacted comment-stripped views of JS text (M.js_scan: the JS-aware strip, its flipped-ambiguity
+    strip when a slash was ambiguous, and the literal-unaware strip). Empty when the scan refuses the text, so
+    every wiring check on it then fails closed."""
+    vs, refused = M.js_scan(text)
+    out = []
+    if not refused:
+        for v in vs:
+            c = compact(v)
+            if c not in out:
+                out.append(c)
+    return out
+
+
+def case_code_views(text):
+    """Case-preserving comment-stripped views of JS text (not compacted) and their decoded views ([] if refused)."""
+    vs, refused = M.js_scan(text)
+    out = []
+    if not refused:
+        for v in vs:
+            for w in (v, M.decoded_view(v)):
+                if w not in out:
+                    out.append(w)
+    return out
+
+
+def once(cvs, tok):
+    """tok occurs exactly once in every code view (False when there is no view)."""
+    return bool(cvs) and all(v.count(tok) == 1 for v in cvs)
+
+
+def present(cvs, tok):
+    return bool(cvs) and all(tok in v for v in cvs)
+
+
+def strip_css_comments(css):
+    """(css with every /*...*/ comment replaced by one space, comment count, unclosed); linear (str.find)."""
+    out, i, n = [], 0, 0
+    while True:
+        j = css.find("/*", i)
+        if j < 0:
+            out.append(css[i:])
+            return "".join(out), n, False
+        out.append(css[i:j])
+        out.append(" ")
+        n += 1
+        k = css.find("*/", j + 2)
+        if k < 0:
+            return "".join(out), n, True
+        i = k + 2
+
+
+def css_normal(css):
+    """Lowercase CSS with every white-space run turned into one space (kept so "1 336px" stays two numbers)."""
+    return " ".join(css.lower().split())
+
+
+def css_rules(c):
+    """([(selector, body)], ok) for normalized CSS (css_normal), in one linear pass over the braces; selectors
+    are stripped and compacted. Nesting is only allowed one level deep inside the media rule; unbalanced braces
+    or trailing text set ok to False."""
+    rules, stack, start, ok = [], [], 0, True
+    for mm in _CSS_BRACE_RE.finditer(c):
+        seg = c[start:mm.start()]
+        start = mm.end()
+        if mm.group(0) == "{":
+            sel = "".join(seg.split())
+            if len(stack) >= 2 or (stack and not stack[0].startswith(MEDIA_RULE[:6])):
+                return rules, False
+            stack.append(sel)
+        elif not stack:
+            return rules, False
+        else:
+            rules.append((stack.pop(), seg))
+    if stack or c[start:].strip():
+        ok = False
+    return rules, ok
+
+
+def css_value_errors(prop, value):
+    """Reasons a width-like declaration value is not allowed (empty list when it is)."""
+    if len(value) > CSS_MAX_VALUE:
+        return ["long"]
+    errs = []
+    grid = prop.startswith("grid-")
+    for mm in _CSS_TOK_RE.finditer(value):
+        num, unit, word, call, other = mm.group(2), mm.group(3), mm.group(4), mm.group(5), mm.group(7)
+        if num is not None:
+            v = float(num)
+            if unit == "px":
+                if v > WIDTH_LIMIT_PX:
+                    errs.append("px")
+            elif unit == "%":
+                if v > 100:
+                    errs.append("percent")
+            elif unit == "fr" and grid:
+                pass
+            elif unit or v != 0:
+                errs.append("unit")
+        elif word is not None:
+            if (call and word not in CSS_WIDTH_FUNCS) or (not call and word not in CSS_WIDTH_WORDS):
+                errs.append("word")
+        elif other is not None:
+            errs.append("char")
+    return errs
+
+
+def css_px_over(value):
+    """Whether any length in value exceeds the 336 px limit in an absolute or font/viewport-relative unit."""
+    for mm in _CSS_NUM_RE.finditer(value):
+        f = CSS_UNIT_PX.get(mm.group(2))
+        if f is not None and float(mm.group(1)) * f > WIDTH_LIMIT_PX:
+            return True
+    return False
+
+
+def css_decl_errors(rules):
+    """(errors, offending width declarations) for the parsed rules."""
+    errs, wide = set(), []
+    for sel, body in rules:
+        if ";" in sel or "}" in sel:
+            errs.add("css_selector")
+        for raw in body.split(";"):
+            prop, sep, value = raw.partition(":")
+            prop, value = prop.strip(), value.strip()
+            if not raw.strip():
+                continue
+            if not sep or not prop or " " in prop:
+                errs.add("css_declaration")
+                continue
+            decl = prop + ":" + value
+            if prop.startswith("--") or "var(" in value or "env(" in value or "attr(" in value:
+                errs.add("css_custom_property")
+            if prop in CSS_FORBIDDEN_PROPS:
+                errs.add("css_forbidden_property")
+            if prop in CSS_OVERFLOW_PROPS and ("hidden" in value or "clip" in value):
+                errs.add("overflow_hidden")
+            if prop in CSS_WIDTH_PROPS and css_value_errors(prop, value):
+                wide.append(decl)
+            elif prop not in CSS_VERTICAL_PROPS and css_px_over(value):
+                wide.append(decl)
+            if prop in CSS_MIN_PROPS and not (sel == ".panel" and decl == "min-width:0"):
+                px = value[:-2] if value.endswith("px") else ""
+                if not (px.isdigit() and len(px) <= 4 and int(px) >= MIN_TOUCH_PX):
+                    errs.add("touch_target_override")
+    if wide:
+        errs.add("width_over_limit")
+    return sorted(errs), wide
+
+
 # ------------------------------------------------------------------------------------------- v5.6 gates
 
 
@@ -273,9 +481,16 @@ def model_token_counts(text):
 
 def check_html(html, v55_html):
     errs = []
+    lviews = M.views(html)
     csp_lines = [ln for ln in v55_html.split("\n") if "Content-Security-Policy" in ln]
-    if len(csp_lines) != 1 or html.split("\n").count(csp_lines[0]) != 1 or html.count("Content-Security-Policy") != 1:
+    if len(csp_lines) != 1 or html.split("\n").count(csp_lines[0]) != 1 or html.count("Content-Security-Policy") != 1 \
+            or any(v.count("content-security-policy") != 1 for v in lviews):
         errs.append("csp_line")
+    elif any(html.count(tag) != 1 for tag in (LINK_TAG, SCRIPT_TAG, "</head>")) or \
+            not (html.index(csp_lines[0]) < html.index(LINK_TAG) < html.index(SCRIPT_TAG) < html.index("</head>")):
+        errs.append("csp_order")
+    if any(v.count("http-equiv") != 1 for v in lviews):
+        errs.append("http_equiv")
     if csp_lines and ('content="' + V.CSP + '"') not in csp_lines[0]:
         errs.append("csp_value")
     low = html.lower()
@@ -307,29 +522,34 @@ def check_html(html, v55_html):
     for i in REQUIRED_IDS:
         if i not in ids:
             errs.append("missing_id_" + i)
-    lviews = M.views(html)
     if any(v.count(tok) != 1 for v in lviews for tok in M.DATA_BLOB):
         errs.append("data_blob_outside_csp")
     return errs
 
 
 def check_css(css):
-    """(errors, widths over the limit)."""
+    """(errors, offending width declarations). Every structural check runs on the comment-stripped style sheet;
+    app.css itself must hold no comment at all."""
     errs = []
-    c = compact(css)
+    stripped, ncomments, unclosed = strip_css_comments(css)
+    if ncomments or unclosed or "*/" in stripped:
+        errs.append("css_comment")
+    c = compact(stripped)
     for rule in CSS_RULES:
         if rule not in c:
             errs.append("rule_" + rule[:24])
-    if css.count("@") != 1 or css.count(MEDIA_RULE) != 1:
+    if stripped.count("@") != 1 or stripped.count(MEDIA_RULE) != 1:
         errs.append("media_rule")
     else:
-        body = compact(css[css.index(MEDIA_RULE) + len(MEDIA_RULE):])
+        body = compact(stripped[stripped.index(MEDIA_RULE) + len(MEDIA_RULE):])
         if not body.startswith(CSS_MEDIA_BODY):
             errs.append("media_body")
-    wide = [mm.group(0) for mm in _WIDTH_RE.finditer(css.lower()) if int(mm.group(2)) > WIDTH_LIMIT_PX]
-    if wide:
-        errs.append("width_over_limit")
-    if _OVERFLOW_RE.search(c):
+    rules, balanced = css_rules(css_normal(stripped))
+    if not balanced:
+        errs.append("css_braces")
+    decl_errs, wide = css_decl_errors(rules)
+    errs += [e for e in decl_errs if e not in errs]
+    if _OVERFLOW_RE.search(c) and "overflow_hidden" not in errs:
         errs.append("overflow_hidden")
     errs += M.scan_css_js(css, "")
     return errs, wide
@@ -341,24 +561,57 @@ def check_lazy(js):
     lazy = block(js["core.js"], "LAZY")
     if not isinstance(lazy, list) or sorted(lazy) != list(LAZY_FILES) or len(lazy) != len(LAZY_FILES):
         errs.append("allowlist")
-    core = compact(js["core.js"])
-    if core.count('createelement("script")') != 1 or core.count("createelement(") != 3:
+    cvs = code_views(js["core.js"])
+    allv = M.views(js["core.js"])
+    if not cvs or any(v.count('createelement("script")') != 1 or v.count("createelement") != 3 or
+                      sorted(_CE_ARG_RE.findall(v)) != CORE_CREATE for v in allv + cvs):
         errs.append("script_creation")
-    if sorted(_SRC_RE.findall(core)) != ["img.src=url", "s.src=name"]:
+    if any(sorted(_SRC_RE.findall(v)) != ["img.src=url", "s.src=name"] or len(_SRC_ANY_RE.findall(v)) != 2
+           for v in allv + cvs):
         errs.append("src_assignments")
-    guard = core.find("if(lazy.indexof(name)<0){done(false);return;}")
-    create = core.find('createelement("script")')
-    if guard < 0 or create < 0 or not (guard < create < core.find("s.src=name") < core.find("appendchild(s)")):
-        errs.append("loader_guard")
-    calls = _LAZY_CALL_RE.findall(core)
-    literals = sorted(c.strip('"') for c in calls if c != "name,done")
-    if len(_LAZY_ANY_RE.findall(core)) != len(calls) or calls.count("name,done") != 1 or \
-            core.count("functionlazy(name,done){") != 1 or sorted(set(literals)) != list(LAZY_FILES):
-        errs.append("loader_calls")
+    if any(tok in v for v in allv for tok in CORE_FORBIDDEN) or any(
+            v.count("setattribute") != sum(v.count(ok) for ok in SET_ATTRIBUTE_OK["core.js"]) for v in allv + cvs):
+        errs.append("core_dom_tokens")
+    for core in cvs or [""]:
+        guard = core.find("if(lazy.indexof(name)<0){done(false);return;}")
+        create = core.find('vars=document.createelement("script");')
+        if guard < 0 or create < 0 or core.count("s.src=name;document.head.appendchild(s);}") != 1 or \
+                not (guard < create < core.find("s.src=name;document.head.appendchild(s);}")):
+            errs.append("loader_guard")
+            break
+    for core in cvs or [""]:
+        calls = _LAZY_CALL_RE.findall(core)
+        literals = sorted(c.strip('"') for c in calls if c != "name,done")
+        if len(_LAZY_ANY_RE.findall(core)) != len(calls) or calls.count("name,done") != 1 or \
+                core.count("functionlazy(name,done){") != 1 or literals != list(LAZY_FILES):
+            errs.append("loader_calls")
+            break
+    ccv = case_code_views(js["core.js"])
+    for v in ccv or [""]:
+        sq = M._squeeze(v)
+        if (len(_ID_LAZY_CONST_RE.findall(v)), len(_ID_LAZY_RE.findall(v))) != LAZY_ID_COUNTS or \
+                sq.count(LAZY_DECL) != 1 or sq.count(LAZY_GUARD) != 1 or sq.count(LAZY_FN) != 1 or \
+                sorted(_LAZY_LIT_RE.findall(sq)) != list(LAZY_FILES):
+            errs.append("lazy_identifier")
+            break
     for n in ("triage.js", "extras.js"):
-        low = compact(js[n])
-        if "createelement(\"script" in low or "createelement('script" in low or _SRC_RE.search(low) or \
-                "script" in low.replace("usestrict", ""):
+        cv = code_views(js[n])
+        views = [v.replace("usestrict", "") for v in M.views(js[n]) + cv]
+        bad = not cv or any(tok in v for v in views for tok in LAZY_JS_FORBIDDEN)
+        for v in views:
+            if v.count("setattribute") != sum(v.count(ok) for ok in SET_ATTRIBUTE_OK[n]):
+                bad = True
+            made = _CE_SAFE_RE.findall(v)
+            cells = _CELL_RE.findall(v)
+            if v.count("createelement") != len(made) or v.count("cell(") != len(cells) or \
+                    any(a not in SAFE_TAGS and a != "tag" for a in made + cells):
+                bad = True
+            elif n == "triage.js" and ("tag" in made or cells):
+                bad = True
+            elif n == "extras.js" and (made.count("tag") != 1 or cells.count("tag") != 1 or
+                                       v.count("functioncell(tag,text){varel=document.createelement(tag);") != 1):
+                bad = True
+        if bad:
             errs.append("script_in_" + n)
     return errs
 
@@ -369,8 +622,8 @@ def check_steps(js, html):
     if not isinstance(steps, list) or not steps:
         return 0, 0, ["steps_block"]
     ids = set(_ID_RE.findall(html))
-    core = compact(js["core.js"])
-    tri = compact(js["triage.js"])
+    core = code_views(js["core.js"])
+    tri = code_views(js["triage.js"])
     errs = []
     for st in steps:
         if not isinstance(st, dict) or set(st) != {"control", "event", "kind", "required"} or \
@@ -379,12 +632,13 @@ def check_steps(js, html):
             continue
         c, ev = st["control"], st["event"]
         if st["kind"] == "id":
-            if c not in ids or ('$("%s").addeventlistener("%s"' % (c, ev)) not in core:
+            if c not in ids or not present(core, '$("%s").addeventlistener("%s"' % (c, ev)):
                 errs.append("unwired_" + str(c))
         elif st["kind"] == "class":
-            if c != "to-poster" or 'b.classname="to-poster"' not in tri or \
-                    'b.setattribute("data-sim-id",item.sim_id)' not in tri or \
-                    'b.addeventlistener("click",function(ev){' not in tri or "core.prefill(" not in tri:
+            if c != "to-poster" or not once(tri, 'b.classname="to-poster";') or \
+                    not once(tri, 'b.setattribute("data-sim-id",item.sim_id);') or \
+                    not once(tri, 'b.addeventlistener("click",function(ev){') or \
+                    not once(tri, "core.prefill(core.state.listings[j]);"):
                 errs.append("unwired_" + str(c))
         else:
             errs.append("step_kind")
@@ -396,7 +650,7 @@ def check_steps(js, html):
     for tok in ("state.prefill=p;", "state.selected=p.sim_id;", '$("pet-name").value=p.pet_name;',
                 '$("shelter").value=p.shelter;', '$("badge").value=p.badge;', 'showview("poster");',
                 'if(s==="typed-1"){returntrue;}', "returnn>=1&&n<=12;", "varapi={", "prefill:prefill"):
-        if tok not in core:
+        if not present(core, tok):
             errs.append("prefill_" + tok[:16])
     listings = block(js["triage.js"], "LISTINGS")
     if not isinstance(listings, list) or tuple(x.get("sim_id") if isinstance(x, dict) else None
@@ -404,23 +658,28 @@ def check_steps(js, html):
         errs.append("listings_ids")
     else:
         for x in listings:
+            # is_dog is a 0/1 integer flag (JSON true/false and other numbers are refused); photo_count is a
+            # non-negative integer (capped at 30).
             if set(x) != {"age_months", "is_dog", "pet_name", "photo_count", "sim_id"} or \
                     not isinstance(x["pet_name"], str) or not 0 < len(x["pet_name"]) <= 16 or \
-                    type(x["age_months"]) is not int or not 0 <= x["age_months"] <= 240:
+                    type(x["age_months"]) is not int or not 0 <= x["age_months"] <= 240 or \
+                    type(x["is_dog"]) is not int or x["is_dog"] not in (0, 1) or \
+                    type(x["photo_count"]) is not int or not 0 <= x["photo_count"] <= 30:
                 errs.append("listing_" + str(x.get("sim_id")))
     return req, len(steps), errs
 
 
 def check_state(js):
-    core = compact(js["core.js"])
+    core = code_views(js["core.js"])
     want = ("varstate={locale:\"en\",view:\"poster\",model:\"absent\",listings:[],selected:null,prefill:null,"
             "img:null,pending_blob_url:null};")
-    errs = [] if core.count(want) == 1 else ["state_fields"]
+    errs = [] if once(core, want) else ["state_fields"]
     for tok in ("functionrevokepending(){if(state.pending_blob_url!==null){"
-                "url.revokeobjecturl(state.pending_blob_url);",
+                "url.revokeobjecturl(state.pending_blob_url);state.pending_blob_url=null;}}",
                 'self.addeventlistener("pagehide",revokepending);', "functiondownload(canvas,name){revokepending();",
+                "varhref=url.createobjecturl(blob);revokepending();state.pending_blob_url=href;",
                 "state.pending_blob_url=href;"):
-        if core.count(tok) != 1:
+        if not once(core, tok):
             errs.append("blob_" + tok[:20])
     return errs
 
@@ -453,10 +712,10 @@ def check_i18n(js, html):
     for k in _I18N_ATTR_RE.findall(html):
         if k not in d["en"]:
             errs.append("html_key_" + k)
-    core = compact(js["core.js"])
+    core = code_views(js["core.js"])
     for tok in (LANG_CODES, "document.documentelement.lang=langs[loc];", '+"[untranslated]";',
                 "}elseif(c>=0x2e80){", "varlocales=[\"en\",\"ms\",\"zh\"];"):
-        if core.count(tok) != 1:
+        if not once(core, tok):
             errs.append("i18n_code_" + tok[:16])
     return errs
 
@@ -468,10 +727,11 @@ def check_extras(js):
     if not isinstance(show, list) or not show or any(not isinstance(x, dict) or x.get("label") != V.SIM or
                                                       x.get("sim_id") not in SIM_IDS for x in show):
         errs.append("showcase")
-    low = compact(ex)
-    if low.count("performance.now()") != 2 or "date.now" in low:
+    low = code_views(ex)
+    if not low or any(v.count("performance.now()") != 2 for v in low) or \
+            any("date.now" in v or "performance." in v.replace("performance.now()", "") for v in M.views(ex) + low):
         errs.append("stopwatch_clicks")
-    if 'kv(box,core.t("m11"),core.t("status_unmeasured"));' not in low:
+    if not once(low, 'kv(box,core.t("m11"),core.t("status_unmeasured"));'):
         errs.append("m11_row")
     return errs
 
@@ -638,14 +898,29 @@ def bench_cases():
     """The v5.5 registry (name -> (scanner, >= 72 KiB input)) plus the v5.6 scanners."""
     v55()
     cases = dict(V.bench_cases())
-    widths = ("width:" + "9" * 7 + "p " + "min-width :  3" * 3)
-    cases["v56_css_widths"] = (lambda s: len(list(_WIDTH_RE.finditer(s))), _fill72(widths))
-    cases["v56_overflow"] = (lambda s: _OVERFLOW_RE.search(s), _fill72("overflow-x:hidde"))
+    cases["v56_overflow"] = (lambda s: _OVERFLOW_RE.search(s), _fill72("overflow-inline:hidde"))
+    cases["v56_css_comments"] = (lambda s: strip_css_comments(s)[1], _fill72("/*a*/*/b/"))
+    cases["v56_css_normal"] = (css_normal, _fill72(" \n\t A{"))
+    cases["v56_css_rules"] = (lambda s: len(css_rules(s)[0]), _fill72("a{b:c}" + MEDIA_RULE[:6] + "(x){}"))
+    cases["v56_css_decls"] = (lambda s: css_decl_errors([(".x", s)]),
+                              _fill72("width:+9e9px;min-width:12px;margin:500pxsolid;:;min-height:auto;"))
+    cases["v56_css_value"] = (lambda s: css_value_errors("grid-template-columns", s), _fill72("1.9e+9frmin(+.5%,"))
+    cases["v56_css_tokens"] = (lambda s: len(_CSS_TOK_RE.findall(s)),
+                               _fill72("+" + "9" * 12 + "." + "9" * 12 + "e+" + "9" * 4 + "vmin("))
+    cases["v56_css_px_over"] = (css_px_over, _fill72("336.000px.3em1q9" + "9" * 11 + "e"))
+    cases["v56_check_css"] = (check_css, _fill72("a{width:1px;min-height:44px}"))
     cases["v56_src_assign"] = (lambda s: len(_SRC_RE.findall(s)), _fill72("a" * 63 + ".src.src="))
+    cases["v56_src_any"] = (lambda s: len(_SRC_ANY_RE.findall(s)), _fill72(".src.srcx"))
+    cases["v56_create_args"] = (lambda s: len(_CE_ARG_RE.findall(s)) + len(_CE_SAFE_RE.findall(s)),
+                                _fill72('document.createelement("' + "a" * 30 + "createelement(tag"))
+    cases["v56_cell_args"] = (lambda s: len(_CELL_RE.findall(s)), _fill72('cell("abcdefghi,cell(ta,'))
+    cases["v56_lazy_ident"] = (lambda s: len(_ID_LAZY_RE.findall(s)) + len(_ID_LAZY_CONST_RE.findall(s)) +
+                               len(_LAZY_LIT_RE.findall(s)), _fill72('lazy("' + "a" * 21 + 'LAZYlazy lazy("x",functio'))
     cases["v56_ids"] = (lambda s: len(_ID_RE.findall(s)), _fill72(' id="a' + "-" * 30))
     cases["v56_claims"] = (lambda s: _CLAIM_RE.search(s), _fill72("reviewed b review compl verified b native-speaker "))
     cases["v56_max_col"] = (max_col, _fill72("x" * 119 + "\n"))
-    cases["v56_i18n_attrs"] = (lambda s: len(_I18N_ATTR_RE.findall(s)), _fill72('data-i18n="' + "a" * 41))
+    cases["v56_i18n_attrs"] = (lambda s: len(_I18N_ATTR_RE.findall(s)),
+                               _fill72('data-i18n-aria="' + "a9" * 21 + 'data-i18n-ari'))
     cases["v56_lazy_calls"] = (lambda s: len(_LAZY_CALL_RE.findall(s)) + len(_LAZY_ANY_RE.findall(s)),
                                _fill72('functionlazy("' + "a" * 20 + 'lazy(name,done'))
     return cases

@@ -255,6 +255,7 @@
   var BADGES = /*BADGES-BEGIN*/{"adopt": {"accent": "#24584a", "bg": "#fdf6e3", "head": "head_adopt", "label": "badge_adopt", "sub": "sub_adopt"}, "fund": {"accent": "#7a3e9d", "bg": "#f4effa", "head": "head_fund", "label": "badge_fund", "sub": "sub_fund"}, "urgent": {"accent": "#b23a1f", "bg": "#fff1ec", "head": "head_urgent", "label": "badge_urgent", "sub": "sub_urgent"}}/*BADGES-END*/;
   var STEPS = /*STEPS-BEGIN*/[{"control": "to-poster", "event": "click", "kind": "class", "required": true}, {"control": "photo", "event": "change", "kind": "id", "required": true}, {"control": "dl-poster", "event": "click", "kind": "id", "required": true}]/*STEPS-END*/;
   var LAZY = /*LAZY-BEGIN*/["extras.js", "model_v51.js", "triage.js"]/*LAZY-END*/;
+  Object.freeze(LAZY);
   var LOCALES = ["en", "ms", "zh"];
   var LANGS = { en: "en", ms: "ms", zh: "zh-Hans" };
   var MAX_BYTES = 20 * 1024 * 1024;
@@ -746,6 +747,7 @@
       }
       var a = document.createElement("a");
       var href = URL.createObjectURL(blob);
+      revokePending();
       state.pending_blob_url = href;
       a.href = href;
       a.download = name;
