@@ -17,15 +17,18 @@ the v5.6 gates only (contract: docs/v56_ux_contract.md, from the frozen Item 673
 - G5 HTML: CSP meta line byte-identical to web/v55/index.html, the only CSP and the only http-equiv on every
   view (case-insensitive, decoded) and placed before the style sheet, the script and </head>; only app.css and
   core.js load on first load; noscript block; the 14 contract element IDs; allowed tags only; no inline
-  handler, style or comment; <head>, </head>, <body>, </body> once each (any case), in the order <head> <
-  CSP < style sheet < script < </head> < <body> < </body>, only head tags and no stray text inside the head.
+  handler, style or comment; <html>, <head>, </head>, <body>, </body>, </html> once each (any case), in the order
+  <html> < <head> < CSP < style sheet < script < </head> < <body> < </body> < </html>, only meta, title, link
+  and script tags and no stray text inside the head.
 - G6 CSS (no CSS comment at all; every check on the comment-stripped sheet): 44 px touch targets that no later
   min-width/min-height (other than .panel min-width 0), zoom, transform, scale or all overrides; min(100%,
   300px) grid, <= 400 px single column, max-width/box-sizing and overflow-wrap rules; width-like properties use
   px <= 336, % <= 100, fr or 0 only (min/max/clamp/calc allowed); no other horizontal length over 336 px in any
-  unit; no custom property or var(); no overflow(-x|-inline): hidden or clip. Width values: no "+", no double
-  negation, fixed px sum <= 336 and percent sum <= 100 outside min()/clamp(); other values: no math function,
-  no overlong digit/exponent run, sum of lengths <= 336 px (vh/dvh/cq* units included); no display: inline.
+  unit; no custom property or var(); no overflow(-x|-inline): hidden or clip. Width values: no "+" or "/", no
+  double negation ("--", "-(" or "-" before a function), no negative argument of min/max/clamp, at most one
+  min()/clamp() call and no counted length beside it, fixed px sum <= 336 and percent sum <= 100 outside
+  min()/clamp(); other values: no math function, no overlong digit/exponent run, sum of lengths <= 336 px
+  (vh/dvh/cq* units and % included); no display: inline, contents, run-in or ruby*.
 - G7 network, sinks and timers: 0 external URLs, hosts, network/storage APIs, banned APIs, DOM/eval sinks
   and ABSOLUTE ZERO timer names (setTimeout, setInterval, requestIdleCallback, setImmediate,
   requestAnimationFrame) on every view of index.html, app.css, core.js, triage.js and extras.js; model_v51.js
@@ -35,9 +38,10 @@ the v5.6 gates only (contract: docs/v56_ux_contract.md, from the frozen Item 673
   declaration, guard and three literal calls. Checked on every view (raw, decoded, concat-folded,
   comment-stripped): no other src assignment, no "src" key or setAttribute, no aliased or bracket createElement
   in core.js; triage.js and extras.js hold no "script", no "src" and only literal, allowlisted element tags.
-  Every use of document continues with a pinned call (exact counts per file), Object/Array are read-only,
-  extras.js cell is its declaration plus literal-tag calls, and join/defineProperty/prototype writes and
-  global aliases are refused.
+  Every use of document continues with a pinned call (exact counts per file), every use of self reads a V56_
+  name (or adds the pagehide listener), parent and top never occur, Object/Array are read-only (Object.x and
+  Array.x only called or read further), extras.js cell is its declaration plus literal-tag calls, and
+  join/defineProperty/prototype writes and global aliases are refused.
 - G9 hand-off (wiring checked on comment-stripped code): STEPS lists <= 4 required actions (3), each wired to
   a real control; the 12 synthetic listings SIM-0001..SIM-0012 (typed fields, plus TYPED-1), the in-memory
   prefill call and blob-URL revocation (next download, inside the toBlob callback and on pagehide).
@@ -158,30 +162,37 @@ CSS_UNIT_PX = {"px": 1.0, "rem": 16.0, "em": 16.0, "pt": 4.0 / 3, "pc": 16.0, "i
                "q": 0.945, "ch": 8.0, "ex": 8.0, "vw": 3.6, "vi": 3.6, "vmin": 3.6, "vmax": 3.6, "svw": 3.6,
                "lvw": 3.6, "dvw": 3.6, "cqw": 3.6, "lh": 24.0, "rlh": 24.0, "cap": 16.0, "ic": 16.0,
                "vh": 10.0, "svh": 10.0, "lvh": 10.0, "dvh": 10.0, "vb": 10.0, "cqh": 10.0, "cqi": 10.0,
-               "cqb": 10.0, "cqmin": 10.0, "cqmax": 10.0}
+               "cqb": 10.0, "cqmin": 10.0, "cqmax": 10.0, "%": 3.6}
 # Viewport-height and container units are taken at 10 px per unit (a phone up to 1,000 px tall), so 34vh is
-# already over 336 px. Margin/padding/inset shorthands may repeat one length on both inline sides: their
-# lengths count twice in the per-declaration sum.
+# already over 336 px; a percentage outside the width-like properties is taken at 3.6 px (of a 360 px box).
+# Margin/padding/inset shorthands may repeat one length on both inline sides: their lengths count twice in the
+# per-declaration sum.
 CSS_SHORTHAND_X2 = frozenset(("margin", "padding", "margin-inline", "padding-inline", "inset", "inset-inline",
                               "border-width", "border-inline-width"))
 CSS_DISPLAY_BAD = frozenset(("inline", "contents", "run-in", "ruby", "ruby-base", "ruby-text"))
 CSS_SUM_EXCLUDED = frozenset(("min", "clamp"))
+CSS_MATH_FUNCS = frozenset(("calc", "max"))
+CSS_BOUND_FUNCS = frozenset(("min", "max", "clamp"))
 CSS_MAX_VALUE = 160
 MIN_TOUCH_PX = 44
 _CSS_BRACE_RE = re.compile(r"[{}]")
+# Spaces and tabs match no alternative, so finditer skips them without yielding a token (a "-" operator stays
+# pending across them).
 _CSS_TOK_RE = re.compile(r"([+\-]?)((?:[0-9]{1,12}(?:\.[0-9]{0,12})?|\.[0-9]{1,12})(?:e[+\-]?[0-9]{1,4})?)"
-                         r"([a-z%]{0,8})|([a-z][a-z\-]{0,30})(\(?)|([()*/,+\-! ])|(.)")
+                         r"([a-z%]{0,8})|([a-z][a-z\-]{0,30})(\(?)|([()*/,+\-!])|([^ \t])")
 # Compaction glues "500px solid" into "500pxsolid", so the unit is matched as a known prefix (hex colours hold
 # no unit letter after a digit except the exponent "e", which needs a digit after it).
 _CSS_NUM_RE = re.compile(r"((?:[0-9]{1,12}(?:\.[0-9]{0,12})?|\.[0-9]{1,12})(?:e[+\-]?[0-9]{1,4})?)"
                          r"(cqmin|cqmax|vmin|vmax|rem|rlh|cap|svw|lvw|dvw|svh|lvh|dvh|cqw|cqh|cqi|cqb|px|em|pt|pc"
-                         r"|in|cm|mm|ch|ex|vw|vi|vh|vb|lh|ic|q)?")
+                         r"|in|cm|mm|ch|ex|vw|vi|vh|vb|lh|ic|q|%)?")
 # Overlong digit or exponent runs that the bounded number patterns would split (fail closed).
 _CSS_LONG_RE = re.compile(r"[0-9]{13}|[0-9.]e[+\-]?[0-9]{5}")
-# HTML head structure (lowercase text): every head/body start or end tag, whatever follows the name.
-_HB_RE = re.compile(r"</?(?:head|body)(?![a-z0-9\-])")
+# HTML head structure (lowercase text): every html/head/body start or end tag, whatever follows the name.
+_HB_RE = re.compile(r"</?(?:html|head|body)(?![a-z0-9\-])")
+HB_MARKS = ["<html", "<head", "</head", "<body", "</body", "</html"]
 _HTML_TAG_RE = re.compile(r"<[^<>]{0,4096}>")
 HEAD_TAGS = frozenset(("!doctype", "html", "head", "meta", "title", "link", "script"))
+HEAD_INNER_TAGS = frozenset(("meta", "title", "link", "script"))
 _OVERFLOW_RE = re.compile(r"overflow(?:-x|-inline)?:(?:hidden|clip)")
 _SRC_RE = re.compile(r"[a-z0-9_$]{1,64}\.src=[a-z0-9_$\"']{1,64}")
 _SRC_ANY_RE = re.compile(r"\.src(?![a-z0-9_$])")
@@ -226,6 +237,14 @@ DOC_USES = {"core.js": {".getElementById(id);": 1, ".documentElement.lang=LANGS[
 _DOC_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])document(?![A-Za-z0-9_$])")
 # The globals Object and Array may only be read as Object.x / Array.x (no shadowing or reassignment).
 _GLOBAL_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])(?:Object|Array)(?![A-Za-z0-9_$])")
+# ... and a member Object.x / Array.x may only be called or read further (x( or x.), never assigned, updated or
+# used as a destructuring target; no ++/-- before Object/Array either.
+_GLOBAL_WRITE_RE = re.compile(r"(?<![A-Za-z0-9_$])(?:Object|Array)\s*\.\s*[A-Za-z_$][A-Za-z0-9_$]*\s*"
+                              r"(?![\s(.A-Za-z0-9_$])|(?:\+\+|--)\s*(?:Object|Array)(?![A-Za-z0-9_$])")
+# The global self may only read a V56_ name or add the pagehide listener; parent and top never occur.
+_SELF_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])self(?![A-Za-z0-9_$])")
+SELF_USES = (".V56_", '.addEventListener("pagehide",revokePending);')
+_PARENT_TOP_RE = re.compile(r"(?<![A-Za-z0-9_$])(?:parent|top)(?![A-Za-z0-9_$])")
 # extras.js: the identifier cell is its declaration plus direct literal-tag calls only (no alias, no .call).
 _CELL_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])cell(?![A-Za-z0-9_$])")
 _CELL_CALL_RE = re.compile(r'(?<![A-Za-z0-9_$])cell\(("[a-z0-9]{1,8}"|tag),')
@@ -415,29 +434,34 @@ def css_value_errors(prop, value):
     # No "+" at all (a sum inside calc/min/max/clamp, or a signed second track) and no double negation.
     if "+" in value:
         errs.append("plus")
+    if "/" in value:
+        errs.append("slash")
     if "--" in squeezed or "-(" in squeezed:
         errs.append("double_negation")
     grid = prop.startswith("grid-")
     # Signed sums of the fixed px lengths and of the percentages outside min()/clamp(); a "-" operator only
-    # subtracts inside calc()/max() (anywhere else a length counts with its absolute value).
+    # subtracts inside calc()/max() (anywhere else a length counts with its absolute value). A bare "(" frame
+    # takes the name of the function around it. math_depth / excl_depth count the open calc|max and min|clamp
+    # frames, so no per-number scan of the stack is needed.
     stack, px_sum, pct_sum, minus = [], 0.0, 0.0, False
+    math_depth = excl_depth = bounded = 0
     for mm in _CSS_TOK_RE.finditer(value):
-        sign, num, unit, word, call = mm.group(1), mm.group(2), mm.group(3), mm.group(4), mm.group(5)
-        punct, other = mm.group(6), mm.group(7)
+        sign, num, unit, word, call, punct, other = mm.groups()
         if num is not None:
             v = float(num)
-            in_math = any(f in ("calc", "max") for f in stack)
-            neg = in_math and (minus != (sign == "-"))
-            counted = not any(f in CSS_SUM_EXCLUDED for f in stack)
+            negative = minus != (sign == "-")
+            if (sign == "-" or minus) and stack and stack[-1] in CSS_BOUND_FUNCS:
+                errs.append("negative_bound_arg")
+            neg = math_depth > 0 and negative
             if unit == "px":
                 if v > WIDTH_LIMIT_PX:
                     errs.append("px")
-                if counted:
+                if not excl_depth:
                     px_sum += -v if neg else v
             elif unit == "%":
                 if v > 100:
                     errs.append("percent")
-                if counted:
+                if not excl_depth:
                     pct_sum += -v if neg else v
             elif unit == "fr" and grid:
                 pass
@@ -445,27 +469,52 @@ def css_value_errors(prop, value):
                 errs.append("unit")
             minus = False
         elif word is not None:
-            if (call and word not in CSS_WIDTH_FUNCS) or (not call and word not in CSS_WIDTH_WORDS):
-                errs.append("word")
             if call:
+                if word not in CSS_WIDTH_FUNCS:
+                    errs.append("word")
+                if minus:
+                    errs.append("double_negation")
                 stack.append(word)
+                if word in CSS_MATH_FUNCS:
+                    math_depth += 1
+                elif word in CSS_SUM_EXCLUDED:
+                    excl_depth += 1
+                    bounded += 1
+            elif word not in CSS_WIDTH_WORDS:
+                errs.append("word")
             minus = False
         elif punct is not None:
             if punct == "(":
-                stack.append("(")
+                if minus:
+                    errs.append("double_negation")
+                f = stack[-1] if stack else "("
+                stack.append(f)
+                if f in CSS_MATH_FUNCS:
+                    math_depth += 1
+                elif f in CSS_SUM_EXCLUDED:
+                    excl_depth += 1
+                minus = False
             elif punct == ")":
                 if stack:
-                    stack.pop()
+                    f = stack.pop()
+                    if f in CSS_MATH_FUNCS:
+                        math_depth -= 1
+                    elif f in CSS_SUM_EXCLUDED:
+                        excl_depth -= 1
+                minus = False
             elif punct == "-":
                 minus = True
-            elif punct != " ":
+            else:
                 minus = False
-        elif other is not None:
+        else:
             errs.append("char")
     if px_sum > WIDTH_LIMIT_PX:
         errs.append("px_sum")
     if pct_sum > 100 or (pct_sum > 0 and px_sum > 0):
         errs.append("percent_sum")
+    # min()/clamp() lengths are not summed, so such a call must be the only length source of the value.
+    if bounded > 1 or (bounded and (px_sum or pct_sum)):
+        errs.append("bounded_track")
     return errs
 
 
@@ -511,7 +560,8 @@ def css_decl_errors(rules):
                     wide.append(decl)
             elif prop not in CSS_VERTICAL_PROPS and css_px_over(value, prop):
                 wide.append(decl)
-            if prop == "display" and set(value.replace("!important", " ").split()) & CSS_DISPLAY_BAD:
+            if prop == "display" and any(w in CSS_DISPLAY_BAD or w.startswith("ruby")
+                                         for w in value.replace("!important", " ").split()):
                 errs.add("display_inline")
             if prop in CSS_MIN_PROPS and not (sel == ".panel" and decl == "min-width:0"):
                 px = value[:-2] if value.endswith("px") else ""
@@ -618,21 +668,22 @@ def check_html(html, v55_html):
 
 
 def head_errors(html, csp_line):
-    """Errors for the head structure, case-insensitively: <head>, </head>, <body>, </body> each exactly once
-    (whatever follows the tag name), in the order <head> < CSP < style sheet < script < </head> < <body> <
-    </body>; only head tags before </head> and no text in the head outside <title> (either would end the head
-    early in an HTML5 parser, before the CSP)."""
+    """Errors for the head structure, case-insensitively: <html, <head>, </head>, <body>, </body>, </html> each
+    exactly once (whatever follows the tag name; an </html> inside the head ends it), in the order <html <
+    <head> < CSP < style sheet < script < </head> < <body> < </body> < </html>; only meta, title, link and script
+    tags inside the head (only head tags before </head>) and no text in the head outside <title> (either would
+    end the head early in an HTML5 parser, before the CSP)."""
     low = html.lower()
     marks = [mm.group(0) for mm in _HB_RE.finditer(low)]
-    if marks != ["<head", "</head", "<body", "</body"] or any(low.count(t) != 1 for t in
-                                                                ("<head>", "</head>", "<body>", "</body>")):
+    if marks != HB_MARKS or any(low.count(t) != 1 for t in ("<head>", "</head>", "<body>", "</body>", "</html>")):
         return ["head_structure"]
     h0, h1, b0, b1 = (low.index(t) for t in ("<head>", "</head>", "<body>", "</body>"))
     if csp_line is None or html.count(csp_line) != 1 or html.count(LINK_TAG) != 1 or html.count(SCRIPT_TAG) != 1 \
             or not (h0 < html.index(csp_line) < html.index(LINK_TAG) < html.index(SCRIPT_TAG) < h1 < b0 < b1):
         return ["head_order"]
     errs = []
-    if any(mm.group(2).lower() not in HEAD_TAGS for mm in M._TAG_RE.finditer(html[:h1])):
+    if any(mm.group(2).lower() not in HEAD_TAGS for mm in M._TAG_RE.finditer(html[:h1])) or \
+            any(mm.group(2).lower() not in HEAD_INNER_TAGS for mm in M._TAG_RE.finditer(html, h0 + len("<head>"), h1)):
         errs.append("head_tags")
     inner = low[h0 + len("<head>"):h1]
     if inner.count("<title") != 1 or inner.count("</title>") != 1 or \
@@ -765,15 +816,18 @@ def cell_uses_ok(v):
 
 def js_use_errors(n, text):
     """Errors for the identifier pins of one JS file on its case-preserving comment-stripped and decoded views
-    (document continuations, Object/Array read-only, extras.js cell) and on its lowercase compacted views (the
+    (document continuations, Object/Array read-only, self reads only V56_ names or adds the pagehide listener, no
+    parent/top, extras.js cell) and on its lowercase compacted views (the
     single allowed prototype use; the code-only forbidden words on the comment-stripped views)."""
     errs = []
     ccv = case_code_views(text)
     want = DOC_USES[n]
     if not ccv or any(ident_uses(v, _DOC_ID_RE, tuple(want)) != (want, 0) for v in ccv):
         errs.append("document_" + n)
-    if not ccv or any(ident_uses(v, _GLOBAL_ID_RE, (".",))[1] for v in ccv):
+    if not ccv or any(ident_uses(v, _GLOBAL_ID_RE, (".",))[1] or _GLOBAL_WRITE_RE.search(v) for v in ccv):
         errs.append("global_shadow_" + n)
+    if not ccv or any(ident_uses(v, _SELF_ID_RE, SELF_USES)[1] or _PARENT_TOP_RE.search(v) for v in ccv):
+        errs.append("global_alias_" + n)
     if n == "extras.js" and (not ccv or not all(cell_uses_ok(v) for v in ccv)):
         errs.append("cell_alias")
     cvs = code_views(text)
@@ -1112,6 +1166,21 @@ def bench_cases():
                                    _fill72("document  .  body.appendChild(b) xdocument "))
     cases["v56_ident_global"] = (lambda s: ident_uses(s, _GLOBAL_ID_RE, (".",)), _fill72("Object Array.x ObjectURL "))
     cases["v56_ident_cell"] = (cell_uses_ok, _fill72('cell("abcdefghi", cell(tag, cellx cell.call('))
+    # Delta-3 scanners: dense numeric sums (sliced like v56_css_value_sums), self/parent/top pins, Object/Array
+    # member writes, the widened head marks with the inner head tags.
+    cases["v56_css_value_dense"] = (lambda s: [css_value_errors("grid-template-columns", s[i:i + CSS_MAX_VALUE])
+                                               for i in range(0, len(s), CSS_MAX_VALUE)],
+                                    _fill72("1px - 2px - 3% - 4px 5px 6px 7% 8px 9px 10px "))
+    cases["v56_css_value_nested"] = (lambda s: [css_value_errors("width", s[i:i + CSS_MAX_VALUE])
+                                                for i in range(0, len(s), CSS_MAX_VALUE)],
+                                     _fill72("calc(1px - min(-2px,(3%)) - clamp(4px,5px,6px) / max((7px)) "))
+    cases["v56_ident_self"] = (lambda s: (ident_uses(s, _SELF_ID_RE, SELF_USES), len(_PARENT_TOP_RE.findall(s))),
+                               _fill72('self.V56_X self .addEventListener("pagehide", x) parent topx self['))
+    cases["v56_global_write"] = (lambda s: len(_GLOBAL_WRITE_RE.findall(s)),
+                                 _fill72("Object . " + "a" * 40 + "  Array.isArray( ++ Object Object.b= "))
+    cases["v56_head_inner"] = (lambda s: head_errors("<html><head><meta c>" + LINK_TAG + SCRIPT_TAG + s +
+                                                     "</head><body></body></html>", "<meta c>"),
+                               _fill72("<meta a><title>t</title><link b><x y>z<"))
     return cases
 
 

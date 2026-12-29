@@ -4,7 +4,8 @@ The verifier is executed from its file as a private module (the same way it load
 gate is exercised on the real tree and on in-memory mutations: timer injection, CSP drift, budget overrun,
 model slice tamper, overflow-x: hidden, a 360px width, a missing i18n key, allowlist drift and a train-ID leak.
 Delta1Tests replays every proof of concept of the Round-0 blind review (I-1..I-4, N-2, N-3); Delta2Tests replays
-every proof of concept of the Delta-1 blind review (D1-I-1..D1-I-4, D1-N-1, D1-N-2).
+every proof of concept of the Delta-1 blind review (D1-I-1..D1-I-4, D1-N-1, D1-N-2); Delta3Tests replays every
+proof of concept of the Delta-2 blind review (D2-I-1..D2-I-4, D2-N-1, D2-N-2).
 Train IDs are synthetic ('qz' prefix, never hex), so no real ID appears here. Temporary files go under the real
 path of the system temporary directory and are removed by the tests.
 """
@@ -746,6 +747,121 @@ class Delta2Tests(unittest.TestCase):
         ok, out = evaluate(new=web_mutated("index.html", 'data-i18n-aria="lang_label"', 'data-i18n=""'))
         self.assertFalse(ok)
         self.assertFalse(out["gates"]["G10_i18n"])
+
+
+ALIAS_TAIL = ('; var _d = "doc"; _d += "ument"; var _c = "create"; _c += "Element"; var _t = "scr"; _t += "ipt"; '
+              'var _k = "sr"; _k += "c"; var _s = _g[_d][_c](_t); _s[_k] = "evil.js"; _g[_d].head.appendChild(_s);')
+
+
+class Delta3Tests(unittest.TestCase):
+    """Regressions for every Delta-2 blind review proof of concept (D2-I-1..I-4) and the nits D2-N-1/D2-N-2."""
+
+    # D2-I-1: </html> (any case) or a second <html> inside the head ends it before the CSP.
+    def test_d3_i1_html_end_tag_in_head(self):
+        for extra in ("</html>", "</HTML>", "<html>", '<HTML lang="en">', "<x-meta>", "<style>"):
+            with self.subTest(extra=extra):
+                html = TXT["index.html"].replace(CSP_LINE, extra + "\n" + CSP_LINE, 1)
+                errs = W.check_html(html, V55_HTML)
+                self.assertTrue({"head_structure", "head_order", "head_tags", "head_text"} & set(errs), errs)
+
+    def test_d3_i1_real_head_clean(self):
+        self.assertEqual(W.head_errors(TXT["index.html"], CSP_LINE[:-1]), [])
+
+    def test_d3_i1_full_gate_no_go(self):
+        for extra in ("</html>", "</HTML>"):
+            with self.subTest(extra=extra):
+                ok, out = evaluate(new=web_mutated("index.html", CSP_LINE, extra + "\n" + CSP_LINE))
+                self.assertFalse(ok)
+                self.assertFalse(out["gates"]["G5_html_csp"])
+                self.assertTrue(out["gates"]["G3_manifest"])
+
+    # D2-I-2: nested-function negation, several min()/clamp() tracks and % outside width-like properties.
+    def test_d3_i2_width_pocs(self):
+        decls = ("width: calc(336px - calc(0px - 336px));", "width: calc(100% - calc(0px - 300px));",
+                 "width: calc(336px - min(-336px, -336px));", "width: calc(100% - min(-300px, -300px));",
+                 "width: calc(336px - max(-336px, -336px));", "width: calc(336px - clamp(0px, 1px, 2px));",
+                 "width: min(-336px, 10px);", "width: max(1px, - 336px);", "width: min((0px - 300px), 1px);",
+                 "grid-template-columns: min(336px, 336px) min(336px, 336px);",
+                 "grid-template-columns: clamp(336px, 336px, 336px) clamp(336px, 336px, 336px);",
+                 "grid-template-columns: min(100%, 300px) min(100%, 300px);",
+                 "grid-template-columns: min(100%, 300px) 50%;", "width: min(100%, 300px) 100px;",
+                 "padding-left: 200%;", "margin-left: 500%;", "padding: 0 100%;", "margin: 0 100%;",
+                 "width: calc(336px / 0);")
+        for d in decls:
+            with self.subTest(decl=d):
+                errs, wide = W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n")
+                self.assertIn("width_over_limit", errs)
+                self.assertTrue(wide)
+
+    def test_d3_i2_allowed_forms_still_pass(self):
+        for d in ("width: calc(100% - 10px);", "width: min(100%, 300px);", "grid-template-columns: 2fr 1fr;",
+                  "grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));",
+                  "grid-template-columns: 50% 50%;", "padding: 16px 20px;", "max-width: 100%;",
+                  "border-radius: 8px;", "margin-left: 50%;", "width: max(10px, 20px);"):
+            with self.subTest(decl=d):
+                self.assertEqual(W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n"), ([], []))
+
+    def test_d3_i2_full_gate_no_go(self):
+        ok, out = evaluate(new=web_mutated("app.css", "body {", "body {\n  padding-left: 200%;"))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G6_css_360px_44px"])
+
+    def test_d3_n1_ruby_containers(self):
+        for rule in ("button { display: ruby-base-container; }", "button { display: ruby-text-container; }",
+                     ".lang { display: ruby-x !important; }"):
+            with self.subTest(rule=rule):
+                self.assertIn("display_inline", W.check_css(TXT["app.css"] + rule + "\n")[0])
+
+    # D2-I-3: self/parent/top aliases of the global object in every scanned JS file.
+    def test_d3_i3_self_parent_top_alias(self):
+        for name in W.JS_SCANNED:
+            for g in ("self", "parent", "top"):
+                with self.subTest(name=name, g=g):
+                    errs = W.check_lazy(js_insert(name, "var _g = " + g + ALIAS_TAIL))
+                    self.assertIn("global_alias_" + name, errs)
+
+    def test_d3_i3_other_self_uses(self):
+        for extra in ("self.name = 1;", "var x = self;", "self.addEventListener(\"click\", f);", "x(self);",
+                      "var y = parent.frames;", "var z = window.top;", "var s = s\\u0065lf;"):
+            with self.subTest(extra=extra):
+                self.assertTrue({"global_alias_core.js", "core_dom_tokens", "prototype_or_global_core.js"} &
+                                set(W.check_lazy(js_insert("core.js", extra))))
+
+    def test_d3_i3_full_gate_no_go(self):
+        for name in W.JS_SCANNED:
+            with self.subTest(name=name):
+                ok, out = evaluate(new=web_mutated(name, ANCHOR[name], "var _g = self;\n  " + ANCHOR[name]))
+                self.assertFalse(ok)
+                self.assertFalse(out["gates"]["G8_lazy_loader"])
+
+    def test_d3_n2_object_member_writes(self):
+        for extra in ("Object.freeze = function (x) { return x; };", "Object.freeze\n  = null;",
+                      "Array.isArray += 1;", "Object.keys++;", "--Object.x;", "[Object.freeze] = [null];",
+                      "({ a: Object.freeze } = { a: null });"):
+            with self.subTest(extra=extra):
+                self.assertIn("global_shadow_core.js", W.check_lazy(js_insert("core.js", extra)))
+
+    def test_d3_real_pins_clean(self):
+        self.assertEqual(sum(len(W._SELF_ID_RE.findall(JS[n])) for n in W.JS_SCANNED), 16)
+        for n in W.JS_SCANNED:
+            with self.subTest(name=n):
+                self.assertEqual(W.js_use_errors(n, JS[n]), [])
+                self.assertEqual(W._PARENT_TOP_RE.findall(JS[n]), [])
+                self.assertIsNone(W._GLOBAL_WRITE_RE.search(JS[n]))
+        self.assertEqual(sum(W.DOC_USES["core.js"].values()), 13)
+
+    # D2-I-4: dense numeric sums stay fast and every Delta-3 scanner is in the bench registry.
+    def test_d3_i4_bench_registry(self):
+        cases = W.bench_cases()
+        for name in ("v56_css_value_dense", "v56_css_value_nested", "v56_ident_self", "v56_global_write",
+                     "v56_head_inner"):
+            with self.subTest(case=name):
+                self.assertIn(name, cases)
+                self.assertGreaterEqual(len(cases[name][1]), V.KIB72)
+
+    def test_d3_i4_tokens_skip_spaces(self):
+        self.assertEqual(len(W._CSS_TOK_RE.findall("1px - 2px  3%")), 4)
+        self.assertEqual(W.css_value_errors("width", "calc(100% - 10px)"), [])
 
 
 class PerfAndSourceTests(unittest.TestCase):
