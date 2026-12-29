@@ -864,6 +864,148 @@ class Delta3Tests(unittest.TestCase):
         self.assertEqual(W.css_value_errors("width", "calc(100% - 10px)"), [])
 
 
+TITLE_LINE = '<title data-i18n="title">AI Fur Good v5.6 offline shelter workflow</title>\n'
+METHOD_THIS = "self.V56_G = function () { return this; }; var _g = self.V56_G()"
+GRID_POCS = ("grid-template-columns: max(336px, calc(0px - 336px)) 336px;",
+             "grid-template-columns: max(100%, calc(0% - 100%)) 100%;",
+             "grid-template-columns: max(100%, calc(0px - 336px)) 336px;",
+             "grid-template-columns: calc(0px - 336px) 336px 336px;",
+             "grid-template-columns: min(100%, 300px) max(300px, calc(0px - 300px));",
+             "grid-template-columns: min(100%, 300px) max(100%, calc(0% - 100%));",
+             "grid-template-columns: minmax(max(336px, calc(0px - 336px)), 1fr) 336px;")
+UNIT_POCS = ("padding-left: 200dvi;", "margin-left: 200svi;", "padding-left: 200lvi;", "padding-left: 100dvb;",
+             "padding-left: 200svmin;", "padding-left: 200dvmax;", "padding-left: 100rcap;", "padding-left: 100rch;",
+             "padding-left: 100ric;", "padding-left: 100rex;")
+
+
+def title_wrapped(open_tag, body, close_tag):
+    """index.html with the CSP meta line moved inside the title element (RCDATA)."""
+    html = TXT["index.html"].replace(CSP_LINE, "", 1)
+    return html.replace(TITLE_LINE, open_tag + body + "\n" + CSP_LINE + close_tag + "\n", 1)
+
+
+TITLE_POCS = (('<title data-i18n="title">', "AI Fur Good v5.6 offline shelter workflow", "</title>"),
+              ('<TITLE data-i18n="title">', "AI Fur Good v5.6 offline shelter workflow", "</TITLE>"),
+              ('<title data-i18n="title">', "", "</title>"))
+
+
+class Delta4Tests(unittest.TestCase):
+    """Regressions for every Delta-3 blind review proof of concept (D3-I-1..I-3) and the nits D3-N-1/D3-N-2."""
+
+    # D3-I-1: the title body is RCDATA, so a CSP meta inside it is title text and never enforced.
+    def test_d4_i1_title_swallows_csp(self):
+        for open_tag, body, close_tag in TITLE_POCS:
+            with self.subTest(open_tag=open_tag, body=body):
+                html = title_wrapped(open_tag, body, close_tag)
+                self.assertIn("head_title", W.head_errors(html, CSP_LINE[:-1]))
+                self.assertIn("head_title", W.check_html(html, V55_HTML))
+
+    def test_d4_i1_full_gate_no_go(self):
+        for open_tag, body, close_tag in TITLE_POCS:
+            with self.subTest(open_tag=open_tag, body=body):
+                ok, out = evaluate(new=web_mutated("index.html", TXT["index.html"],
+                                                   title_wrapped(open_tag, body, close_tag)))
+                self.assertFalse(ok)
+                self.assertFalse(out["gates"]["G5_html_csp"])
+                self.assertTrue(out["gates"]["G3_manifest"])
+
+    # D3-N-1a: a stray </script> before the CSP.
+    def test_d4_n1_stray_script_end(self):
+        html = TXT["index.html"].replace(CSP_LINE, "</script>\n" + CSP_LINE, 1)
+        self.assertIn("head_script", W.head_errors(html, CSP_LINE[:-1]))
+        ok, out = evaluate(new=web_mutated("index.html", CSP_LINE, "</script>\n" + CSP_LINE))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G5_html_csp"])
+
+    # D3-I-2: calc() cancellation inside max()/minmax(), a negative track and the CSS Values 4 units.
+    def test_d4_i2_grid_cancellation(self):
+        for d in GRID_POCS + ("width: calc(336px - 0px;", "width: 336px);", "width: (336px;"):
+            with self.subTest(decl=d):
+                errs, wide = W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n")
+                self.assertIn("width_over_limit", errs)
+                self.assertTrue(wide)
+
+    def test_d4_i2_value_reasons(self):
+        self.assertIn("negative_bound_arg", W.css_value_errors("width", "max(336px, calc(0px - 336px))"))
+        self.assertIn("px_sum", W.css_value_errors("grid-template-columns", "calc(0px - 336px) 336px 336px"))
+        self.assertIn("bounded_track", W.css_value_errors("grid-template-columns", "min(100%, 300px) 0px"))
+        self.assertIn("paren", W.css_value_errors("width", "calc(336px - 0px"))
+        self.assertIn("paren", W.css_value_errors("width", "336px)"))
+        for d in ("calc(100% - 10px)", "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", "max(10px, 20px)",
+                  "min(100%, 300px)", "calc(100% - 336px) 0"):
+            with self.subTest(value=d):
+                self.assertEqual(W.css_value_errors("grid-template-columns", d), [])
+
+    def test_d4_i2_values4_units(self):
+        for d in UNIT_POCS:
+            with self.subTest(decl=d):
+                errs, wide = W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n")
+                self.assertIn("width_over_limit", errs)
+                self.assertTrue(wide)
+        for u in ("svi", "lvi", "dvi", "svb", "lvb", "dvb", "svmin", "lvmin", "dvmin", "svmax", "lvmax", "dvmax",
+                  "rcap", "ric", "rch", "rex"):
+            with self.subTest(unit=u):
+                self.assertIn(u, W.CSS_UNIT_PX)
+                self.assertEqual(W._CSS_NUM_RE.match("1" + u).group(2), u)
+
+    def test_d4_i2_full_gate_no_go(self):
+        for d in (GRID_POCS[0], "padding-left: 200dvi;"):
+            with self.subTest(decl=d):
+                ok, out = evaluate(new=web_mutated("app.css", "body {", "body {\n  " + d))
+                self.assertFalse(ok)
+                self.assertFalse(out["gates"]["G6_css_360px_44px"])
+
+    # D3-I-3: a method on self (this === self when called) and the keyword this in code.
+    def test_d4_i3_self_method_this(self):
+        for name in W.JS_SCANNED:
+            with self.subTest(name=name):
+                errs = W.check_lazy(js_insert(name, METHOD_THIS + ALIAS_TAIL))
+                self.assertIn("global_alias_" + name, errs)
+                self.assertIn("this_" + name, errs)
+                self.assertIn("global_alias_" + name, W.check_lazy(js_insert(name, "self.V56_G();")))
+
+    def test_d4_i3_top_level_this(self):
+        for name in W.JS_SCANNED:
+            with self.subTest(name=name):
+                errs = W.check_lazy(js_with(name, JS[name], "var _g = this" + ALIAS_TAIL + "\n" + JS[name]))
+                self.assertIn("this_" + name, errs)
+        for extra in ("var _g = this\n  device = 1;", "var _g = this;", 'var s = "this devices";', "x(this);"):
+            with self.subTest(extra=extra):
+                self.assertIn("this_core.js", W.check_lazy(js_insert("core.js", extra)))
+
+    def test_d4_i3_full_gate_no_go(self):
+        for name in W.JS_SCANNED:
+            for extra in (METHOD_THIS + ";", "var _g = this;"):
+                with self.subTest(name=name, extra=extra):
+                    ok, out = evaluate(new=web_mutated(name, ANCHOR[name], extra + "\n  " + ANCHOR[name]))
+                    self.assertFalse(ok)
+                    self.assertFalse(out["gates"]["G8_lazy_loader"])
+
+    # D3-N-2: delete Object.x / Array.x (also across an ASI line break).
+    def test_d4_n2_delete_global_member(self):
+        for extra in ("delete Object.freeze", "delete Object.freeze;", "delete\n  Array.isArray;", "delete Object;"):
+            with self.subTest(extra=extra):
+                self.assertIn("global_shadow_core.js", W.check_lazy(js_insert("core.js", extra)))
+
+    def test_d4_real_pins_clean(self):
+        for n in W.JS_SCANNED:
+            for v in W.case_code_views(JS[n]):
+                with self.subTest(name=n):
+                    self.assertEqual(W.this_uses(v), (W.THIS_USES[n], 0))
+                    self.assertEqual(W.ident_uses(v, W._SELF_ID_RE, tuple(W.SELF_USES[n])), (W.SELF_USES[n], 0))
+        self.assertEqual(sum(W.THIS_USES["core.js"].values()), 8)
+        self.assertEqual([sum(W.SELF_USES[n].values()) for n in W.JS_SCANNED], [14, 1, 1])
+        self.assertEqual(W.head_errors(TXT["index.html"], CSP_LINE[:-1]), [])
+
+    def test_d4_bench_registry(self):
+        cases = W.bench_cases()
+        for name in ("v56_ident_this", "v56_ident_self_exact", "v56_global_delete", "v56_head_title",
+                     "v56_css_value_bound", "v56_css_px_over_units4"):
+            with self.subTest(case=name):
+                self.assertIn(name, cases)
+                self.assertGreaterEqual(len(cases[name][1]), V.KIB72)
+
+
 class PerfAndSourceTests(unittest.TestCase):
     def test_72kib_probes_under_25ms(self):
         cases = W.bench_cases()
