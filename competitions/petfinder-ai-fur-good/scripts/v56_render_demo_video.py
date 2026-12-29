@@ -36,6 +36,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -102,6 +103,7 @@ KOKORO_MISSING = "KOKORO_MISSING_FAIL_CLOSED"
 VERDICT_GO = "V56_PACK_GO"
 VERDICT_NO_MP4 = "V56_PACK_HOLD_NO_MP4"
 VERDICT_HOLD = "V56_PACK_HOLD"
+VERDICT_GO_LISTEN = "V56_PACK_GO_PENDING_OWNER_LISTEN"
 FONT_SANS = "/System/Library/Fonts/HelveticaNeue.ttc"
 FONT_DISPLAY = "/System/Library/Fonts/Avenir Next.ttc"
 FILTER_ALLOW = frozenset(("scale", "format", "aresample", "adelay", "apad", "loudnorm", "ebur128", "volume",
@@ -112,11 +114,30 @@ _COMMERCIAL = tuple("".join(p) for p in (
     ("xian", "yu"), ("gum", "road"), ("pay", "pal"), ("stri", "pe.com"), ("tao", "bao"), ("bri", "x-"),
     ("api", "fy"), ("mcp", "ize"),
 ))
-# A number followed by a time unit, or a clock reading: the content must never claim a phone timing.
-_TIMING_RE = re.compile(r"(?<![A-Za-z0-9.,])[0-9]+(?:[.,][0-9]+)*\s?(?:ms|msec|s|sec|secs|second|seconds|min|mins|"
-                        r"minute|minutes|h|hr|hrs|hour|hours)(?![A-Za-z0-9])", re.IGNORECASE)
+FILTER_FLAG_PREFIXES = ("-filter:", "-vf:", "-af:", "-filter_complex:", "-lavfi:")
+# A number (also a leading decimal such as .5) followed by a time unit, or a clock reading: the content must never
+# claim a phone timing. The text is NFKC-normalised and stripped of zero-width/format characters first. The gap
+# between number and unit is one character class ([whitespace, hyphen, plus]*), so matching stays linear.
+_TIME_UNITS = ("ms", "msec", "msecs", "millisecond", "milliseconds", "us", "usec", "usecs", "\u03bcs",
+               "microsecond", "microseconds", "ns", "nsec", "nanosecond", "nanoseconds", "s", "sec", "secs",
+               "second", "seconds", "min", "mins", "minute", "minutes", "h", "hr", "hrs", "hour", "hours")
+_TIMING_RE = re.compile(r"(?<![A-Za-z0-9.,])(?:[0-9]+(?:[.,][0-9]+)*|\.[0-9]+)[\s+\-]*(?=[hmnsu\u03bc])(?:%s)"
+                        r"(?![A-Za-z0-9])" % "|".join(sorted(_TIME_UNITS, key=len, reverse=True)), re.IGNORECASE)
 _CLOCK_RE = re.compile(r"(?<![0-9:])[0-9]{1,2}:[0-9]{2}(?![0-9])")
 _VOICE_RE = re.compile(r"[a-z]{2}_[a-z]{1,16}")
+# Unicode format characters (category Cf, union over Unicode 13.0-15.1) plus zero-width joiners/selectors that NFKC
+# keeps; removed before the timing-claim scan so "12\u200bs" cannot hide a claim.
+_ZW_RANGES = ((0xAD, 0xAD), (0x34F, 0x34F), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F),
+              (0x890, 0x891), (0x8E2, 0x8E2), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+              (0x2060, 0x2064), (0x2066, 0x206F), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB),
+              (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+              (0xE0001, 0xE0001), (0xE0020, 0xE007F), (0xE0100, 0xE01EF))
+_ZW_RE = re.compile("[%s]" % "".join("\\U%08x-\\U%08x" % ab for ab in _ZW_RANGES))
+# Linear C-engine email counter with exactly the semantics of the frozen v5.2.1 email_count(): one local-part
+# character consumed before '@' (so a match never starts inside the previous one), a first domain label of at most
+# 63 characters that must be followed by '.', then 1..8 '.label' groups of at most 63 characters each.
+_EMAIL_FAST_RE = re.compile(r"[A-Za-z0-9._%+\-]@[A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63}){1,8}")
+_NON_ASCII_RE = re.compile(r"[^\t\n\r\x20-\x7e]")
 
 # (id, start_ms, end_ms, chapter, narration, on-screen bullets, caption label or None)
 SHOTS = (
@@ -196,8 +217,16 @@ SHOTS = (
 
 # ------------------------------------------------------------------------------------------- plan
 
+def _is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
 def wrap(text, width=MAX_LINE):
     """Greedy word wrap by characters; a word longer than width stays on its own line (caught by the checks)."""
+    if not isinstance(text, str):
+        raise RenderFail("wrap: text must be a string")
+    if not _is_int(width) or width < 1:
+        raise RenderFail("wrap: width must be a positive integer")
     lines, cur = [], ""
     for w in text.split():
         t = (cur + " " + w).strip()
@@ -270,10 +299,24 @@ def slide_texts(slot):
         [FOOTER_TEXT]
 
 
-def timing_claims(text):
+def claim_view(text):
+    """The text the timing-claim scan sees: NFKC-normalised (fullwidth digits become ASCII) with zero-width and
+    format characters removed. Capped at MAX_CLAIM_TEXT characters before and after normalisation."""
+    if not isinstance(text, str):
+        raise RenderFail("timing-claim scan needs a string")
     if len(text) > MAX_CLAIM_TEXT:
         raise RenderFail("text for the timing-claim scan exceeds %d characters" % MAX_CLAIM_TEXT)
-    return [m.group(0) for m in _TIMING_RE.finditer(text)] + [m.group(0) for m in _CLOCK_RE.finditer(text)]
+    if text.isascii():
+        return text
+    view = _ZW_RE.sub("", unicodedata.normalize("NFKC", _ZW_RE.sub("", text)))
+    if len(view) > MAX_CLAIM_TEXT:
+        raise RenderFail("normalised text for the timing-claim scan exceeds %d characters" % MAX_CLAIM_TEXT)
+    return view
+
+
+def timing_claims(text):
+    view = claim_view(text)
+    return [m.group(0) for m in _TIMING_RE.finditer(view)] + [m.group(0) for m in _CLOCK_RE.finditer(view)]
 
 
 def script_text(plan):
@@ -295,25 +338,59 @@ def cue_text(plan):
     return "\n".join(ln for _, _, lines, _ in plan["cues"] for ln in lines)
 
 
-def validate_plan(plan):
-    """List of problems (empty when the plan is sound). Pure stdlib, no I/O."""
+def _plan_shape(plan):
+    """Structural problems of a plan object (types and keys only); empty when every later check can index safely."""
+    if not isinstance(plan, dict):
+        return ["plan is not an object"]
+    slots, cues = plan.get("slots"), plan.get("cues")
+    if not isinstance(slots, (list, tuple)) or not isinstance(cues, (list, tuple)):
+        return ["plan lacks slots or cues lists"]
     bad = []
+    for k, s in enumerate(slots, 1):
+        ok = isinstance(s, dict) and isinstance(s.get("id"), str) and _is_int(s.get("start_ms")) and \
+            _is_int(s.get("end_ms")) and isinstance(s.get("chapter"), str) and \
+            isinstance(s.get("narration"), str) and isinstance(s.get("onscreen"), (list, tuple)) and \
+            all(isinstance(x, str) for x in s["onscreen"]) and (s.get("label") is None or isinstance(s["label"], str))
+        if not ok:
+            bad.append("slot %d malformed" % k)
+    for k, c in enumerate(cues, 1):
+        ok = isinstance(c, (list, tuple)) and len(c) == 4 and _is_int(c[0]) and _is_int(c[1]) and \
+            isinstance(c[2], (list, tuple)) and all(isinstance(x, str) for x in c[2]) and isinstance(c[3], str)
+        if not ok:
+            bad.append("cue %d malformed" % k)
+    return bad[:8]
+
+
+def validate_plan(plan):
+    """List of problems (empty when the plan is sound). Pure stdlib, no I/O. A malformed plan object yields a
+    structural problem list instead of an exception."""
+    bad = _plan_shape(plan)
+    if bad:
+        return bad
     slots = plan["slots"]
     if len(slots) != 13:
         bad.append("expected 13 shots, got %d" % len(slots))
     t = 0
-    for s in slots:
+    windows = {}
+    for idx, s in enumerate(slots, 1):
+        sid = s["id"][:16]
+        if s["id"] != "S%02d" % idx:
+            bad.append("slot %d id %r is not S%02d" % (idx, sid, idx))
+        if s["id"] in windows:
+            bad.append("slot id %r repeated" % sid)
+        windows.setdefault(s["id"], (s["start_ms"], s["end_ms"]))
         if s["start_ms"] != t or s["end_ms"] <= s["start_ms"]:
-            bad.append("%s not contiguous" % s["id"])
+            bad.append("%s not contiguous" % sid)
         if (s["start_ms"] * FPS) % 1000 or (s["end_ms"] * FPS) % 1000:
-            bad.append("%s bound not on a frame" % s["id"])
+            bad.append("%s bound not on a frame" % sid)
         t = s["end_ms"]
-        if not s["narration"].isascii() or not all(x.isascii() for x in s["onscreen"]):
-            bad.append("%s text is not ASCII" % s["id"])
+        texts = [s["id"], s["chapter"], s["narration"]] + list(s["onscreen"]) + ([s["label"]] if s["label"] else [])
+        if not all(x.isascii() for x in texts):
+            bad.append("%s text is not ASCII" % sid)
         try:
             R.spoken_text(s["narration"])
-        except RenderFail as e:
-            bad.append("%s spoken form: %s" % (s["id"], str(e)[:80]))
+        except (RenderFail, ValueError) as e:
+            bad.append("%s spoken form: %s" % (sid, str(e)[:80]))
     if t != TOTAL_MS or t > HARD_CAP_MS:
         bad.append("total %d ms (expect %d, cap %d)" % (t, TOTAL_MS, HARD_CAP_MS))
     prev = 0
@@ -322,14 +399,24 @@ def validate_plan(plan):
             bad.append("cue at %d ms not contiguous" % a)
         prev = b
         if not 1 <= len(lines) <= MAX_LINES or any(len(x) > MAX_LINE or not x.strip() for x in lines):
-            bad.append("%s cue exceeds %d lines of %d chars" % (sid, MAX_LINES, MAX_LINE))
+            bad.append("%s cue exceeds %d lines of %d chars" % (sid[:16], MAX_LINES, MAX_LINE))
+        if not sid.isascii() or not all(x.isascii() for x in lines):
+            bad.append("cue at %d ms is not ASCII" % a)
+        win = windows.get(sid)
+        if win is None or not win[0] <= a < b <= win[1]:
+            bad.append("cue at %d ms is not inside slot %r" % (a, sid[:16]))
     if prev != TOTAL_MS:
         bad.append("cues end at %d ms" % prev)
-    for name, text in (("script", script_text(plan)), ("srt", cue_text(plan)), ("slides", all_slides_text(plan))):
+    for name, fn in (("script", script_text), ("srt", cue_text), ("slides", all_slides_text)):
+        text = fn(plan)
         miss = [x for x in LABELS if x not in text]
         if miss:
             bad.append("%s lacks labels %s" % (name, miss))
-        claims = timing_claims(text)
+        try:
+            claims = timing_claims(text)
+        except RenderFail as e:
+            bad.append("%s timing-claim scan: %s" % (name, str(e)[:80]))
+            continue
         if claims:
             bad.append("%s has timing claims %s" % (name, claims[:4]))
     end = [s for s in slots if s["chapter"] == "end"]
@@ -434,15 +521,41 @@ def _windows(text, by_len):
 
 def id_hits(text, ids):
     """Train-ID matches: case-sensitive, casefolded and NFKC-casefolded views."""
+    if not isinstance(text, str):
+        raise RenderFail("train-ID scan needs a string")
     if not ids:
         return None
+    if not isinstance(ids, dict) or not all(isinstance(ids.get(k), dict) for k in ("cs", "ci")):
+        raise RenderFail("train-ID table malformed")
     return {"cs": _windows(text, ids["cs"]), "ci": _windows(text.casefold(), ids["ci"]),
             "nfkc": _windows(unicodedata.normalize("NFKC", text).casefold(), ids["ci"])}
 
 
+def email_count(text):
+    """Same count as the frozen v5.2.1 email_count() (see _EMAIL_FAST_RE), in one linear C-engine pass."""
+    if not isinstance(text, str):
+        raise RenderFail("email scan needs a string")
+    return len(_EMAIL_FAST_RE.findall(text))
+
+
+def leak_hits(text, commercial=_COMMERCIAL):
+    """The frozen v5.2.1 leak_hits(text, None, commercial) row without its 'ids' key, computed with C-engine passes
+    only (emails and non-ASCII by regex, path markers on R.path_view), so 256 KiB floods stay under REDOS_MAX_MS."""
+    if not isinstance(text, str):
+        raise RenderFail("leak scan needs a string")
+    low = text.casefold()
+    view = R.path_view(low)
+    return {
+        "emails": email_count(text),
+        "home_paths": sum(view.count(m.casefold()) for m in R._HOME_MARKERS),
+        "temp_paths": sum(view.count(m.casefold()) for m in R._TEMP_MARKERS),
+        "commercial_terms": sum(low.count(t.casefold()) for t in commercial),
+        "non_ascii": len(_NON_ASCII_RE.findall(text)),
+    }
+
+
 def leak_row(text, ids):
-    row = R.leak_hits(text, None, _COMMERCIAL)
-    row.pop("ids", None)
+    row = leak_hits(text)
     hits = id_hits(text, ids)
     if hits is not None:
         row.update({"ids_cs": hits["cs"], "ids_ci": hits["ci"], "ids_nfkc": hits["nfkc"]})
@@ -461,13 +574,46 @@ def sha256_hex(data):
 
 
 def tmp_root():
+    """An explicit $TMPDIR when it resolves to an existing writable directory, else the macOS temp root, else the
+    platform temp dir."""
+    env = os.environ.get("TMPDIR")
+    if env:
+        real = os.path.realpath(env)
+        if os.path.isabs(real) and os.path.isdir(real) and os.access(real, os.W_OK | os.X_OK):
+            return real
     return TMP_ROOT_MAC if os.path.isdir(TMP_ROOT_MAC) else tempfile.gettempdir()
+
+
+def png_end(data):
+    """Byte offset just past the IEND chunk of a PNG that R.png_info() accepted."""
+    i, n = 8, len(data)
+    while i + 12 <= n:
+        ln = int.from_bytes(data[i:i + 4], "big")
+        typ = data[i + 4:i + 8]
+        i += 12 + ln
+        if typ == b"IEND":
+            return i
+    raise RenderFail("PNG lacks IEND")
+
+
+def png_info_strict(data):
+    """R.png_info() plus N-2: zero bytes may follow the IEND chunk (no hidden trailing chunks or payload)."""
+    if not isinstance(data, (bytes, bytearray)):
+        raise RenderFail("PNG data must be bytes")
+    data = bytes(data)
+    info = R.png_info(data)
+    end = png_end(data)
+    if end != len(data):
+        raise RenderFail("PNG has %d trailing bytes after IEND" % (len(data) - end))
+    return info
 
 
 # ------------------------------------------------------------------------------------------- ffmpeg guards
 
 def filter_names(graph):
     """Filter names of an ffmpeg filter graph string (labels in [..] and instance names after @ removed)."""
+    if not isinstance(graph, str):
+        raise RenderFail("ffmpeg filter graph must be a string")
     if len(graph) > MAX_FFMPEG_ARG:
         raise RenderFail("ffmpeg filter graph longer than %d characters" % MAX_FFMPEG_ARG)
     names = []
@@ -487,20 +633,33 @@ def filter_names(graph):
 
 def guard_ffmpeg(argv):
     """Refuse an ffmpeg argv whose filter graphs name any filter outside FILTER_ALLOW (also the frozen v5.2.1 text
-    filter guard), or whose lavfi input is not an allowed source. Every argument is capped at MAX_FFMPEG_ARG."""
-    if any(len(str(x)) > MAX_FFMPEG_ARG for x in argv):
-        raise RenderFail("ffmpeg argument longer than %d characters" % MAX_FFMPEG_ARG)
-    R.guard_filters(argv)
+    filter guard), or whose lavfi input is not an allowed source. Every argument is capped at MAX_FFMPEG_ARG.
+    Any filter flag form (-vf, -af, -filter, -filter:<spec>, -filter_complex, -lavfi) is inspected; options that
+    load a file (any '-..._script..' option, or the ffmpeg 7 '-/option' form) are refused outright."""
+    if not isinstance(argv, (list, tuple)) or not argv:
+        raise RenderFail("ffmpeg argv must be a non-empty list")
+    args = []
+    for x in argv:
+        if isinstance(x, bool) or not isinstance(x, (str, int, os.PathLike)):
+            raise RenderFail("ffmpeg argument of type %s" % type(x).__name__)
+        s = os.fspath(x) if isinstance(x, os.PathLike) else str(x)
+        if not isinstance(s, str):
+            raise RenderFail("ffmpeg argument must be text")
+        if len(s) > MAX_FFMPEG_ARG:
+            raise RenderFail("ffmpeg argument longer than %d characters" % MAX_FFMPEG_ARG)
+        args.append(s)
+    R.guard_filters(args)
     lavfi = False
-    args = [str(x) for x in argv]
     for i, a in enumerate(args):
         if any(ord(c) < 32 or ord(c) == 127 for c in a):
             raise RenderFail("ffmpeg argument has control characters")
+        if a.startswith("-/") or (a.startswith("-") and "_script" in a):
+            raise RenderFail("ffmpeg option loads a file: %s" % a[:40])
         graph = None
         nxt = args[i + 1] if i + 1 < len(args) else None
         if a == "-f" and nxt == "lavfi":
             lavfi = True
-        elif a in FILTER_FLAGS:
+        elif a in FILTER_FLAGS or a == "-filter" or a.startswith(FILTER_FLAG_PREFIXES):
             if nxt is None:
                 raise RenderFail("ffmpeg %s without a filter graph" % a)
             graph = nxt
@@ -531,15 +690,46 @@ class Tools(R.Tools):
 
 # ------------------------------------------------------------------------------------------- Kokoro preflight
 
-def kokoro_preflight(model_dir, find_spec=None):
-    """{'status', 'missing', 'model_sha256'} without importing the heavy packages. Missing entries name the exact
-    file (relative to --kokoro-model-dir) or Python package; nothing is downloaded."""
+def real_dir(path, flag):
+    """An existing real directory (R.strict_model_dir rules, then lstat must be S_ISDIR: no file, no symlink)."""
+    p = R.strict_model_dir(path, flag)
+    try:
+        st = os.lstat(p)
+    except OSError:
+        raise Unsafe("%s does not exist" % flag) from None
+    if not stat.S_ISDIR(st.st_mode):
+        raise Unsafe("%s must be an existing real directory" % flag)
+    return p
+
+
+def sha256_nofollow(path):
+    """SHA-256 of a regular file opened with O_NOFOLLOW (OSError on a symlink, unreadable or special file)."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError("not a regular file")
+        h = hashlib.sha256()
+        while True:
+            b = f.read(1 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def kokoro_preflight(model_dir, find_spec=None, voice=None):
+    """{'status', 'missing', 'model_sha256', 'voice', ...} without importing the heavy packages. Missing entries name
+    the exact file (relative to --kokoro-model-dir) or Python package; nothing is downloaded. model_dir is None or an
+    existing real directory (Unsafe otherwise); voice is None (the pinned v5.2.1 voice) or a plain voice name."""
     find_spec = find_spec or importlib.util.find_spec
+    if voice is not None and (not isinstance(voice, str) or not _VOICE_RE.fullmatch(voice)):
+        raise Unsafe("--voice must be a plain Kokoro voice name")
     missing = []
     hashes = {}
-    if not model_dir:
+    if model_dir is None:
         missing.append("--kokoro-model-dir not given")
     else:
+        model_dir = real_dir(model_dir, "--kokoro-model-dir")
         for name, want in R.KOKORO_FILES:
             p = os.path.join(model_dir, name)
             try:
@@ -550,7 +740,11 @@ def kokoro_preflight(model_dir, find_spec=None):
             if not stat.S_ISREG(st.st_mode):
                 missing.append("model file %s is not a regular file" % name)
                 continue
-            h = R._sha256_file(p)
+            try:
+                h = sha256_nofollow(p)
+            except OSError:
+                missing.append("model file %s is unreadable" % name)
+                continue
             if h != want:
                 missing.append("model file %s sha256 %s != pinned %s" % (name, h[:12], want[:12]))
             else:
@@ -566,7 +760,7 @@ def kokoro_preflight(model_dir, find_spec=None):
     if gpl:
         missing.append("GPL TTS front end present: %s" % ",".join(gpl))
     return {"status": KOKORO_READY if not missing else KOKORO_MISSING, "missing": missing,
-            "model_sha256": hashes, "voice": R.KOKORO_VOICE, "engine": R.KOKORO_ENGINE,
+            "model_sha256": hashes, "voice": voice or R.KOKORO_VOICE, "engine": R.KOKORO_ENGINE,
             "license": R.KOKORO_LICENSE}
 
 
@@ -778,13 +972,53 @@ def encode_video(tools, plan, audio, out_mp4, work):
             "caption_backend": "pillow_burn_in"}
 
 
+def _scalar(x):
+    """A JSON-safe copy of one ffprobe field for the QA summary (non-finite floats and containers neutralised)."""
+    if x is None or isinstance(x, (str, bool)) or _is_int(x):
+        return x
+    if isinstance(x, float):
+        return x if math.isfinite(x) else None
+    return "<%s>" % type(x).__name__
+
+
+def _tags(blob):
+    tags = blob.get("tags")
+    if tags is None:
+        return {}
+    if not isinstance(tags, dict):
+        raise RenderFail("ffprobe tags must be an object")
+    return tags
+
+
+def probe_duration(fmt):
+    """format.duration as a finite float, or -1.0 (bool, non-numeric, NaN, +-Infinity and overflow all refused)."""
+    raw = fmt.get("duration")
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        return -1.0
+    try:
+        dur = float(raw)
+    except (ValueError, OverflowError):
+        return -1.0
+    return dur if math.isfinite(dur) else -1.0
+
+
 def check_probe(probe):
+    """Checks on ffprobe -show_format -show_streams JSON. Returns (checks, summary); RenderFail on a malformed
+    probe object. The summary is always strict-JSON serialisable (no NaN/Infinity)."""
     checks = []
 
     def add(name, ok, detail):
         checks.append({"check": name, "status": "pass" if ok else "fail", "detail": detail})
-    streams = probe.get("streams") or []
-    fmt = probe.get("format") or {}
+    if not isinstance(probe, dict):
+        raise RenderFail("ffprobe output is not an object")
+    streams = probe.get("streams")
+    streams = [] if streams is None else streams
+    fmt = probe.get("format")
+    fmt = {} if fmt is None else fmt
+    if not isinstance(streams, list) or not all(isinstance(s, dict) for s in streams):
+        raise RenderFail("ffprobe streams must be a list of objects")
+    if not isinstance(fmt, dict):
+        raise RenderFail("ffprobe format must be an object")
     v = [s for s in streams if s.get("codec_type") == "video"]
     a = [s for s in streams if s.get("codec_type") == "audio"]
     add("stream_count", len(v) == 1 and len(a) == 1 and len(streams) == 2,
@@ -792,34 +1026,33 @@ def check_probe(probe):
     summary = {}
     if v:
         v = v[0]
-        summary["video"] = {k: v.get(k) for k in ("codec_name", "profile", "pix_fmt", "width", "height",
-                                                   "r_frame_rate", "nb_frames")}
+        summary["video"] = {k: _scalar(v.get(k)) for k in ("codec_name", "profile", "pix_fmt", "width", "height",
+                                                            "r_frame_rate", "avg_frame_rate", "nb_frames")}
         add("video_codec", v.get("codec_name") == "h264" and v.get("profile") == "High",
             "%s %s" % (v.get("codec_name"), v.get("profile")))
         add("video_size", (v.get("width"), v.get("height")) == (WIDTH, HEIGHT),
             "%sx%s" % (v.get("width"), v.get("height")))
         add("video_pix_fmt", v.get("pix_fmt") == "yuv420p", str(v.get("pix_fmt")))
-        add("video_fps", v.get("r_frame_rate") == "30/1", str(v.get("r_frame_rate")))
-        nb = str(v.get("nb_frames"))
-        add("video_frames", nb.isdigit() and int(nb) == TOTAL_MS * FPS // 1000,
-            "%s frames (expect %d)" % (nb, TOTAL_MS * FPS // 1000))
+        add("video_fps", v.get("r_frame_rate") == "30/1" and v.get("avg_frame_rate") == "30/1",
+            "%s / %s" % (str(v.get("r_frame_rate"))[:16], str(v.get("avg_frame_rate"))[:16]))
+        nb = v.get("nb_frames")
+        nb = str(nb) if isinstance(nb, str) or _is_int(nb) else ""
+        add("video_frames", 0 < len(nb) <= 12 and nb.isascii() and nb.isdigit() and
+            int(nb) == TOTAL_MS * FPS // 1000, "%s frames (expect %d)" % (nb[:16], TOTAL_MS * FPS // 1000))
     if a:
         a = a[0]
-        summary["audio"] = {k: a.get(k) for k in ("codec_name", "profile", "sample_rate", "channels")}
+        summary["audio"] = {k: _scalar(a.get(k)) for k in ("codec_name", "profile", "sample_rate", "channels")}
         add("audio_codec", a.get("codec_name") == "aac" and a.get("profile") == "LC",
             "%s %s" % (a.get("codec_name"), a.get("profile")))
         add("audio_format", str(a.get("sample_rate")) == str(SAMPLE_RATE) and a.get("channels") == 2,
             "%s Hz, %s ch" % (a.get("sample_rate"), a.get("channels")))
-    try:
-        dur = float(fmt.get("duration"))
-    except (TypeError, ValueError):
-        dur = -1.0
+    dur = probe_duration(fmt)
     summary["duration_s"] = dur
     add("duration", abs(dur - TOTAL_MS / 1000.0) <= DUR_TOL and dur <= HARD_CAP_MS / 1000.0,
         "%.3f s (target %.1f +/- %.1f, hard cap %.1f)" % (dur, TOTAL_MS / 1000.0, DUR_TOL, HARD_CAP_MS / 1000.0))
-    extra = sorted(k for k in (fmt.get("tags") or {}) if k not in R.FORMAT_TAGS_OK)
+    extra = sorted(str(k)[:40] for k in _tags(fmt) if k not in R.FORMAT_TAGS_OK)
     for s in streams:
-        extra += sorted("%s:%s" % (s.get("codec_type"), k) for k in (s.get("tags") or {})
+        extra += sorted("%s:%s" % (str(s.get("codec_type"))[:16], str(k)[:40]) for k in _tags(s)
                         if k not in R.STREAM_TAGS_OK)
     add("metadata_stripped", not extra, "unexpected tags: %s" % extra if extra else "only container/codec tags")
     return checks, summary
@@ -866,6 +1099,9 @@ def mp4_qa(tools, mp4):
 # ------------------------------------------------------------------------------------------- pack
 
 def plan_report(plan, ids):
+    shape = _plan_shape(plan)
+    if shape or not isinstance(plan.get("srt"), str):
+        raise RenderFail("plan malformed: " + "; ".join(shape[:4] or ["srt is not a string"]))
     bad = validate_plan(plan)
     surfaces = {"script": script_text(plan), "srt": plan["srt"], "slides": all_slides_text(plan)}
     leaks = {k: leak_row(v, ids) for k, v in surfaces.items()}
@@ -880,6 +1116,28 @@ def plan_report(plan, ids):
     }
 
 
+def pack_verdict(checks, kokoro_status, asr_status=None):
+    """(verdict, counts). HOLD when any check failed or any check other than 'mp4' did not run (e.g. the train-ID
+    scan without --train-csv); HOLD_NO_MP4 when only the Kokoro render is missing; GO only with an ASR pass;
+    GO_PENDING_OWNER_LISTEN when the MP4 and every check passed but no ASR round trip passed (--asr-python omitted
+    or the helper could not run), matching the v5.2.1 UPLOAD_READY_PENDING_OWNER_LISTEN gate."""
+    if not isinstance(checks, (list, tuple)) or not all(
+            isinstance(c, dict) and isinstance(c.get("check"), str) and c.get("status") in ("pass", "fail", "not_run")
+            for c in checks):
+        raise RenderFail("checks malformed")
+    counts = {k: sum(1 for c in checks if c["status"] == k) for k in ("pass", "fail", "not_run")}
+    other_not_run = [c for c in checks if c["status"] == "not_run" and c["check"] != "mp4"]
+    if counts["fail"] or other_not_run:
+        return VERDICT_HOLD, counts
+    if kokoro_status != KOKORO_READY:
+        return VERDICT_NO_MP4, counts
+    if counts["not_run"]:
+        return VERDICT_HOLD, counts
+    if asr_status != R.ASR_PASS:
+        return VERDICT_GO_LISTEN, counts
+    return VERDICT_GO, counts
+
+
 def label_presence(plan, qa_text):
     surf = {"script": script_text(plan), "srt": plan["srt"], "slides": all_slides_text(plan), "qa": qa_text}
     return {lab: {k: lab in v for k, v in surf.items()} for lab in LABELS}
@@ -891,7 +1149,7 @@ def build_pack(out_dir, ids, model_dir=None, voice=None, asr_python=None, asr_mo
     if rep["problems"]:
         raise RenderFail("plan: " + "; ".join(rep["problems"][:4]))
     slides = Slides()
-    kok = kokoro_preflight(model_dir)
+    kok = kokoro_preflight(model_dir, voice=voice)
     tools = Tools() if kok["status"] == KOKORO_READY else None
     if not os.path.isdir(out_dir):
         os.mkdir(out_dir, 0o755)
@@ -904,7 +1162,7 @@ def build_pack(out_dir, ids, model_dir=None, voice=None, asr_python=None, asr_mo
         write_new(os.path.join(out_dir, OUT_SRT), plan["srt"].encode("ascii"))
         png = slides.contact_sheet(plan)
         write_new(os.path.join(out_dir, OUT_SHEET), png)
-        w, h, ptexts = R.png_info(png)
+        w, h, ptexts = png_info_strict(png)
         add("contact_sheet", (w, h) == (TILE_W * SHEET_COLS, TILE_H * SHEET_ROWS) and not ptexts,
             "%dx%d, %d tiles, %d text chunks" % (w, h, len(plan["slots"]), len(ptexts)))
         add("plan", not rep["problems"], "13 shots, %d cues, %.1f s" % (len(plan["cues"]), TOTAL_MS / 1000.0))
@@ -958,7 +1216,7 @@ def build_pack(out_dir, ids, model_dir=None, voice=None, asr_python=None, asr_mo
                 qa["artifacts"][name] = {"bytes": len(data), "sha256": sha256_hex(data)}
         leak_rows = {k: leak_row(v, ids) for k, v in surfaces.items()}
         qa["checks"] = checks
-        draft = json.dumps(qa, sort_keys=True, indent=1, ensure_ascii=True)
+        draft = json.dumps(qa, sort_keys=True, indent=1, ensure_ascii=True, allow_nan=False)
         leak_rows["qa_json"] = leak_row(draft, ids)
         qa["leak_scan"] = leak_rows
         nleak = sum(v for row in leak_rows.values() for v in row.values())
@@ -969,17 +1227,8 @@ def build_pack(out_dir, ids, model_dir=None, voice=None, asr_python=None, asr_mo
         pres = label_presence(plan, draft)
         qa["label_presence"] = pres
         add("honesty_labels", all(all(v.values()) for v in pres.values()), "4 labels x 4 surfaces")
-        counts = {k: sum(1 for c in checks if c["status"] == k) for k in ("pass", "fail", "not_run")}
-        qa["counts"] = counts
-        if counts["fail"]:
-            qa["verdict"] = VERDICT_HOLD
-        elif kok["status"] != KOKORO_READY:
-            qa["verdict"] = VERDICT_NO_MP4
-        elif counts["not_run"]:
-            qa["verdict"] = VERDICT_HOLD
-        else:
-            qa["verdict"] = VERDICT_GO
-        text = json.dumps(qa, sort_keys=True, indent=1, ensure_ascii=True) + "\n"
+        qa["verdict"], qa["counts"] = pack_verdict(checks, kok["status"], (qa["asr"] or {}).get("status"))
+        text = json.dumps(qa, sort_keys=True, indent=1, ensure_ascii=True, allow_nan=False) + "\n"
         final = leak_row(text, ids)
         if sum(final.values()):
             raise RenderFail("QA JSON itself would leak: %s" % final)
@@ -1024,6 +1273,21 @@ def redos_bench(size=256 * 1024):
         "wrap_long_word": lambda: wrap("a" * size),
         "wrap_many_words": lambda: wrap("ab " * (size // 3)),
         "strict_path_long": lambda: _safe(lambda: R.strict_model_dir("/" + "a/" * 2048, "--x")),
+        "timing_space_run_cap": lambda: timing_claims("1" + " " * (cap - 2) + "x"),
+        "timing_sep_mix_cap": lambda: timing_claims("1" + " -+\t" * ((cap - 2) // 4) + "x"),
+        "timing_hyphen_units_cap": lambda: timing_claims("1-secondx " * (cap // 10)),
+        "timing_leading_dot_cap": lambda: timing_claims(".5" * (cap // 2)),
+        "timing_dot_space_cap": lambda: timing_claims(". " * (cap // 2)),
+        "timing_zero_width_cap": lambda: timing_claims("1\u200b" * (cap // 2)),
+        "timing_fullwidth_cap": lambda: timing_claims("\uff11\u3000" * (cap // 2)),
+        "timing_nfkc_expand_over_cap": lambda: _safe(lambda: timing_claims("\ufdfa" * (cap // 4))),
+        "guard_ffmpeg_script_flags": lambda: _safe(lambda: guard_ffmpeg(["ffmpeg"] + ["-filter:v:0", "scale"] * (
+            size // 64) + ["-/vf", "x"])),
+        "leak_at_flood_256k": lambda: leak_row("a@" * 131072, None),
+        "leak_email_flood_256k": lambda: leak_row("a@b.cd " * (size // 7), None),
+        "leak_label_run_256k": lambda: leak_row(("a@" + "b" * 63 + ".") * (size // 66), None),
+        "leak_non_ascii_256k": lambda: leak_row("\u00e9" * size, None),
+        "leak_backslash_256k": lambda: leak_row("\\" * size, None),
     }
     out = {}
     for name, fn in probes.items():
@@ -1067,7 +1331,7 @@ def build_parser():
 
 
 def _emit(obj):
-    sys.stdout.write(json.dumps(obj, sort_keys=True) + "\n")
+    sys.stdout.write(json.dumps(obj, sort_keys=True, allow_nan=False) + "\n")
 
 
 def main(argv=None):
@@ -1079,7 +1343,7 @@ def main(argv=None):
             rep = redos_bench()
             _emit(rep)
             return 0 if rep["ok"] else 1
-        ids = load_train_ids(a.train_csv) if a.train_csv else None
+        ids = load_train_ids(a.train_csv) if a.train_csv is not None else None
         if a.cmd == "plan":
             rep = plan_report(build_plan(), ids)
             _emit(rep)
@@ -1093,13 +1357,13 @@ def main(argv=None):
             _emit(rep)
             return 0 if ids and sum(row.values()) == 0 else 1
         out_dir = check_out_dir(a.out_dir)
-        model_dir = R.strict_model_dir(a.kokoro_model_dir, "--kokoro-model-dir") if a.kokoro_model_dir else None
+        model_dir = real_dir(a.kokoro_model_dir, "--kokoro-model-dir") if a.kokoro_model_dir is not None else None
         if a.voice is not None and not _VOICE_RE.fullmatch(a.voice):
             raise Unsafe("--voice must be a plain Kokoro voice name")
-        if bool(a.asr_python) != bool(a.asr_model_dir):
+        if (a.asr_python is None) != (a.asr_model_dir is None):
             raise Unsafe("--asr-python and --asr-model-dir go together")
-        asr_python = abs_file(a.asr_python, "--asr-python") if a.asr_python else None
-        asr_model = R.strict_model_dir(a.asr_model_dir, "--asr-model-dir") if a.asr_model_dir else None
+        asr_python = abs_file(a.asr_python, "--asr-python") if a.asr_python is not None else None
+        asr_model = real_dir(a.asr_model_dir, "--asr-model-dir") if a.asr_model_dir is not None else None
         _pil()
         try:
             qa = build_pack(out_dir, ids, model_dir, a.voice, asr_python, asr_model)
@@ -1110,8 +1374,10 @@ def main(argv=None):
                "kokoro": qa["kokoro"]["status"]})
         if qa["kokoro"]["status"] != KOKORO_READY:
             sys.stderr.write("fail closed: Kokoro missing: %s\n" % "; ".join(qa["kokoro"]["missing"])[:400])
+        elif qa["verdict"] == VERDICT_GO_LISTEN:
+            sys.stderr.write("hold: no ASR round trip passed; the owner must listen end to end\n")
         return 0 if qa["verdict"] == VERDICT_GO else 1
-    except (Unsafe, OSError, UnicodeError, ValueError) as e:
+    except (Unsafe, RenderFail, OSError, UnicodeError, ValueError) as e:
         sys.stderr.write("error: %s\n" % (str(e)[:200],))
         return 2
 

@@ -26,8 +26,9 @@ Hard rules: 0 GPU, USD 0, 0 network, 0 browser, 0 uploads (no YouTube, no Kaggle
 
 If any pinned model file or any of `numpy`, `onnxruntime`, `misaki`, `num2words` is missing, `pack` still writes
 the SRT, the contact sheet, the QA JSON and SHA256SUMS, records `KOKORO_MISSING_FAIL_CLOSED` with the exact
-missing file names and packages, writes no MP4, and exits 1 (`V56_PACK_HOLD_NO_MP4`). It never downloads a model
-and never substitutes another voice (no macOS `say`, no robotic TTS).
+missing file names and packages, writes no MP4, and exits 1 (`V56_PACK_HOLD_NO_MP4` when every other check ran
+and passed; `V56_PACK_HOLD` when, for example, `--train-csv` was omitted). It never downloads a model and never
+substitutes another voice (no macOS `say`, no robotic TTS).
 
 ## 3. Commands
 
@@ -49,7 +50,10 @@ One render at a time (16 GB swap guard).
 Setting up `$T` (throwaway venvs and model files) is described in `docs/v521_render_qa_runbook.md`; that step
 needs the network once and is an owner action, not part of this renderer.
 
-Exit codes: 0 pass, 1 a check failed or the MP4 was not rendered, 2 bad input (stdout empty, one `error:` line).
+Exit codes: 0 pass (`V56_PACK_GO` only), 1 a check failed, a check did not run, the MP4 was not rendered or the
+owner listen is still pending, 2 bad input (stdout empty, one `error:` line). An explicitly empty path flag
+(`--train-csv ""`, `--kokoro-model-dir ""`, ...) is bad input, never "not given"; `--kokoro-model-dir` and
+`--asr-model-dir` must be existing real directories (a regular file or a symlink is refused).
 
 ## 4. Pack contents
 
@@ -61,25 +65,51 @@ Exit codes: 0 pass, 1 a check failed or the MP4 was not rendered, 2 bad input (s
 | `v56_render_qa.json` | always (verdict, checks, Kokoro status, leak scan, label presence) |
 | `SHA256SUMS` | always, written last over every file above |
 
-Verdicts: `V56_PACK_GO` (MP4 rendered, every check passed, train-ID scan run), `V56_PACK_HOLD_NO_MP4`
-(Kokoro missing, everything else passed), `V56_PACK_HOLD` (a check failed or did not run).
+Verdicts, in this order:
+
+1. `V56_PACK_HOLD`: a check failed, or a check other than `mp4` did not run (for example the train-ID scan when
+   `--train-csv` is omitted).
+2. `V56_PACK_HOLD_NO_MP4`: Kokoro missing (only the `mp4` step did not run), everything else passed.
+3. `V56_PACK_GO_PENDING_OWNER_LISTEN`: MP4 rendered and every check passed, but no offline ASR round trip passed
+   (`--asr-python` omitted or the helper could not run); same meaning as the v5.2.1
+   `UPLOAD_READY_PENDING_OWNER_LISTEN` gate.
+4. `V56_PACK_GO`: MP4 rendered, every check passed, train-ID scan run, ASR round trip passed.
+
+The QA JSON records the requested `--voice` under `kokoro.voice` (default `am_michael`) and is written with strict
+JSON (no `NaN`/`Infinity`; a non-finite or boolean ffprobe duration counts as -1.0 and fails the duration check).
+The contact sheet must end exactly at its PNG `IEND` chunk (no trailing bytes).
 
 ## 5. Honesty and privacy locks
 
 - The four labels `NOT_YET_RUN`, `UNMEASURED_PENDING_PILOT`, `NEEDS_NATIVE_REVIEW` and `[simulated]` appear
   verbatim in the script, the SRT, the slides and the QA JSON; the QA records presence per surface.
 - No phone timings, stopwatch readings or shelter trial numbers: a timing-claim scan (a number followed by a time
-  unit, or a clock reading) must find 0 hits in the script, captions and slides.
+  unit, or a clock reading) must find 0 hits in the script, captions and slides. The scan runs on the
+  NFKC-normalised text with zero-width/format characters removed, accepts any run of spaces, tabs, hyphens or
+  `+` between number and unit (`12  s`, `12-second`, `12+ s`), leading decimals (`.5 s`) and the units
+  ms/millisecond(s)/us/microsecond(s)/ns as well as s/min/h and their long forms.
 - The airplane-mode shot is a slide labelled `[recorded demo; real-phone check NOT_YET_RUN]`; it is not a
   measurement. Listings are `SIM-0001..SIM-0012 [simulated]`. BM and ZH copy is `NEEDS_NATIVE_REVIEW`.
 - Train IDs: all 20,588 PetFinder training identifiers are scanned case-sensitive, casefolded and
   NFKC-casefolded over the script, SRT, slides, PNG text chunks, MP4 tags and moov strings and the QA JSON.
 - Path guards: absolute `--out-dir` only, no control characters, no `.`/`..`, no symlinked leaf or parent,
   outside every git checkout, new or empty; outputs are created with `O_EXCL | O_NOFOLLOW`; inputs are read with
-  `O_NOFOLLOW`. ffmpeg filter graphs must use only allowlisted filter names (no text, movie or command filters).
-- Scratch work lives in a private temp dir with prefix `i709.` and is removed on exit.
+  `O_NOFOLLOW` (Kokoro model files too; an unreadable model file is reported as missing, not a crash). ffmpeg
+  filter graphs must use only allowlisted filter names (no text, movie or command filters); every filter flag
+  form is inspected (`-vf`, `-af`, `-filter`, `-filter:<stream spec>`, `-filter_complex`, `-lavfi`), and options
+  that load a file (`-filter_script*`, `-filter_complex_script`, any `-..._script` option, the ffmpeg 7 `-/option`
+  form) are refused outright.
+- Scratch work lives in a private temp dir with prefix `i709.` and is removed on exit. It is created under an
+  explicit `$TMPDIR` when that resolves to an existing writable directory, else under the macOS temp root.
+- Leak scan: emails are counted by one linear regex pass with the same result as the frozen v5.2.1 counter, so
+  a 256 KiB `a@a@...` flood stays under 25.0 ms (`leak_at_flood_256k` in `redos-bench`).
+
+Known, deferred (N-3): cue 33 (`runs.`, 313 ms) is a short single-word cue from the greedy 2-line wrap of S12. The
+S12 text is left unchanged so the existing offline pack stays byte-identical; rebalance it when the MP4 is
+regenerated with Kokoro.
 
 ## 6. Before any upload (owner)
 
-The pack is not an upload. Before a video link goes into the Writeup: render with Kokoro, get `V56_PACK_GO`,
-listen once end to end, and pass a cross-model blind review of this delta and the MP4.
+The pack is not an upload. Before a video link goes into the Writeup: render with Kokoro, get `V56_PACK_GO` (or
+`V56_PACK_GO_PENDING_OWNER_LISTEN` when no ASR helper is available), listen once end to end, and pass a
+cross-model blind review of this delta and the MP4.

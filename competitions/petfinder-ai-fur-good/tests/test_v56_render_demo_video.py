@@ -12,12 +12,16 @@ import importlib.util
 import io
 import json
 import os
+import random
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -304,7 +308,8 @@ class ProbeTests(unittest.TestCase):
     def probe(self, dur="174.500000", tags=None):
         return {"format": {"duration": dur, "tags": tags or {"major_brand": "isom"}},
                 "streams": [{"codec_type": "video", "codec_name": "h264", "profile": "High", "pix_fmt": "yuv420p",
-                             "width": 1920, "height": 1080, "r_frame_rate": "30/1", "nb_frames": "5235"},
+                             "width": 1920, "height": 1080, "r_frame_rate": "30/1", "avg_frame_rate": "30/1",
+                             "nb_frames": "5235"},
                             {"codec_type": "audio", "codec_name": "aac", "profile": "LC", "sample_rate": "48000",
                              "channels": 2}]}
 
@@ -406,6 +411,277 @@ class HygieneTests(unittest.TestCase):
         self.assertLessEqual(max(len(x) for x in text.split("\n")), 120)
         for lab in M.LABELS:
             self.assertIn(lab, text)
+
+
+def png_bytes(w=1920, h=1080, tail=b""):
+    """A structurally valid PNG (IHDR, empty IDAT, IEND) plus optional trailing bytes; no Pillow needed."""
+    def chunk(typ, body):
+        return struct.pack(">I", len(body)) + typ + body + struct.pack(">I", zlib.crc32(typ + body) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(b"")) + chunk(b"IEND", b"") + tail)
+
+
+class FakeSlides:
+    PNG = png_bytes()
+
+    def contact_sheet(self, plan):
+        return self.PNG
+
+
+class FakeEngine:
+    def __init__(self, model_dir, voice):
+        self.voice = voice
+
+    def post_check(self):
+        return None
+
+    def info(self):
+        return {"voice": self.voice}
+
+
+class FakeTools:
+    def version(self):
+        return "ffmpeg fake"
+
+
+class Delta1Tests(TmpCase):
+    """Delta-1: every R0 PoC of I-1..I-8, N-1, N-2 and N-4 (blind review 129dd325b24b)."""
+
+    IDS = {"cs": {9: {"zq9zq9zq9"}}, "ci": {9: {"zq9zq9zq9"}}, "n": 1}
+
+    def pack(self, ids=None, voice=None, slides=FakeSlides, **patches):
+        out = os.path.join(self.tmp, "out%d" % len(os.listdir(self.tmp)))
+        ctx = [mock.patch.object(M, "Slides", slides)] + [mock.patch.object(*p) for p in patches.get("extra", ())]
+        with contextlib.ExitStack() as st:
+            for c in ctx:
+                st.enter_context(c)
+            return M.build_pack(out, ids, None, voice), out
+
+    # I-1
+    def test_i1_filter_and_script_flags_refused(self):
+        for argv in (["ffmpeg", "-filter:v:0", "movie=x.mp4"], ["ffmpeg", "-filter:a:0", "amovie=x.wav"],
+                     ["ffmpeg", "-filter", "sendcmd=f=x"], ["ffmpeg", "-filter_script:v", "s.txt"],
+                     ["ffmpeg", "-filter_complex_script", "s.txt"], ["ffmpeg", "-/vf", "s.txt"],
+                     ["ffmpeg", "-/filter_complex", "s.txt"], ["ffmpeg", "-filter_script", "s.txt"],
+                     ["ffmpeg", "-vf:0", "movie=x"], ["ffmpeg", "-/af", "s.txt"]):
+            with self.assertRaises(M.RenderFail, msg=repr(argv)):
+                M.guard_ffmpeg(argv)
+        M.guard_ffmpeg(["ffmpeg", "-filter:v:0", "scale=1920:1080", "-filter", "format=yuv420p",
+                        "-filter_threads", "1", "-filter_complex_threads", "1"])
+
+    # I-2
+    def test_i2_verdict_hold_without_train_csv_and_voice_threaded(self):
+        qa, out = self.pack(ids=None, voice="bf_emma")
+        self.assertEqual(qa["verdict"], M.VERDICT_HOLD)
+        self.assertEqual(qa["counts"]["not_run"], 2)
+        self.assertEqual(qa["kokoro"]["voice"], "bf_emma")
+        with open(os.path.join(out, M.OUT_QA), "rb") as f:
+            self.assertEqual(json.loads(f.read().decode("ascii"))["verdict"], M.VERDICT_HOLD)
+        qa, _ = self.pack(ids=self.IDS)
+        self.assertEqual(qa["verdict"], M.VERDICT_NO_MP4)
+        self.assertEqual(qa["kokoro"]["voice"], "am_michael")
+
+    def test_i2_preflight_voice(self):
+        k = M.kokoro_preflight(None, find_spec=lambda m: None, voice="bf_emma")
+        self.assertEqual(k["voice"], "bf_emma")
+        with self.assertRaises(M.Unsafe):
+            M.kokoro_preflight(None, find_spec=lambda m: None, voice="x;rm")
+
+    # N-4
+    def ready_patches(self, asr_status):
+        def fake_encode(tools, plan, audio, out_mp4, work):
+            M.write_new(out_mp4, b"fake-mp4")
+            return {"frames": 0}
+        ready = dict(M.kokoro_preflight(None, find_spec=lambda m: None), status=M.KOKORO_READY, missing=[])
+        return [(M, "kokoro_preflight", lambda *a, **k: ready), (M, "Tools", FakeTools),
+                (R, "KokoroEngine", FakeEngine), (M, "synth_audio", lambda *a: ("n.wav", [], {})),
+                (R, "run_asr", lambda *a, **k: {"status": asr_status, "wer": 0.0}),
+                (R, "normalise_audio", lambda *a: ("a.wav", [])), (M, "encode_video", fake_encode),
+                (M, "mp4_qa", lambda t, p: ([{"check": "probe", "status": "pass", "detail": ""}],
+                                            {"ffprobe": {"duration_s": 174.5}}, {"mp4_tags": ""}))]
+
+    def test_n4_asr_omitted_is_pending_owner_listen(self):
+        qa, _ = self.pack(ids=self.IDS, extra=self.ready_patches(R.ASR_PENDING))
+        self.assertEqual(qa["verdict"], "V56_PACK_GO_PENDING_OWNER_LISTEN")
+        self.assertEqual(M.VERDICT_GO_LISTEN, "V56_PACK_GO_PENDING_OWNER_LISTEN")
+        qa, _ = self.pack(ids=self.IDS, extra=self.ready_patches(R.ASR_PASS))
+        self.assertEqual(qa["verdict"], M.VERDICT_GO)
+        self.assertIn("V56_PACK_GO_PENDING_OWNER_LISTEN", RUNBOOK.read_text(encoding="ascii"))
+
+    # I-3
+    def test_i3_non_finite_duration(self):
+        for dur in ("NaN", "Infinity", "-Infinity", "inf", True, 10 ** 400, float("nan"), [1]):
+            checks, summary = M.check_probe({"format": {"duration": dur}, "streams": []})
+            self.assertEqual(summary["duration_s"], -1.0, repr(dur)[:20])
+            json.dumps(summary, allow_nan=False)
+            self.assertEqual([c["status"] for c in checks if c["check"] == "duration"], ["fail"])
+        tree = ast.parse(SCRIPT.read_text(encoding="ascii"))
+        dumps = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == "dumps"]
+        self.assertGreaterEqual(len(dumps), 3)
+        for n in dumps:
+            kw = {k.arg: k.value for k in n.keywords}
+            self.assertIn("allow_nan", kw)
+            self.assertIs(kw["allow_nan"].value, False)
+
+    # I-4
+    def test_i4_timing_claim_bypasses(self):
+        for t in ("took 12  s", "took 12  seconds", "took 12\t\tseconds", "a 12-second render", "rendered in .5 s",
+                  "took 250 milliseconds", "took 500 us", "took 12\u200bs", "took \uff11\uff12 s", "took 12+ s",
+                  "took 3 microseconds", "took 9 ns", "took 1 millisecond", "took 12\u00ads", "took 12 - min"):
+            self.assertTrue(M.timing_claims(t), repr(t))
+        plan = M.build_plan()
+        for text in (M.script_text(plan), M.cue_text(plan), M.all_slides_text(plan)):
+            self.assertEqual(M.timing_claims(text), [])
+        for t in ("360 px", "8/8 OK", "v5.1 -> v5.6", "3 steps", "SIM-0003", "S01  -  title", "9 entries"):
+            self.assertEqual(M.timing_claims(t), [], t)
+        with self.assertRaises(M.RenderFail):
+            M.timing_claims("\ufdfa" * (M.MAX_CLAIM_TEXT // 4))
+
+    def test_i4_every_format_char_is_stripped(self):
+        cf = [chr(c) for c in range(0x110000) if unicodedata.category(chr(c)) == "Cf"]
+        self.assertGreater(len(cf), 100)
+        for c in cf:
+            self.assertTrue(M.timing_claims("took 12" + c + "s"), hex(ord(c)))
+
+    # I-5
+    def test_i5_cli_empty_flags_files_and_symlinks(self):
+        f = os.path.join(self.tmp, "f.txt")
+        with open(f, "w") as fh:
+            fh.write("clean\n")
+        d = os.path.join(self.tmp, "m")
+        os.mkdir(d)
+        os.symlink(d, os.path.join(self.tmp, "ml"))
+        ok = os.path.join(self.tmp, "new")
+        for argv in (["plan", "--train-csv", ""], ["scan", "--file", f, "--train-csv", ""],
+                     ["pack", "--out-dir", ok, "--train-csv", ""], ["pack", "--out-dir", ok, "--kokoro-model-dir", ""],
+                     ["pack", "--out-dir", ok, "--kokoro-model-dir", f],
+                     ["pack", "--out-dir", ok, "--kokoro-model-dir", self.tmp + "/ml"],
+                     ["pack", "--out-dir", ok, "--kokoro-model-dir", self.tmp + "/nope"],
+                     ["pack", "--out-dir", ok, "--asr-python", "", "--asr-model-dir", d],
+                     ["pack", "--out-dir", ok, "--asr-python", f, "--asr-model-dir", ""],
+                     ["pack", "--out-dir", ok, "--asr-python", f, "--asr-model-dir", f],
+                     ["pack", "--out-dir", ok, "--asr-python", f, "--asr-model-dir", self.tmp + "/ml"],
+                     ["pack", "--out-dir", ok, "--voice", ""], ["pack", "--out-dir", ""], ["scan", "--file", ""]):
+            rc, out, err = run_cli(argv)
+            self.assertEqual((rc, out), (2, ""), (argv, err))
+            self.assertTrue(err.startswith("error: ") and err.count("\n") == 1, (argv, err))
+        self.assertFalse(os.path.exists(ok))
+
+    def test_i5_preflight_strict_dir_and_unreadable_file(self):
+        name = R.KOKORO_FILES[0][0]
+        p = os.path.join(self.tmp, name)
+        with open(p, "wb") as fh:
+            fh.write(b"x")
+        os.chmod(p, 0)
+        try:
+            k = M.kokoro_preflight(self.tmp, find_spec=lambda m: None)
+        finally:
+            os.chmod(p, 0o600)
+        self.assertEqual(k["status"], M.KOKORO_MISSING)
+        self.assertIn("model file %s is unreadable" % name, k["missing"])
+        os.symlink(self.tmp, os.path.join(self.tmp, "ln"))
+        for bad in (p, os.path.join(self.tmp, "ln"), "rel/m", "", os.path.join(self.tmp, "nope")):
+            with self.assertRaises(M.Unsafe, msg=bad):
+                M.kokoro_preflight(bad, find_spec=lambda m: None)
+
+    # I-6
+    def test_i6_validate_plan_ids_ascii_and_alignment(self):
+        def slots_mut(fn):
+            p = M.build_plan()
+            p["slots"] = [dict(s) for s in p["slots"]]
+            fn(p)
+            return M.validate_plan(p)
+        self.assertTrue(slots_mut(lambda p: [s.update(id="S99") for s in p["slots"]]))
+        self.assertTrue(slots_mut(lambda p: p["slots"][5].update(label="caf\u00e9 NOT_YET_RUN")))
+        self.assertTrue(slots_mut(lambda p: p["slots"][2].update(chapter="K1 \u00e9")))
+        p = M.build_plan()
+        p["cues"] = list(p["cues"])
+        a, b, lines, sid = p["cues"][0]
+        p["cues"][0] = (a, b, lines, "S02")
+        self.assertTrue(any("not inside slot" in x for x in M.validate_plan(p)))
+        p["cues"][0] = (a, b, ["caf\u00e9"], sid)
+        self.assertTrue(any("not ASCII" in x for x in M.validate_plan(p)))
+        p = M.build_plan()
+        p["cues"] = list(p["cues"])
+        a0, b0, l0, s0 = p["cues"][0]
+        a1, b1, l1, s1 = p["cues"][1]
+        p["cues"][0], p["cues"][1] = (a0, b0, l0, "S13"), (a1, b1, l1, s1)
+        self.assertTrue(any("not inside slot" in x for x in M.validate_plan(p)))
+
+    def test_i6_public_api_domain_errors(self):
+        for plan in (None, {}, {"slots": None, "cues": []}, {"slots": [1], "cues": []},
+                     {"slots": [{"id": 1}], "cues": [(0, 1)]}, []):
+            bad = M.validate_plan(plan)
+            self.assertTrue(isinstance(bad, list) and bad, repr(plan)[:40])
+        calls = ((M.check_probe, (None,)), (M.check_probe, ({"streams": [123], "format": "bad"},)),
+                 (M.check_probe, ({"streams": "x"},)), (M.check_probe, ({"format": {"tags": 5}},)),
+                 (M.timing_claims, (None,)), (M.wrap, (None,)), (M.wrap, ("a", 0)), (M.filter_names, (None,)),
+                 (M.guard_ffmpeg, (None,)), (M.guard_ffmpeg, ([None],)), (M.guard_ffmpeg, ([],)),
+                 (M.leak_row, (None, None)), (M.id_hits, (None, None)), (M.plan_report, ({}, None)),
+                 (M.png_info_strict, (None,)), (M.pack_verdict, (None, M.KOKORO_READY)))
+        for fn, args in calls:
+            with self.assertRaises(M.RenderFail, msg="%s%r" % (fn.__name__, args)):
+                fn(*args)
+        for bad in (123, b"/x", ["/x"]):
+            with self.assertRaises(M.Unsafe):
+                M.kokoro_preflight(bad, find_spec=lambda m: None)
+
+    # I-7
+    def test_i7_tmp_root_respects_tmpdir(self):
+        with mock.patch.dict(os.environ, {"TMPDIR": self.tmp + "/"}):
+            self.assertEqual(M.tmp_root(), os.path.realpath(self.tmp))
+        with mock.patch.dict(os.environ, {"TMPDIR": os.path.join(self.tmp, "missing")}):
+            self.assertNotEqual(M.tmp_root(), os.path.join(self.tmp, "missing"))
+        env_tmp = os.environ.get("TMPDIR")
+        if env_tmp and os.path.isdir(env_tmp):
+            self.assertEqual(M.tmp_root(), os.path.realpath(env_tmp))
+
+    # I-8
+    def test_i8_email_count_matches_frozen_and_is_fast(self):
+        flood = "a@" * 131072
+        best = min(M._cpu_wall(lambda: M.leak_row(flood, None)) for _ in range(3))
+        self.assertLessEqual(max(best), M.REDOS_MAX_MS)
+        self.assertIn("leak_at_flood_256k", M.redos_bench()["probes"])
+        corpus = ["a@b.example", "x a@b.c@d.e y", "a@b", "@b.c", "a@" + "b" * 63 + ".c", "a@" + "b" * 64 + ".c",
+                  "a@b." + "c" * 70, "a@b.c.d.e.f.g.h.i.j.k", "a..@-.-", "a@b.c" * 5, "user.name+tag@mail.example.org",
+                  "%@1.2", "a@b.c a@b.c", "\u00e9@b.c", "a@\u00e9.c", "a@b.\n"]
+        rnd = random.Random(709)
+        alpha = "a@.-_%+Z9 \n\u00e9"
+        corpus += ["".join(rnd.choice(alpha) for _ in range(rnd.randint(0, 64))) for _ in range(2000)]
+        for s in corpus:
+            self.assertEqual(M.email_count(s), R.email_count(s), repr(s)[:80])
+            row = R.leak_hits(s, None, M._COMMERCIAL)
+            row.pop("ids")
+            self.assertEqual(M.leak_hits(s), row, repr(s)[:80])
+            lrow = M.leak_row(s, None)
+            self.assertEqual(lrow, row, repr(s)[:80])
+
+    # N-1
+    def test_n1_avg_frame_rate_and_ascii_frames(self):
+        base = ProbeTests().probe()
+        checks, _ = M.check_probe(base)
+        self.assertTrue(all(c["status"] == "pass" for c in checks), checks)
+        for k, v in (("avg_frame_rate", "25/1"), ("nb_frames", "\uff15\uff12\uff13\uff15"),
+                     ("nb_frames", "\u0665\u0662\u0663\u0665"), ("nb_frames", True), ("nb_frames", 5235.0)):
+            p = json.loads(json.dumps(base))
+            p["streams"][0][k] = v
+            checks, summary = M.check_probe(p)
+            self.assertTrue(any(c["status"] == "fail" for c in checks), (k, v))
+            json.dumps(summary, allow_nan=False)
+
+    # N-2
+    def test_n2_png_trailing_bytes_refused(self):
+        tail = struct.pack(">I", 23) + b"tEXt" + b"secret\x00trailing_data" + b"\x00" * 4
+
+        class TailSlides(FakeSlides):
+            PNG = png_bytes(tail=tail)
+        with self.assertRaises(M.RenderFail):
+            self.pack(ids=self.IDS, slides=TailSlides)
+        self.assertEqual(M.png_info_strict(png_bytes())[:2], (1920, 1080))
+        for t in (tail, b"junk", b"\x00"):
+            with self.assertRaises(M.RenderFail):
+                M.png_info_strict(png_bytes(tail=t))
 
 
 @unittest.skipUnless(importlib.util.find_spec("PIL") is not None, "Pillow not installed")
