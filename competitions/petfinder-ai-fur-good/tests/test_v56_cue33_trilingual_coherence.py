@@ -303,7 +303,7 @@ class CliTests(unittest.TestCase):
     def test_redos_probe_count(self):
         probes = m.redos_probes()
         self.assertGreaterEqual(len(probes), 45)
-        graphs = ("srt_valid", "dag_", "chain_", "zip_forged", "md_writeup_zwsp")
+        graphs = ("srt_valid", "dag_", "chain_", "zip_forged", "md_writeup_zwsp", "big_int", "wide_list")
         self.assertTrue(all(64 * 1024 - 3 <= m.probe_bytes(a) <= 3 * 256 * 1024 for n, _, a in probes
                             if not n.startswith(graphs)))
         self.assertEqual([n for n, _, a in probes if n.startswith(("dag_", "chain_")) and m.probe_bytes(a)], [])
@@ -597,6 +597,107 @@ class Delta1Tests(unittest.TestCase):
         with self.assertRaises(m.Refused):
             m.check_path(StrSub(self.d), "--x")
         self.assertEqual(m.check_path(self.d, "--x"), self.d)
+
+
+def _best_ms(fn, arg, runs=3):
+    best = None
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        try:
+            fn(arg)
+        except m.Malformed:
+            pass
+        ms = (time.perf_counter() - t0) * 1000.0
+        best = ms if best is None or ms < best else best
+    return best
+
+
+class Delta2Tests(unittest.TestCase):
+    """D1 blind re-review findings D1-I-1, D1-I-2, D1-N-1 and D1-N-2 (Item 744 Delta-2)."""
+
+    def _writeup_codes(self, text):
+        web = m.syn_web()
+        zb = m.syn_zip(web)
+        n = 300
+        wu = m.syn_writeup(web, zb, n, body_edit=lambda b, t=text: b + "\n" + t + "\n")
+        f, _ = m.trilingual_run(web, zb, wu, m.IdIndex(m.syn_ids(n)), n, m.syn_pins(web, zb, wu))
+        return m._codes(f)
+
+    # ---- D1-I-1
+    def test_d1i1_big_ints_rejected_fast(self):
+        for obj in (10 ** 5000, 10 ** 100000, [10 ** 4299] * 500, {"x": -(10 ** 5000)}):
+            with self.assertRaises(m.Malformed) as cm:
+                m.json_tree_check(obj)
+            self.assertEqual(str(cm.exception), "integer too long")
+            self.assertLess(_best_ms(m.json_tree_check, obj), 1.0)
+        for x in (10 ** 5000, 10 ** 100000):
+            doc = {"video": {"status": m.HOLD_STATUS, "video_link": None}, "x": x}
+            self.assertEqual(m._codes(m.plan_doc_findings(doc)), ["PLAN_MALFORMED"])
+
+    def test_d1i1_int_boundaries(self):
+        for ok in (10 ** 64 - 1, -(10 ** 64 - 1), 0, [10 ** 64 - 1]):
+            m.json_tree_check(ok)
+        self.assertIn(str(10 ** 64 - 1), m.dumps([10 ** 64 - 1]))
+        for bad in (10 ** 64, -(10 ** 64), [10 ** 64], {"a": -(10 ** 64)}):
+            with self.assertRaises(m.Malformed):
+                m.json_tree_check(bad)
+
+    def test_d1i1_wide_containers_rejected_fast(self):
+        for obj in ([[]] * 500000, [1] * 500000, {"a": [[]] * 500000, "b": [1] * 500000},
+                    [[0] * 500000, [[]] * 500000], {"k%d" % i: i for i in range(20000)}):
+            with self.assertRaises(m.Malformed) as cm:
+                m.dumps(obj)
+            self.assertEqual(str(cm.exception), "too many nodes")
+            self.assertLess(_best_ms(m.json_tree_check, obj), 1.0)
+        with self.assertRaises(m.Malformed):
+            m.json_tree_check([[1] * 9000, [2] * 9000])
+        # valid objects and DAGs right at the limit keep zero false positives
+        self.assertEqual(m.json_tree_check([0] * (m.MAX_NODES - 1)), m.MAX_NODES)
+        leaf = [0] * 99
+        self.assertEqual(m.json_tree_check([leaf] * 100), 1 + 100 * 100)
+        with self.assertRaises(m.Malformed):
+            m.json_tree_check([0] * m.MAX_NODES)
+
+    # ---- D1-I-2
+    def test_d1i2_invisible_selectors_and_fillers(self):
+        cases = (("no ti\ufe00mers", "WRITEUP_D5"), ("no ti\ufe0fmers", "WRITEUP_D5"),
+                 ("no ti\U000e0100mers", "WRITEUP_D5"), ("no ti\u180bmers", "WRITEUP_D5"),
+                 ("no\u3164timers", "WRITEUP_D5"), ("no\uffa0timers", "WRITEUP_D5"),
+                 ("A volunteer\ufe00 said hi.", "WRITEUP_TESTIMONIAL"),
+                 ("See the video\ufe00 link.", "WRITEUP_MP4_LINK"))
+        for text, code in cases:
+            self.assertIn(code, self._writeup_codes(text), ascii(text))
+
+    def test_d1i2_markdown_underscores(self):
+        cases = (("A _volunteer_ said it saved hours.", "WRITEUP_TESTIMONIAL"),
+                 ("A __volunteer__ said it saved hours.", "WRITEUP_TESTIMONIAL"),
+                 ("Please watch the _video_.", "WRITEUP_MP4_LINK"),
+                 ("Please watch the __video__.", "WRITEUP_MP4_LINK"))
+        for text, code in cases:
+            self.assertIn(code, self._writeup_codes(text), text)
+        # regression guard: the JSON key video_link stays one token (no 'video link' marker)
+        self.assertEqual(self._writeup_codes("The key video_link is null."), [])
+        wvs = m.text_views("x _a_ __b__ video_link _ __")[1]
+        self.assertTrue(all(" a b video_link " in w for w in wvs))
+
+    # ---- D1-N-1
+    def test_d1n1_omitted_video_link(self):
+        self.assertIn("PLAN_MP4_HOLD", m._codes(m.plan_doc_findings({"video": {"status": m.HOLD_STATUS}})))
+        self.assertEqual(m.plan_doc_findings({"video": {"status": m.HOLD_STATUS, "video_link": None}}), [])
+
+    # ---- D1-N-2
+    def test_d1n2_normalised_testimonial_colon(self):
+        for text in ("*Testimonial*: great tool.", "Testimonial : great tool.", "_Testimonial_: great tool."):
+            self.assertIn("WRITEUP_TESTIMONIAL", self._writeup_codes(text), text)
+        self.assertNotIn("WRITEUP_TESTIMONIAL", self._writeup_codes("No testimonials are claimed."))
+
+    def test_d2_probe_names(self):
+        names = [n for n, _, _ in m.redos_probes()]
+        for n in ("big_int_100k", "big_int_list_500", "wide_list_500k_empty", "wide_list_500k_int",
+                  "md_underscore_64k", "vs_hangul_filler_64k"):
+            self.assertIn(n, names)
+        self.assertEqual(len(names), 55)
+        self.assertEqual(len(set(names)), 55)
 
 
 if __name__ == "__main__":

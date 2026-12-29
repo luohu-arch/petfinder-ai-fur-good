@@ -102,9 +102,13 @@ digits, so `0.85` and `85.0` differ; every key labelled `[simulated]` in English
   NFKC or whitespace form (`WRITEUP_D5`); no attributed testimonial (`WRITEUP_TESTIMONIAL`) and no video link
   (`WRITEUP_MP4_LINK`). The delta markers must each occur exactly once (`WRITEUP_MARKERS`). Scans run on views
   built from one capped NFKC pass (`4 KiB` chunks, output capped at `131,072` characters, `WRITEUP_NFKC_EXPANSION`
-  when hit): invisible characters (Unicode `Cf` plus `U+034F`) are deleted and, in a second view, turned into
-  spaces; Unicode punctuation, symbols and whitespace fold to single spaces (a word view keeps `_` so the JSON
-  key `video_link` is not a link); a raw view keeps dots for `.mp4` and `youtu.be`. The JSON manifest must keep
+  when hit): invisible characters (Unicode `Cf`, `U+034F`, variation selectors `U+FE00..FE0F` and
+  `U+E0100..E01EF`, Mongolian `U+180B..180D`, Hangul fillers `U+115F`, `U+1160`, `U+3164`, `U+FFA0`) are deleted
+  and, in a second view, turned into spaces; Unicode punctuation, symbols and whitespace fold to single spaces (a
+  word view keeps `_` inside words so the JSON key `video_link` is not a link, but strips leading and trailing
+  `_` per token so Markdown `_video_` / `__video__` is still the word `video`); a raw view keeps dots for `.mp4`
+  and `youtu.be`. All testimonial markers, including `testimonial:`, are also scanned in normalised form on the
+  word view (`*Testimonial*:` and `Testimonial :` are caught). The JSON manifest must keep
   `MP4_HOLD_PENDING_KOKORO` with `video_link: null`
   (`MANIFEST_MP4_HOLD`), the cue-33 record `168,687..169,000 N3_OPEN_DEFERRED` (`MANIFEST_N3`), and ZIP, page
   and firewall facts equal to the recomputed ones (`MANIFEST_ZIP`, `MANIFEST_WEB`, `MANIFEST_FIREWALL`).
@@ -132,10 +136,11 @@ directory is left empty. The JSON report carries a digest that is identical on e
 
 ### redos-bench
 
-`49` probes, mostly `64-256 KiB` (SRT parser, strict JSON incl. depth-50/64 waves, Markdown normalisation and
-scans incl. `U+FDFA` NFKC expansion and zero-width input, number and placeholder extraction, ID scan and views,
-`SHA256SUMS`, `I18N` split, a `16 KiB -> 16 MiB` forged ZIP bomb, depth-17/25 shared-node DAGs and a
-depth-2000 chain). Each probe is timed as the median of 3
+`55` probes, mostly `64-256 KiB` (SRT parser, strict JSON incl. depth-50/64 waves, Markdown normalisation and
+scans incl. `U+FDFA` NFKC expansion, zero-width input, Markdown underscores and variation selectors / Hangul
+fillers, number and placeholder extraction, ID scan and views, `SHA256SUMS`, `I18N` split, a
+`16 KiB -> 16 MiB` forged ZIP bomb, depth-17/25 shared-node DAGs, a depth-2000 chain, over-wide integers
+`10**100000` and `[10**4299] * 500`, and `500,000`-wide lists). Each probe is timed as the median of 3
 runs with the garbage collector on and with it off; the larger median must be at most `25 ms`.
 
 ## Tests
@@ -160,6 +165,23 @@ runs with the garbage collector on and with it off; the larger median must be at
 - `I-5`: SRT control bytes refused; cue 33 must reach 3 words (`PLAN_INFEASIBLE`, `PATCH_ORPHAN`).
 - `N-1..N-3`: `--train-csv` checked up front; decimal-aware numbers and malformed placeholders flagged; exact
   `str` paths.
+
+## Delta-2 hardening (D1 blind re-review D1-I-1, D1-I-2, D1-N-1, D1-N-2)
+
+- `D1-I-1`: the pre-validator refuses any `int` wider than `MAX_INT_DIGITS = 64` decimal digits
+  (`|x| <= 10**64 - 1`, checked with an O(1) `bit_length()` short-circuit first), so `10**5000`, `10**100000` and
+  `[10**4299] * 500` raise `Malformed("integer too long")` (`plan_doc_findings` -> `PLAN_MALFORMED`) the same way
+  on 3.9, 3.12 and 3.13. Before iterating any container it also adds `len(node)` to a running distinct-edge
+  count and refuses `len(node) >= 16,384` or a total `>= 16,384`; an expanded tree of at most `16,384` nodes has
+  at most `16,383` edges, so valid objects and DAGs are never refused, while `[[]] * 500000` and `[1] * 500000`
+  stop before the first child is visited.
+- `D1-I-2`: variation selectors, Mongolian free variation selectors and Hangul fillers count as invisible (see
+  the writeup checks above); the word view strips Markdown underscores at token edges only.
+- `D1-N-1`: `plan_doc_findings` treats an omitted `video_link` like a non-null one (`PLAN_MP4_HOLD`), matching
+  the manifest check.
+- `D1-N-2`: `testimonial:` is also scanned in normalised form on the word view.
+
+Tests: `61` (`53` + `8` `Delta2Tests`; every new test fails on the Delta-1 parent).
 
 Known limits: NFKC chunks never split before a combining mark, but a Hangul jamo sequence split exactly at a
 `4 KiB` boundary may compose differently than one whole-text pass (scan views only; no output depends on it).

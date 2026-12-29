@@ -164,15 +164,24 @@ def _str_ok(s):
     return True
 
 
+_MAX_INT_ABS = 10 ** MAX_INT_DIGITS - 1
+_MAX_INT_BITS = _MAX_INT_ABS.bit_length()
+
+
 def _leaf_check(x):
     t = type(x)
     if t is str:
         if not _str_ok(x):
             raise Malformed("lone surrogate")
+    elif t is int:
+        # bit_length() is O(1) and short-circuits before abs() for huge values (10**100000), so an over-wide int is
+        # refused before json.dumps would hit the 3.11+ int/str digit limit (or spend seconds on 3.9)
+        if x.bit_length() > _MAX_INT_BITS or abs(x) > _MAX_INT_ABS:
+            raise Malformed("integer too long")
     elif t is float:
         if not math.isfinite(x):
             raise Malformed("non-finite float")
-    elif not (t is int or t is bool or x is None):
+    elif not (t is bool or x is None):
         raise Malformed("non-JSON type " + t.__name__)
 
 
@@ -190,6 +199,7 @@ def json_tree_check(obj, max_nodes=MAX_NODES):
         return 1
     memo = {}  # id -> (expanded nodes, height)
     active = set()
+    distinct_edges = 0
     stack = [(obj, 1, False)]
     while stack:
         node, depth, done = stack.pop()
@@ -220,6 +230,14 @@ def json_tree_check(obj, max_nodes=MAX_NODES):
             raise Malformed("cycle")
         if depth > MAX_DEPTH:
             raise Malformed("too deep")
+        # width guard before any iteration: each distinct container adds len(node) edges to an expanded tree of at
+        # most max_nodes - 1 edges, so this never refuses a valid object but stops [[]] * 500000 in O(1)
+        width = len(node)
+        if width >= max_nodes:
+            raise Malformed("too many nodes")
+        distinct_edges += width
+        if distinct_edges >= max_nodes:
+            raise Malformed("too many nodes")
         active.add(nid)
         stack.append((node, depth, True))
         if type(node) is dict:
@@ -848,7 +866,7 @@ def plan_document(blobs, cues, patched, info, window):
 def plan_doc_findings(doc):
     out = []
     v = doc.get("video") if type(doc) is dict else None
-    if type(v) is not dict or v.get("status") != HOLD_STATUS or v.get("video_link") is not None:
+    if type(v) is not dict or v.get("status") != HOLD_STATUS or v.get("video_link", 0) is not None:
         out.append(_finding("PLAN_MP4_HOLD", "plan must keep " + HOLD_STATUS))
     try:
         low = dumps(doc).lower()
@@ -1147,7 +1165,14 @@ def delta_words(text):
 
 
 _ASCII_FOLD = {c: " " for c in range(0x80) if not chr(c).isalnum()}
-_INVISIBLE_EXTRA = (0x034F,)  # COMBINING GRAPHEME JOINER: category Mn, but renders as nothing
+_INVISIBLE_EXTRA = (0x034F,  # COMBINING GRAPHEME JOINER: category Mn, but renders as nothing
+                    0x115F, 0x1160, 0x3164, 0xFFA0)  # Hangul fillers: category Lo, but render as nothing
+
+
+def _invisible(o, cat):
+    """Format characters (Cf), U+034F, Hangul fillers and variation selectors (Mongolian FVS, VS1-16, VS17-256)."""
+    return (cat == "Cf" or o in _INVISIBLE_EXTRA or 0x180B <= o <= 0x180D or 0xFE00 <= o <= 0xFE0F
+            or 0xE0100 <= o <= 0xE01EF)
 
 
 def nfkc_capped(text, cap=NFKC_OUT_CAP):
@@ -1180,7 +1205,7 @@ def nfkc_capped(text, cap=NFKC_OUT_CAP):
 
 def _fold_table(t):
     """Translate table for one text: ASCII non-alphanumerics and every Unicode P*/S*/Z*/C* character become a
-    space, format/invisible characters (category Cf, plus U+034F) are deleted."""
+    space, format/invisible characters (category Cf, U+034F, Hangul fillers, variation selectors) are deleted."""
     if t.isascii():
         return _ASCII_FOLD
     table = dict(_ASCII_FOLD)
@@ -1189,7 +1214,7 @@ def _fold_table(t):
         if o < 0x80:
             continue
         cat = unicodedata.category(c)
-        if cat == "Cf" or o in _INVISIBLE_EXTRA:
+        if _invisible(o, cat):
             table[o] = ""
         elif cat[0] in "PSZC":
             table[o] = " "
@@ -1225,7 +1250,8 @@ def text_views(text, words=True):
     for tb in tables:
         tw = dict(tb)
         del tw[95]
-        wvs.append(" " + " ".join(t.translate(tw).split()) + " ")
+        # keep '_' inside words (video_link) but strip Markdown _italic_ / __bold__ edges per token
+        wvs.append(" " + " ".join(x for x in (tok.strip("_") for tok in t.translate(tw).split()) if x) + " ")
     return nvs, tuple(wvs), raws, cut
 
 
@@ -1235,7 +1261,7 @@ def norm_view(text):
     return text_views(text, False)[0][0]
 
 
-_TESTIMONIAL_NV = tuple((m, None if m.endswith(":") else norm_view(m)) for m in TESTIMONIAL_MARKERS)
+_TESTIMONIAL_NV = tuple((m, norm_view(m)) for m in TESTIMONIAL_MARKERS)  # "testimonial:" -> " testimonial "
 _VIDEO_NV = tuple((m, None if m.startswith(".") or m == "youtu.be" else norm_view(m)) for m in VIDEO_MARKERS)
 
 
@@ -2283,6 +2309,15 @@ def redos_probes():
         ("nfkc_distinct_cjk_128k", norm_view, "".join(chr(0x4E00 + i % 0x5200) for i in range(k128 // 3))),
         ("md_writeup_zwsp_64k", lambda t: writeup_findings({WRITEUP_FILE: t.encode("utf-8")}, CAP_TOKENS, None),
          "no ti\u200bmers " * (k64 // 16)),
+        # Delta-2 probes (D1-I-1, D1-I-2): over-wide ints, wide shared/flat lists, Markdown underscores, VS/fillers
+        ("big_int_100k", plan_doc_findings, {"video": {"status": HOLD_STATUS, "video_link": None}, "x": 10 ** 100000}),
+        ("big_int_list_500", dumps, [10 ** 4299] * 500),
+        ("wide_list_500k_empty", dumps, [[]] * 500000),
+        ("wide_list_500k_int", dumps, [1] * 500000),
+        ("md_underscore_64k", lambda t: writeup_findings({WRITEUP_FILE: t.encode("utf-8")}, CAP_TOKENS, None),
+         "__video__ _a_ " * (k64 // 14)),
+        ("vs_hangul_filler_64k", lambda t: writeup_findings({WRITEUP_FILE: t.encode("utf-8")}, CAP_TOKENS, None),
+         "no\u3164ti\ufe0fmers " * (k64 // 15)),
     ]
     return probes
 
