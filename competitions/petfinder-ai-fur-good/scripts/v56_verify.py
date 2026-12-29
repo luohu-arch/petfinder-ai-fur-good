@@ -17,12 +17,15 @@ the v5.6 gates only (contract: docs/v56_ux_contract.md, from the frozen Item 673
 - G5 HTML: CSP meta line byte-identical to web/v55/index.html, the only CSP and the only http-equiv on every
   view (case-insensitive, decoded) and placed before the style sheet, the script and </head>; only app.css and
   core.js load on first load; noscript block; the 14 contract element IDs; allowed tags only; no inline
-  handler, style or comment.
+  handler, style or comment; <head>, </head>, <body>, </body> once each (any case), in the order <head> <
+  CSP < style sheet < script < </head> < <body> < </body>, only head tags and no stray text inside the head.
 - G6 CSS (no CSS comment at all; every check on the comment-stripped sheet): 44 px touch targets that no later
   min-width/min-height (other than .panel min-width 0), zoom, transform, scale or all overrides; min(100%,
   300px) grid, <= 400 px single column, max-width/box-sizing and overflow-wrap rules; width-like properties use
   px <= 336, % <= 100, fr or 0 only (min/max/clamp/calc allowed); no other horizontal length over 336 px in any
-  unit; no custom property or var(); no overflow(-x|-inline): hidden or clip.
+  unit; no custom property or var(); no overflow(-x|-inline): hidden or clip. Width values: no "+", no double
+  negation, fixed px sum <= 336 and percent sum <= 100 outside min()/clamp(); other values: no math function,
+  no overlong digit/exponent run, sum of lengths <= 336 px (vh/dvh/cq* units included); no display: inline.
 - G7 network, sinks and timers: 0 external URLs, hosts, network/storage APIs, banned APIs, DOM/eval sinks
   and ABSOLUTE ZERO timer names (setTimeout, setInterval, requestIdleCallback, setImmediate,
   requestAnimationFrame) on every view of index.html, app.css, core.js, triage.js and extras.js; model_v51.js
@@ -32,12 +35,16 @@ the v5.6 gates only (contract: docs/v56_ux_contract.md, from the frozen Item 673
   declaration, guard and three literal calls. Checked on every view (raw, decoded, concat-folded,
   comment-stripped): no other src assignment, no "src" key or setAttribute, no aliased or bracket createElement
   in core.js; triage.js and extras.js hold no "script", no "src" and only literal, allowlisted element tags.
+  Every use of document continues with a pinned call (exact counts per file), Object/Array are read-only,
+  extras.js cell is its declaration plus literal-tag calls, and join/defineProperty/prototype writes and
+  global aliases are refused.
 - G9 hand-off (wiring checked on comment-stripped code): STEPS lists <= 4 required actions (3), each wired to
   a real control; the 12 synthetic listings SIM-0001..SIM-0012 (typed fields, plus TYPED-1), the in-memory
   prefill call and blob-URL revocation (next download, inside the toBlob callback and on pagehide).
 - G10 i18n: EN/BM/ZH parity (v54 check_i18n), the 14 new Item 673 keys, NEEDS_NATIVE_REVIEW on BM/ZH only,
   UNMEASURED_PENDING_PILOT on M11, lang codes en | ms | zh-Hans, [untranslated] fallback, per-character ZH wrap,
-  no native-review claim; every data-i18n and data-i18n-aria key of index.html (digits allowed) exists in EN.
+  no native-review claim; every data-i18n and data-i18n-aria key of index.html (digits allowed) exists in EN
+  and every data-i18n occurrence (any case or quoting, every view) is such a matched attribute.
 - G11 honesty: money only next to [simulated]; donor sensitivity and repro card as pinned by v5.5; labels in the
   contract doc.
 - G12 train leak: --train-csv is required; 0 PetID/RescuerID values, case-insensitive and case-sensitive.
@@ -149,7 +156,16 @@ CSS_WIDTH_WORDS = frozenset(("auto", "none", "initial", "inherit", "unset", "rev
                              "auto-fill"))
 CSS_UNIT_PX = {"px": 1.0, "rem": 16.0, "em": 16.0, "pt": 4.0 / 3, "pc": 16.0, "in": 96.0, "cm": 37.8, "mm": 3.78,
                "q": 0.945, "ch": 8.0, "ex": 8.0, "vw": 3.6, "vi": 3.6, "vmin": 3.6, "vmax": 3.6, "svw": 3.6,
-               "lvw": 3.6, "dvw": 3.6, "cqw": 3.6, "lh": 24.0, "rlh": 24.0, "cap": 16.0, "ic": 16.0}
+               "lvw": 3.6, "dvw": 3.6, "cqw": 3.6, "lh": 24.0, "rlh": 24.0, "cap": 16.0, "ic": 16.0,
+               "vh": 10.0, "svh": 10.0, "lvh": 10.0, "dvh": 10.0, "vb": 10.0, "cqh": 10.0, "cqi": 10.0,
+               "cqb": 10.0, "cqmin": 10.0, "cqmax": 10.0}
+# Viewport-height and container units are taken at 10 px per unit (a phone up to 1,000 px tall), so 34vh is
+# already over 336 px. Margin/padding/inset shorthands may repeat one length on both inline sides: their
+# lengths count twice in the per-declaration sum.
+CSS_SHORTHAND_X2 = frozenset(("margin", "padding", "margin-inline", "padding-inline", "inset", "inset-inline",
+                              "border-width", "border-inline-width"))
+CSS_DISPLAY_BAD = frozenset(("inline", "contents", "run-in", "ruby", "ruby-base", "ruby-text"))
+CSS_SUM_EXCLUDED = frozenset(("min", "clamp"))
 CSS_MAX_VALUE = 160
 MIN_TOUCH_PX = 44
 _CSS_BRACE_RE = re.compile(r"[{}]")
@@ -158,7 +174,14 @@ _CSS_TOK_RE = re.compile(r"([+\-]?)((?:[0-9]{1,12}(?:\.[0-9]{0,12})?|\.[0-9]{1,1
 # Compaction glues "500px solid" into "500pxsolid", so the unit is matched as a known prefix (hex colours hold
 # no unit letter after a digit except the exponent "e", which needs a digit after it).
 _CSS_NUM_RE = re.compile(r"((?:[0-9]{1,12}(?:\.[0-9]{0,12})?|\.[0-9]{1,12})(?:e[+\-]?[0-9]{1,4})?)"
-                         r"(vmin|vmax|rem|rlh|cap|svw|lvw|dvw|cqw|px|em|pt|pc|in|cm|mm|ch|ex|vw|vi|lh|ic|q)?")
+                         r"(cqmin|cqmax|vmin|vmax|rem|rlh|cap|svw|lvw|dvw|svh|lvh|dvh|cqw|cqh|cqi|cqb|px|em|pt|pc"
+                         r"|in|cm|mm|ch|ex|vw|vi|vh|vb|lh|ic|q)?")
+# Overlong digit or exponent runs that the bounded number patterns would split (fail closed).
+_CSS_LONG_RE = re.compile(r"[0-9]{13}|[0-9.]e[+\-]?[0-9]{5}")
+# HTML head structure (lowercase text): every head/body start or end tag, whatever follows the name.
+_HB_RE = re.compile(r"</?(?:head|body)(?![a-z0-9\-])")
+_HTML_TAG_RE = re.compile(r"<[^<>]{0,4096}>")
+HEAD_TAGS = frozenset(("!doctype", "html", "head", "meta", "title", "link", "script"))
 _OVERFLOW_RE = re.compile(r"overflow(?:-x|-inline)?:(?:hidden|clip)")
 _SRC_RE = re.compile(r"[a-z0-9_$]{1,64}\.src=[a-z0-9_$\"']{1,64}")
 _SRC_ANY_RE = re.compile(r"\.src(?![a-z0-9_$])")
@@ -186,7 +209,27 @@ CORE_CREATE = ['"a"', '"canvas"', '"script"']
 CORE_FORBIDDEN = ('"src"', "'src'", "`src`", '"createelement"', "'createelement'", "`createelement`",
                   "createelementns", "clonenode", "importnode", "adoptnode", "currentscript", "setattributens",
                   "setattributenode", "fromcharcode", "fromcodepoint", "atob", "string.raw", "document.scripts",
-                  "src:", "implementation")
+                  "src:", "implementation", ".join(", "defineproperty", "defineproperties", "object.assign",
+                  "setprototypeof", "__proto__", "reflect.", "getownpropertydescriptor", "ownerdocument",
+                  "defaultview", "getrootnode", "globalthis", "self[", "parent[", "top[", "frames")
+# Forbidden on the comment-stripped code views only (the raw text may hold these words in comments).
+CODE_FORBIDDEN = ("window",)
+# The only "prototype" use allowed in any JS file; any other one (Array.prototype.x = ...) is refused.
+PROTO_OK = "object.prototype.hasownproperty.call("
+# Every use of the identifier document (case-preserving comment-stripped and decoded views, white space
+# squeezed after the name) must continue with one of these, exactly this many times per file.
+DOC_USES = {"core.js": {".getElementById(id);": 1, ".documentElement.lang=LANGS[loc];": 1, '.querySelectorAll("': 4,
+                        '.createElement("': 3, ".head.appendChild(s);": 1, ".body.appendChild(a);": 1,
+                        ".body.removeChild(a);": 1, '.addEventListener("DOMContentLoaded",init);': 1},
+            "triage.js": {'.createElement("': 3},
+            "extras.js": {".createElement(": 6}}
+_DOC_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])document(?![A-Za-z0-9_$])")
+# The globals Object and Array may only be read as Object.x / Array.x (no shadowing or reassignment).
+_GLOBAL_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])(?:Object|Array)(?![A-Za-z0-9_$])")
+# extras.js: the identifier cell is its declaration plus direct literal-tag calls only (no alias, no .call).
+_CELL_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])cell(?![A-Za-z0-9_$])")
+_CELL_CALL_RE = re.compile(r'(?<![A-Za-z0-9_$])cell\(("[a-z0-9]{1,8}"|tag),')
+CELL_DECL = "function cell(tag, text) {"
 # Every setAttribute in each JS file (any view, incl. .call/.apply forms) must name one of these literal attributes.
 SET_ATTRIBUTE_OK = {"core.js": ('setattribute("aria-',),
                     "triage.js": ('setattribute("data-sim-id",',),
@@ -366,36 +409,80 @@ def css_value_errors(prop, value):
     if len(value) > CSS_MAX_VALUE:
         return ["long"]
     errs = []
+    if _CSS_LONG_RE.search(value):
+        errs.append("long_number")
+    squeezed = "".join(value.split())
+    # No "+" at all (a sum inside calc/min/max/clamp, or a signed second track) and no double negation.
+    if "+" in value:
+        errs.append("plus")
+    if "--" in squeezed or "-(" in squeezed:
+        errs.append("double_negation")
     grid = prop.startswith("grid-")
+    # Signed sums of the fixed px lengths and of the percentages outside min()/clamp(); a "-" operator only
+    # subtracts inside calc()/max() (anywhere else a length counts with its absolute value).
+    stack, px_sum, pct_sum, minus = [], 0.0, 0.0, False
     for mm in _CSS_TOK_RE.finditer(value):
-        num, unit, word, call, other = mm.group(2), mm.group(3), mm.group(4), mm.group(5), mm.group(7)
+        sign, num, unit, word, call = mm.group(1), mm.group(2), mm.group(3), mm.group(4), mm.group(5)
+        punct, other = mm.group(6), mm.group(7)
         if num is not None:
             v = float(num)
+            in_math = any(f in ("calc", "max") for f in stack)
+            neg = in_math and (minus != (sign == "-"))
+            counted = not any(f in CSS_SUM_EXCLUDED for f in stack)
             if unit == "px":
                 if v > WIDTH_LIMIT_PX:
                     errs.append("px")
+                if counted:
+                    px_sum += -v if neg else v
             elif unit == "%":
                 if v > 100:
                     errs.append("percent")
+                if counted:
+                    pct_sum += -v if neg else v
             elif unit == "fr" and grid:
                 pass
             elif unit or v != 0:
                 errs.append("unit")
+            minus = False
         elif word is not None:
             if (call and word not in CSS_WIDTH_FUNCS) or (not call and word not in CSS_WIDTH_WORDS):
                 errs.append("word")
+            if call:
+                stack.append(word)
+            minus = False
+        elif punct is not None:
+            if punct == "(":
+                stack.append("(")
+            elif punct == ")":
+                if stack:
+                    stack.pop()
+            elif punct == "-":
+                minus = True
+            elif punct != " ":
+                minus = False
         elif other is not None:
             errs.append("char")
+    if px_sum > WIDTH_LIMIT_PX:
+        errs.append("px_sum")
+    if pct_sum > 100 or (pct_sum > 0 and px_sum > 0):
+        errs.append("percent_sum")
     return errs
 
 
-def css_px_over(value):
-    """Whether any length in value exceeds the 336 px limit in an absolute or font/viewport-relative unit."""
+def css_px_over(value, prop=""):
+    """Whether value may exceed the 336 px limit: a math function (calc/min/max/clamp), an overlong digit or
+    exponent run, or a sum of its lengths (absolute or font/viewport/container-relative units, absolute values;
+    margin/padding/inset shorthands counted twice) over 336 px. The whole value is always scanned."""
+    if "calc(" in value or "min(" in value or "max(" in value or "clamp(" in value or _CSS_LONG_RE.search(value):
+        return True
+    total = 0.0
     for mm in _CSS_NUM_RE.finditer(value):
         f = CSS_UNIT_PX.get(mm.group(2))
-        if f is not None and float(mm.group(1)) * f > WIDTH_LIMIT_PX:
-            return True
-    return False
+        if f is not None:
+            total += float(mm.group(1)) * f
+    if prop in CSS_SHORTHAND_X2:
+        total *= 2
+    return total > WIDTH_LIMIT_PX
 
 
 def css_decl_errors(rules):
@@ -419,10 +506,13 @@ def css_decl_errors(rules):
                 errs.add("css_forbidden_property")
             if prop in CSS_OVERFLOW_PROPS and ("hidden" in value or "clip" in value):
                 errs.add("overflow_hidden")
-            if prop in CSS_WIDTH_PROPS and css_value_errors(prop, value):
+            if prop in CSS_WIDTH_PROPS:
+                if css_value_errors(prop, value):
+                    wide.append(decl)
+            elif prop not in CSS_VERTICAL_PROPS and css_px_over(value, prop):
                 wide.append(decl)
-            elif prop not in CSS_VERTICAL_PROPS and css_px_over(value):
-                wide.append(decl)
+            if prop == "display" and set(value.replace("!important", " ").split()) & CSS_DISPLAY_BAD:
+                errs.add("display_inline")
             if prop in CSS_MIN_PROPS and not (sel == ".panel" and decl == "min-width:0"):
                 px = value[:-2] if value.endswith("px") else ""
                 if not (px.isdigit() and len(px) <= 4 and int(px) >= MIN_TOUCH_PX):
@@ -524,6 +614,39 @@ def check_html(html, v55_html):
             errs.append("missing_id_" + i)
     if any(v.count(tok) != 1 for v in lviews for tok in M.DATA_BLOB):
         errs.append("data_blob_outside_csp")
+    return errs + head_errors(html, csp_lines[0] if len(csp_lines) == 1 else None)
+
+
+def head_errors(html, csp_line):
+    """Errors for the head structure, case-insensitively: <head>, </head>, <body>, </body> each exactly once
+    (whatever follows the tag name), in the order <head> < CSP < style sheet < script < </head> < <body> <
+    </body>; only head tags before </head> and no text in the head outside <title> (either would end the head
+    early in an HTML5 parser, before the CSP)."""
+    low = html.lower()
+    marks = [mm.group(0) for mm in _HB_RE.finditer(low)]
+    if marks != ["<head", "</head", "<body", "</body"] or any(low.count(t) != 1 for t in
+                                                                ("<head>", "</head>", "<body>", "</body>")):
+        return ["head_structure"]
+    h0, h1, b0, b1 = (low.index(t) for t in ("<head>", "</head>", "<body>", "</body>"))
+    if csp_line is None or html.count(csp_line) != 1 or html.count(LINK_TAG) != 1 or html.count(SCRIPT_TAG) != 1 \
+            or not (h0 < html.index(csp_line) < html.index(LINK_TAG) < html.index(SCRIPT_TAG) < h1 < b0 < b1):
+        return ["head_order"]
+    errs = []
+    if any(mm.group(2).lower() not in HEAD_TAGS for mm in M._TAG_RE.finditer(html[:h1])):
+        errs.append("head_tags")
+    inner = low[h0 + len("<head>"):h1]
+    if inner.count("<title") != 1 or inner.count("</title>") != 1 or \
+            not inner.index("<title") < inner.index("</title>"):
+        errs.append("head_title")
+    else:
+        t0, t1 = inner.index("<title"), inner.index("</title>")
+        title_open = _HTML_TAG_RE.match(inner, t0)
+        if title_open is None or title_open.end() > t1:
+            errs.append("head_title")
+        else:
+            rest = inner[:t0] + inner[t1:]
+            if _HTML_TAG_RE.sub("", rest).strip():
+                errs.append("head_text")
     return errs
 
 
@@ -613,6 +736,50 @@ def check_lazy(js):
                 bad = True
         if bad:
             errs.append("script_in_" + n)
+    for n in JS_SCANNED:
+        errs += js_use_errors(n, js[n])
+    return errs
+
+
+def ident_uses(v, ident_re, conts):
+    """({continuation: count}, unmatched) for every identifier match in v: the text after the name (white space
+    squeezed, at most 96 characters read) must start with one of the continuations."""
+    counts, bad = dict.fromkeys(conts, 0), 0
+    for mm in ident_re.finditer(v):
+        nxt = M._squeeze(v[mm.end():mm.end() + 96])
+        for c in conts:
+            if nxt.startswith(c):
+                counts[c] += 1
+                break
+        else:
+            bad += 1
+    return counts, bad
+
+
+def cell_uses_ok(v):
+    """extras.js: the identifier cell is exactly its declaration plus direct calls with a safe literal tag."""
+    calls = _CELL_CALL_RE.findall(v)
+    return len(_CELL_ID_RE.findall(v)) == len(calls) and v.count(CELL_DECL) == 1 and calls.count("tag") == 1 and \
+        all(a in SAFE_TAGS for a in calls if a != "tag")
+
+
+def js_use_errors(n, text):
+    """Errors for the identifier pins of one JS file on its case-preserving comment-stripped and decoded views
+    (document continuations, Object/Array read-only, extras.js cell) and on its lowercase compacted views (the
+    single allowed prototype use; the code-only forbidden words on the comment-stripped views)."""
+    errs = []
+    ccv = case_code_views(text)
+    want = DOC_USES[n]
+    if not ccv or any(ident_uses(v, _DOC_ID_RE, tuple(want)) != (want, 0) for v in ccv):
+        errs.append("document_" + n)
+    if not ccv or any(ident_uses(v, _GLOBAL_ID_RE, (".",))[1] for v in ccv):
+        errs.append("global_shadow_" + n)
+    if n == "extras.js" and (not ccv or not all(cell_uses_ok(v) for v in ccv)):
+        errs.append("cell_alias")
+    cvs = code_views(text)
+    if not cvs or any("prototype" in v.replace(PROTO_OK, "") for v in M.views(text) + cvs) or \
+            any(tok in v for v in cvs for tok in CODE_FORBIDDEN):
+        errs.append("prototype_or_global_" + n)
     return errs
 
 
@@ -709,7 +876,12 @@ def check_i18n(js, html):
         errs.append("review_flag_en")
     if d["en"].get("untranslated") != "[untranslated]":
         errs.append("untranslated_en")
-    for k in _I18N_ATTR_RE.findall(html):
+    attrs = _I18N_ATTR_RE.findall(html)
+    # Every data-i18n* occurrence (any case, quote, key shape, raw or decoded view) must be a matched attribute.
+    if html.lower().count("data-i18n") != len(attrs) or any(v.count("data-i18n") != len(attrs)
+                                                             for v in M.views(html)):
+        errs.append("html_i18n_attr")
+    for k in attrs:
         if k not in d["en"]:
             errs.append("html_key_" + k)
     core = code_views(js["core.js"])
@@ -923,6 +1095,23 @@ def bench_cases():
                                _fill72('data-i18n-aria="' + "a9" * 21 + 'data-i18n-ari'))
     cases["v56_lazy_calls"] = (lambda s: len(_LAZY_CALL_RE.findall(s)) + len(_LAZY_ANY_RE.findall(s)),
                                _fill72('functionlazy("' + "a" * 20 + 'lazy(name,done'))
+    # Delta-2 scanners: widened unit pattern, long-number guard, value sums, head structure, i18n attribute
+    # parity, document/Object/Array/cell identifier pins.
+    cases["v56_css_px_over_units"] = (lambda s: css_px_over(s, "margin"),
+                                      _fill72("1cqmin.2cqmax3svh4dvh5vb6cqi7lvh8vh9cqb0q"))
+    cases["v56_css_long"] = (lambda s: _CSS_LONG_RE.search(s), _fill72("9" * 12 + ".e+" + "9" * 4 + "x"))
+    cases["v56_css_value_sums"] = (lambda s: [css_value_errors("grid-template-columns", s[i:i + CSS_MAX_VALUE])
+                                              for i in range(0, len(s), CSS_MAX_VALUE)],
+                                   _fill72("repeat(auto-fill,minmax(min(100%,300px),1fr)) calc(100% - 9px) "))
+    cases["v56_head_marks"] = (lambda s: len(_HB_RE.findall(s)) + len(_HTML_TAG_RE.findall(s)),
+                               _fill72("<header</headx<bodyy<x<a" + "b" * 40))
+    cases["v56_head_errors"] = (lambda s: head_errors(s, LINK_TAG), _fill72("<head></head><body></body><p>"))
+    cases["v56_i18n_parity"] = (lambda s: s.lower().count("data-i18n") + len(_I18N_ATTR_RE.findall(s)),
+                                _fill72("DATA-I18N='x' data-i18n=\"\" "))
+    cases["v56_ident_document"] = (lambda s: ident_uses(s, _DOC_ID_RE, tuple(DOC_USES["core.js"])),
+                                   _fill72("document  .  body.appendChild(b) xdocument "))
+    cases["v56_ident_global"] = (lambda s: ident_uses(s, _GLOBAL_ID_RE, (".",)), _fill72("Object Array.x ObjectURL "))
+    cases["v56_ident_cell"] = (cell_uses_ok, _fill72('cell("abcdefghi", cell(tag, cellx cell.call('))
     return cases
 
 

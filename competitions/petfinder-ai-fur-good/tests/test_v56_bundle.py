@@ -3,7 +3,8 @@
 The verifier is executed from its file as a private module (the same way it loads the pinned v5.5 gate). Every
 gate is exercised on the real tree and on in-memory mutations: timer injection, CSP drift, budget overrun,
 model slice tamper, overflow-x: hidden, a 360px width, a missing i18n key, allowlist drift and a train-ID leak.
-Delta1Tests replays every proof of concept of the Round-0 blind review (I-1..I-4, N-2, N-3).
+Delta1Tests replays every proof of concept of the Round-0 blind review (I-1..I-4, N-2, N-3); Delta2Tests replays
+every proof of concept of the Delta-1 blind review (D1-I-1..D1-I-4, D1-N-1, D1-N-2).
 Train IDs are synthetic ('qz' prefix, never hex), so no real ID appears here. Temporary files go under the real
 path of the system temporary directory and are removed by the tests.
 """
@@ -613,6 +614,138 @@ class Delta1Tests(unittest.TestCase):
                          ('"photo_count": 3, "sim_id": "SIM-0001"', '"photo_count": 1.5, "sim_id": "SIM-0001"')):
             with self.subTest(new=new):
                 self.assertIn("listing_SIM-0001", W.check_steps(js_with("triage.js", old, new), TXT["index.html"])[2])
+
+
+ANCHOR = {"core.js": "var LOCALES", "triage.js": "var model = null;", "extras.js": "var watch ="}
+
+
+def js_insert(name, extra):
+    return js_with(name, ANCHOR[name], extra + "\n  " + ANCHOR[name])
+
+
+class Delta2Tests(unittest.TestCase):
+    """Regressions for every Delta-1 blind review proof of concept (D1-I-1..I-4) and the nits D1-N-1/D1-N-2."""
+
+    # D1-I-1: the head may not be closed (explicitly or implicitly) before the CSP.
+    def test_d2_i1_head_closed_before_csp(self):
+        for extra in ("</HEAD>", "<body>", "<p></p>", "</head>", "<BODY>", "stray text", "<noscript></noscript>",
+                      "<div>"):
+            with self.subTest(extra=extra):
+                html = TXT["index.html"].replace(CSP_LINE, extra + "\n" + CSP_LINE, 1)
+                errs = W.check_html(html, V55_HTML)
+                self.assertTrue({"head_structure", "head_order", "head_tags", "head_text"} & set(errs), errs)
+
+    def test_d2_i1_real_head_clean(self):
+        self.assertEqual(W.head_errors(TXT["index.html"], CSP_LINE[:-1]), [])
+        self.assertEqual(W.check_html(TXT["index.html"], V55_HTML), [])
+
+    def test_d2_i1_full_gate_no_go(self):
+        ok, out = evaluate(new=web_mutated("index.html", CSP_LINE, "</HEAD>\n" + CSP_LINE))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G5_html_csp"])
+        self.assertTrue(out["gates"]["G3_manifest"])
+
+    # D1-I-2: sums, multi-track, overlong numbers and viewport-height / container units.
+    def test_d2_i2_width_pocs(self):
+        decls = ("width: calc(336px + 336px);", "width: calc(100% + 300px);", "inline-size: calc(336px + 336px);",
+                 "flex-basis: calc(336px + 336px);", "margin-left: calc(300px + 300px);",
+                 "grid-template-columns: 336px 336px;", "margin-left: 5000000000000px;",
+                 "margin-left: 400.0000000000000px;", "margin-left: 1e00005px;", "padding-left: 100vh;",
+                 "margin-left: 100dvh;", "width: calc(100% - -300px);", "width: calc(100% - (0px - 300px));",
+                 "width: min(336px + 336px, 900px);", "grid-template-columns: 100% 100%;",
+                 "grid-template-columns: 100% 10px;", "padding: 0 200px;", "margin-left: 40cqh;",
+                 "padding-left: 34svh;", "width: 336px +336px;")
+        for d in decls:
+            with self.subTest(decl=d):
+                errs, wide = W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n")
+                self.assertIn("width_over_limit", errs)
+                self.assertTrue(wide)
+
+    def test_d2_i2_allowed_forms_still_pass(self):
+        for d in ("width: calc(100% - 10px);", "grid-template-columns: 2fr 1fr;", "width: min(100%, 300px);",
+                  "padding: 16px 20px;", "margin: 0 0 6px 0;", "grid-template-columns: 50% 50%;",
+                  "border: 1px solid #400000;", "display: grid;", "display: inline-block;"):
+            with self.subTest(decl=d):
+                self.assertEqual(W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n"), ([], []))
+
+    def test_d2_n1_display_inline(self):
+        for rule in ("button { display: inline; }", "button { display: contents; }",
+                     ".lang { display: inline !important; }"):
+            with self.subTest(rule=rule):
+                self.assertIn("display_inline", W.check_css(TXT["app.css"] + rule + "\n")[0])
+
+    def test_d2_i2_full_gate_no_go(self):
+        ok, out = evaluate(new=web_mutated("app.css", "body {", "body {\n  padding-left: 100vh;"))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G6_css_360px_44px"])
+
+    # D1-I-3: cell alias/.call, document[...] and document.head smuggling, join/defineProperty.
+    def test_d2_i3_extras_cell_alias_and_call(self):
+        for extra in ('var _mk = cell; var _st = _mk("style", "button{min-height:1px}"); '
+                      "document.head.appendChild(_st);",
+                      'var _t = "sc"; _t += "ript"; var _k = "sr"; _k += "c"; var _s = cell.call(null, _t, ""); '
+                      '_s[_k] = "evil.js"; document.head.appendChild(_s);',
+                      'var _q = cell; _q("div", "x");', 'var _r = cell.apply(null, ["div", "x"]);'):
+            with self.subTest(extra=extra[:40]):
+                errs = W.check_lazy(js_insert("extras.js", extra))
+                self.assertIn("cell_alias", errs)
+
+    def test_d2_i3_document_bracket_join_and_concat(self):
+        joined = ('var _c = ["c","r","e","a","t","e","E","l","e","m","e","n","t"].join(""); '
+                  'var _t = ["s","c","r","i","p","t"].join(""); var _k = ["s","r","c"].join(""); '
+                  'var _s = document[_c](_t); _s[_k] = "evil.js"; document.head.appendChild(_s);')
+        concat = ('var _c = "create"; _c += "Element"; var _t = "scr"; _t += "ipt"; var _k = "sr"; _k += "c"; '
+                  'var _s = document[_c](_t); _s[_k] = "evil.js"; document.head.appendChild(_s);')
+        for name in W.JS_SCANNED:
+            for extra in (joined, concat):
+                with self.subTest(name=name, extra=extra[:20]):
+                    errs = W.check_lazy(js_insert(name, extra))
+                    self.assertIn("document_" + name, errs)
+
+    def test_d2_i3_define_property_and_aliases(self):
+        for name, extra, want in (
+                ("core.js", 'var _k = "sr"; _k += "c"; Object.defineProperty(document.head, _k, { value: "e" });',
+                 "core_dom_tokens"),
+                ("core.js", "var d = document;", "document_core.js"),
+                ("triage.js", "var h = document.head;", "document_triage.js"),
+                ("extras.js", "var w = window;", "prototype_or_global_extras.js"),
+                ("triage.js", "var h = $(\"x\").ownerDocument;", "script_in_triage.js"),
+                ("core.js", "Object.setPrototypeOf(api, null);", "core_dom_tokens")):
+            with self.subTest(name=name, extra=extra):
+                self.assertIn(want, W.check_lazy(js_insert(name, extra)))
+
+    def test_d2_n2_object_shadow_and_prototype(self):
+        for name, extra, want in (("core.js", "var Object = { freeze: function (x) { return x; } };",
+                                   "global_shadow_core.js"),
+                                  ("triage.js", "function f(Array) { return Array; }", "global_shadow_triage.js"),
+                                  ("core.js", "Array.prototype.indexOf = function () { return 0; };",
+                                   "prototype_or_global_core.js"),
+                                  ("extras.js", "self.Object = null;", "global_shadow_extras.js")):
+            with self.subTest(name=name, extra=extra):
+                self.assertIn(want, W.check_lazy(js_insert(name, extra)))
+
+    def test_d2_i3_real_pins_clean(self):
+        for n in W.JS_SCANNED:
+            with self.subTest(name=n):
+                self.assertEqual(W.js_use_errors(n, JS[n]), [])
+
+    def test_d2_i3_full_gate_no_go(self):
+        ok, out = evaluate(new=web_mutated("extras.js", "var watch =", "var _mk = cell;\n  var watch ="))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G8_lazy_loader"])
+
+    # D1-I-4: every data-i18n occurrence must be a matched attribute.
+    def test_d2_i4_unmatched_i18n_attributes(self):
+        for new in ('data-i18n-aria="MISSING_KEY"', 'data-i18n="missing-key"', "data-i18n='missing_sq'",
+                    'data-i18n=""', 'DATA-I18N="title"'):
+            with self.subTest(new=new):
+                html = TXT["index.html"].replace('data-i18n-aria="lang_label"', new, 1)
+                self.assertIn("html_i18n_attr", W.check_i18n(JS, html))
+
+    def test_d2_i4_full_gate_no_go(self):
+        ok, out = evaluate(new=web_mutated("index.html", 'data-i18n-aria="lang_label"', 'data-i18n=""'))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G10_i18n"])
 
 
 class PerfAndSourceTests(unittest.TestCase):
