@@ -495,5 +495,206 @@ class Delta1Tests(TempCase):
         self.assertEqual(os.listdir(fe), [])
 
 
+# Delta-2 corpora: every script the claim table and NFKC treat differently.
+D2_UNITS = ("plain ascii 42", "\u00e9", "caf\u00e9 \u00df", "\u4e00\u4e8c", "\u0436\u0418", "\U0001f436",
+            "e\u0301", "a\u0308\u0301", "\u200bzw\u200d", "\uff41\uff15", "\uff4e\uff4f\uff0f", "\ufdfa",
+            "\u1100\u1161\u11a8", "\uac00", "\u00ad\u2010\u2212:", "\u2236\ua789", "\u3164\u2800", "\u2126\u212b",
+            "\u1e9b\u0323", "\u0390", "\ufb01", "\u2460", "\u00bd", "\u3000\u3001", "x\u0338", "\u0915\u093c",
+            "\U0001d400", "\u2018no\u2019", "\u00b7\u2022")
+
+
+def _d2_corpus():
+    import random
+    rnd = random.Random(734)
+    pool = "".join(D2_UNITS) + "abc 0123 :-./@\n"
+    out = [u * n for u in D2_UNITS for n in (1, 7, 4500)]
+    out += ["".join(rnd.choice(pool) for _ in range(n)) for n in (5, 50, 500, 5000, 9000)]
+    out += ["\u1100" * 4100 + "\u1161" * 30, "a" * 4095 + "\u1100\u1161" + "\u00e9" * 10, "\u00e9" * 65537]
+    return out
+
+
+def _outcome(fn, *args):
+    try:
+        return "ok", fn(*args)
+    except Exception as e:  # noqa: BLE001 - the exact type and message are compared
+        return type(e).__name__, str(e)
+
+
+class Delta2Tests(TempCase):
+    """Item 734 Delta-2: D1-I-1, D1-I-2 and D1-N-1..D1-N-3 of the Delta-1 blind re-review."""
+
+    # D1-I-1 --------------------------------------------------------------------------------------------------
+    def test_d1_i1_huge_ints_raise_pack_error(self):
+        m = json.loads(P.pack_blobs()[P.MANIFEST_JSON].decode("ascii"))
+        big = 10 ** 5000
+        repros = (dict(m, item=big), dict(m, live_page=dict(m["live_page"], first_load_bytes=big)),
+                  dict(m, writeup=dict(m["writeup"], words=big)),
+                  dict(m, shelter_zip=dict(m["shelter_zip"], bytes=big)),
+                  dict(m, writeup=dict(m["writeup"], labels=dict(m["writeup"]["labels"], NOT_YET_RUN=big))))
+        for i, bad in enumerate(repros):
+            with self.assertRaises(P.PackError, msg=i):
+                P.manifest_md(bad)
+        self.assertEqual(P.manifest_md(dict(m, item=2 ** 1023)).count("Item %d" % 2 ** 1023), 1)
+        files = m["live_page"]["files"]
+        for bad in (dict(m, live_page=dict(m["live_page"], files=files * 5000)),
+                    dict(m, owner_steps=["x" * 70000]), dict(m, owner_steps=["x" * 30000] * 3)):
+            with self.assertRaises(P.PackError):
+                P.manifest_md(bad)
+        self.assertEqual(P.manifest_md(m), P.pack_blobs()[P.MANIFEST_MD].decode("ascii"))
+
+    # D1-I-2 --------------------------------------------------------------------------------------------------
+    def test_d1_i2_claim_view_bit_identical(self):
+        for t in _d2_corpus():
+            self.assertEqual(_outcome(P._claim_view, t), _outcome(K.claim_view, t), ascii(t[:24]))
+        for bad in (None, 1, b"x"):
+            self.assertEqual(_outcome(P._claim_view, bad), _outcome(K.claim_view, bad))
+
+    def test_d1_i2_writeup_checks_match_frozen_kit(self):
+        texts = [P.writeup_text(), P.writeup_text().replace("42,704 B", "42,658 B"), "no markers \u00e9 3 seconds"]
+        texts += [P.BEGIN + u * 50 + " 12 shelters https://x.y a@b.co " + P.END for u in D2_UNITS]
+        texts += [P.BEGIN + "\U0001f436" * 65536 + P.END, P.BEGIN + "\ufdfa" * 4000 + P.END, P.BEGIN * 2]
+        for t in texts:
+            want = _outcome(K.check_writeup_text, t)
+            want = (want[0], ["WRITEUP_" + x for x in want[1]["findings"]]) if want[0] == "ok" else \
+                ("ok", ["WRITEUP_UNSCANNABLE: %s" % want[1]])
+            got = P._writeup_findings(t)
+            mine = [x for x in got if x.startswith("WRITEUP_") and not x.startswith(
+                ("WRITEUP_MARKERS", "WRITEUP_OUTSIDE_MARKERS", "WRITEUP_ITEM701_TOKENS"))]
+            if want[1] and want[1][0].startswith("WRITEUP_UNSCANNABLE"):
+                self.assertEqual(got, want[1], ascii(t[:30]))
+            else:
+                self.assertEqual(mine, want[1], ascii(t[:30]))
+        # The whole-file view handed to the train-ID scan equals the frozen claim view of the whole file.
+        for u in D2_UNITS:
+            for t in (P.BEGIN + u * 40 + P.END + "\n", u * 3 + P.BEGIN + u * 40 + P.END + u * 5, u * 30):
+                self.assertEqual(P._writeup_scan(t)[1], K.claim_view(t), ascii(t[:30]))
+
+    def test_d1_i2_scan_helpers_match_frozen_kit(self):
+        pf = P._prefix_filter(IDS["ci"])
+        self.assertEqual(pf[:2], K._prefix_filter(IDS["ci"]))
+        self.assertEqual(P._prefix_filter({}), (0, frozenset(), frozenset()))
+        for t in _d2_corpus()[:60] + ["zq0000042 \u00e9zq00000", "0123456789abcdef" * 300, "zq" * 4000]:
+            low = t.casefold()
+            self.assertEqual(P._candidates(low, pf[0], pf[1], pf[2]), K._candidates(low, pf[0], pf[1]))
+            self.assertEqual(P._claim_translate(t), t.translate(K._CLAIM_TABLE))
+            st, v = _outcome(K.claim_view, t)
+            if st != "ok":
+                continue
+            lw = K._low(v)
+            self.assertEqual(P._timing(v, lw), K._timing_view(v, lw))
+            self.assertEqual(P._count(lw), K._count_low(lw))
+            self.assertEqual(P._urls(v), K._url_view(v, (K.LIVE_URL,)))
+            self.assertEqual(P._pii(t, v), K._pii_view(t, v))
+            self.assertEqual(P._byte_figs(v), K._byte_view(v))
+            n = P._norm_low(lw)
+            self.assertEqual(P._punct_view(n), " ".join(n.translate(P._PUNCT_TABLE).split()))
+            if len(t) <= 65536 and _outcome(K.id_hits, t, IDS)[0] == "ok":
+                self.assertEqual(P._id_scan(t, IDS, pf), K.id_hits(t, IDS), ascii(t[:20]))
+                self.assertEqual(P._id_scan(t, IDS, pf, v), K.id_hits(t, IDS), ascii(t[:20]))
+
+    def test_d1_i2_check_id_table_matches_frozen_kit(self):
+        good = P.synthetic_ids()
+        bads = [None, {}, dict(good, n=-1), dict(good, n=True), dict(good, cs=[]),
+                dict(good, cs={32: ["zq"]}), dict(good, cs={0: frozenset()}), dict(good, cs={True: frozenset()}),
+                dict(good, cs={9: frozenset({"zq0000001", "zq1"})}), dict(good, ci={9: frozenset({b"x"})}),
+                dict(good, cs={9: frozenset({"ZZ0000001"})}), dict(good, cs={2: {"\u00df\u00df"}}, ci={4: {"ssss"}}),
+                dict(good, cs={2: {"\u00dfa"}}, ci={3: {"ssa"}}), dict(good, cs={1: {"\u00df"}}, ci={1: {"s"}})]
+        for ids in [good] + bads:
+            self.assertEqual(_outcome(P._check_id_table, ids), _outcome(K._check_id_table, ids), ascii(ids)[:60])
+
+    def test_d1_i2_one_claim_view_per_scanned_text(self):
+        calls = []
+        real = K._nfkc_capped
+
+        def counting(pre, cap):
+            calls.append(len(pre))
+            return real(pre, cap)
+
+        canon = P.pack_blobs()
+        blobs = P._reseal(dict(canon, **{P.WRITEUP_FILE: (P.BEGIN + "\uff41" * 20000 + P.END).encode("utf-8"),
+                                         P.MANIFEST_MD: ("\uff41" * 20000).encode("utf-8")}))
+        K._nfkc_capped = counting
+        try:
+            P.verify_blobs(blobs, IDS)
+        finally:
+            K._nfkc_capped = real
+        self.assertEqual(len(calls), 2, calls)  # writeup and Markdown manifest: one NFKC pass each (was 5)
+
+    def test_d1_i2_bench_probes_under_budget(self):
+        probes = {p[0]: p for p in P._bench_probes()}
+        for n in ("p01_writeup_cjk_65536c", "p03_writeup_emoji_65536c", "p04_vb_writeup_latin1_65536b",
+                  "p10_vb_2files_latin1_120kb", "r07_vb_all3_latin1_180kb", "r08_vb_all3_cjk_195kb",
+                  "p09_vb_all3_latin1_65536bx3"):
+            _, fn, arg = probes[n]
+            if type(arg) is dict:
+                self.assertTrue(all(len(arg[f]) <= P.FILE_CAP for f in P.SEALED), n)
+            self.assertLessEqual(_dual_gc_median_ms(fn, arg), P.REDOS_MAX_MS, n)
+        b = probes["p09_vb_all3_latin1_65536bx3"][2]
+        self.assertEqual([len(b[f]) for f in P.SEALED], [65536, 65536, 65536])
+
+    # D1-N-1 --------------------------------------------------------------------------------------------------
+    def test_d1_n1_typographic_punctuation(self):
+        d5 = ("no\u2019timers", "\u201cno\u201d timers", "\u2018no\u2019 timers", "no\u00b7timers", "no\u2022timers",
+              "no\u2044timers", "no\u2215timers", "no\u3001timers", "no\u3002timers", "no\u00abtimers\u00bb")
+        mp4 = ("MP4\u2019READY", "MP4\u00b7READY", "MP4\u2044READY", "\u201cMP4\u201d ready")
+        for t in d5:
+            self.assertTrue(P.d5_findings(t), ascii(t))
+            self.assertTrue([x for x in P.copy_findings("P", t) if "BARE_NO_TIMERS" in x], ascii(t))
+        for t in mp4:
+            self.assertTrue(P.mp4_ready_hits(t), ascii(t))
+            self.assertTrue([x for x in P.copy_findings("P", t) if "MP4_READY_CLAIM" in x], ascii(t))
+        self.assertEqual((P.D2_D5_TYPO_FORMS, P.D2_MP4_TYPO_FORMS), (d5, mp4))
+        canon = P.pack_blobs()
+        for n in P.SEALED:
+            t = canon[n].decode("ascii")
+            self.assertEqual((P.d5_findings(t), P.mp4_ready_hits(t)), ([], []), n)
+        self.assertEqual(P.verify_blobs(canon, IDS), [])
+
+    # D1-N-2 --------------------------------------------------------------------------------------------------
+    def test_d1_n2_build_manifest_no_kit_error(self):
+        for data in (("\ufdfa" * 4000).encode("utf-8"), (P.BEGIN + "\ufdfa" * 4000 + P.END).encode("utf-8")):
+            with self.assertRaises(P.PackError):
+                P.build_manifest(data)
+            try:
+                P.build_manifest(data)
+            except K.KitError:
+                self.fail("KitError leaked")
+            except P.PackError:
+                pass
+
+    # D1-N-3 --------------------------------------------------------------------------------------------------
+    def test_d1_n3_wrong_case_ancestors_refused(self):
+        sd = os.path.join(self.tmp, "sub_dir")
+        os.mkdir(sd)
+        a = os.path.join(sd, "pack_a")
+        self.assertEqual(P.emit_writeup_pack(a)["status"], "WRITEUP_PACK_GO")
+        os.mkdir(os.path.join(sd, "fs_e"))
+        csv_ok = os.path.join(sd, "train.csv")
+        with open(csv_ok, "w") as f:
+            f.write("\n".join(["RescuerID,PetID"] + ["zq%030d,zq%07d" % (i % 5595, i) for i in range(14993)]) + "\n")
+        self.assertEqual(P.verify_writeup_pack(a, P._ids(csv_ok))["status"], "WRITEUP_PACK_GO")
+        wrong = os.path.join(self.tmp, "SUB_DIR")
+        for fn, arg in ((lambda d: P.verify_writeup_pack(d, IDS), os.path.join(wrong, "pack_a")),
+                        (P.simulate_pack_matrix, os.path.join(wrong, "fs_e")),
+                        (P._ids, os.path.join(wrong, "train.csv"))):
+            with self.assertRaises(P.Refused, msg=arg):
+                fn(arg)
+        cases = [["verify-writeup-pack", "--pack-dir", os.path.join(wrong, "pack_a"), "--train-csv", csv_ok],
+                 ["verify-writeup-pack", "--pack-dir", a, "--train-csv", os.path.join(wrong, "train.csv")],
+                 ["simulate-pack-matrix", "--fs-dir", os.path.join(wrong, "fs_e")],
+                 ["emit-writeup-pack", "--out-dir", os.path.join(sd, "o"), "--train-csv",
+                  os.path.join(wrong, "train.csv")]]
+        for argv in cases:
+            rc, out, err = _run(argv)
+            self.assertEqual((rc, out, err.count("\n")), (2, "", 1), argv)
+        self.assertEqual(os.listdir(os.path.join(sd, "fs_e")), [])
+        rows = {r["case"]: r for r in P.simulate_pack_matrix()["rows"]}
+        for n in ("d2_verify_wrong_case_ancestor", "d2_fs_dir_wrong_case_ancestor",
+                  "d2_train_csv_wrong_case_ancestor"):
+            self.assertEqual((rows[n]["status"], rows[n]["ok"]), ("REFUSED", True), n)
+        for n in ("d2_verify_exact_ancestor", "d2_train_csv_exact_ancestor"):
+            self.assertEqual((rows[n]["status"], rows[n]["ok"]), ("WRITEUP_PACK_GO", True), n)
+
+
 if __name__ == "__main__":
     unittest.main()

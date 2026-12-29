@@ -90,8 +90,9 @@ covers every case result and the pack hashes and is identical across runs.
 
 ### redos-bench
 
-`>= 24` probes of `60,000` to `262,144` characters, each timed 3 times with the garbage collector on and 3 times
-off; the larger median must be `<= 25 ms`: bare-phrase floods (plain, glued, near, dashed, spaces, zero-width,
+`>= 24` probes (48 after Delta-2) of `60,000` to `262,144` characters, each timed 3 times with the garbage
+collector on and 3 times off; the larger median must be `<= 25 ms`: bare-phrase floods (plain, glued, near, dashed,
+spaces, zero-width,
 fullwidth, combining marks, over the cap), D-5 fix, video markers, pins, copy scans (timing, number words,
 quotes), `SHA256SUMS` floods, manifest nesting, strings and an unclosed string, and `id_hits` on `64 KiB` ASCII
 (frozen kit and pack wrapper) with `128 KiB` and `256 KiB` inputs refused at the `65,536`-character view cap.
@@ -146,3 +147,42 @@ New finding codes: `WRITEUP_OUTSIDE_MARKERS`, `WRITEUP_ITEM701_TOKENS`, `MP4_REA
 punctuation forms, `MP4_READY` in the writeup and both manifests, text outside the markers, a word edit, JSON-key
 smuggling, manifest field edits, a missing hold status, and refusals for a wrong-case pack dir, a wrong-case,
 root or read-only `--fs-dir` and the root pack dir). The tests add `Delta1Tests` (one or more tests per finding).
+
+## Delta-2 hardening (Item 734 Delta-1 blind re-review)
+
+The Delta-1 blind re-review (`0B / 2I / 3N`) found no blocker; Delta-2 closes all 5 findings without weakening a
+check. The canonical pack bytes are unchanged (the same 4 pins as above).
+
+- `D1-I-1` Bounded manifest shapes. `manifest_md` (through `_same_shape`) raises `PackError` for an `int` longer
+  than `MAX_INT_BITS` (`1,024`) bits (`10**5000` cannot be formatted on Python 3.11+), more than `JSON_MAX_NODES`
+  (`20,000`) walked nodes, or more than `65,536` string characters in total, like the frozen kit's
+  `_check_pack_shape`.
+- `D1-I-2` One claim view per scanned text. `_claim_view` is bit-identical to the frozen `claim_view` (unit-tested
+  on ASCII, Latin-1, CJK, Cyrillic, emoji, combining marks, zero-width and fullwidth characters, `U+00DF`, the
+  `U+FDFA` expansion, Hangul jamo and chunk boundaries) but applies the claim table once and runs the frozen
+  chunked NFKC only when `unicodedata.is_normalized` says the mark-free text is not NFKC; the second table pass
+  runs only when NFKC changed the text. `_writeup_findings` computes the body view once and runs the frozen kit's
+  writeup checks on it (the same steps and findings as `check_writeup_text`) plus the pin, D-5, video and
+  `MP4_READY` scans. `verify_blobs` hands that view, joined with the views of the text around the ASCII markers,
+  and the Markdown manifest's copy-scan view to the train-ID scan, so the writeup and the Markdown manifest cost
+  one NFKC pass each (the JSON manifest's copy scan reads its decoded strings, a different text from the file
+  bytes that the ID scan reads, so it has one view per text). Exact fast paths keep the frozen results:
+  Latin-1 strings are translated with an equal 256-byte table, the punctuation view replaces only the characters
+  present, literal pre-checks skip a frozen pattern that cannot match (no ASCII digit, `://`, `.`, `@`, `0` or
+  lookahead letter), an NFKC view equal to the casefolded text reuses the casefolded ID count, the train-ID table
+  check and prefix filter run as C-level set passes, and sparse ID-candidate starts are found with `str.find`.
+  `redos-bench` adds the 7 probes of the review: `p01_writeup_cjk_65536c`, `p03_writeup_emoji_65536c`,
+  `p04_vb_writeup_latin1_65536b`, `p10_vb_2files_latin1_120kb`, `r07_vb_all3_latin1_180kb`,
+  `r08_vb_all3_cjk_195kb` and `p09_vb_all3_latin1_65536bx3` (three `65,536 B` Latin-1 files).
+- `D1-N-1` The D-5 and `MP4_READY` view also reads `U+2018`, `U+2019`, `U+201C`, `U+201D`, `U+00B7`, `U+2022`,
+  `U+2044`, `U+2215`, `U+3001`, `U+3002`, `U+00AB`, `U+00BB`, `U+201A`, `U+201E`, `U+2039` and `U+203A` as a
+  space (NFKC keeps them), so all 14 typographic forms of the review are caught.
+- `D1-N-2` `build_manifest` wraps every frozen-kit call on the body, so a `U+FDFA` expansion past the view cap is a
+  `PackError`, never a leaked `KitError`.
+- `D1-N-3` Exact case on every ancestor. `--pack-dir`, `--fs-dir` and `--train-csv` must list every path component
+  in its parent with the given spelling (`<tmp>/SUB_DIR/pack_a` for `<tmp>/sub_dir/pack_a` on APFS is refused,
+  `rc 2`); an ancestor that cannot be listed is refused.
+
+`simulate-pack-matrix` adds 20 `d2_*` rows (10 typographic D-5 forms, 4 typographic `MP4_READY` forms, and a
+wrong-case ancestor for the pack dir, `--fs-dir` and `--train-csv`, with the exact spelling still passing). The
+tests add `Delta2Tests`.
