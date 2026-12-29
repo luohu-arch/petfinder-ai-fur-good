@@ -136,17 +136,22 @@ _ZW_RANGES = ((0xAD, 0xAD), (0x34F, 0x34F), (0x600, 0x605), (0x61C, 0x61C), (0x6
               (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
               (0xE0001, 0xE0001), (0xE0020, 0xE007F), (0xE0100, 0xE01EF))
 _ZW_RE = re.compile("[%s]" % "".join("\\U%08x-\\U%08x" % ab for ab in _ZW_RANGES))
-# One str.translate table (a single linear C pass) applied after NFKC: Unicode hyphens, dashes and the minus sign
-# (U+2010..U+2015, U+2212; NFKC keeps them) become ASCII '-', and every combining mark (categories Mn and Me of the
-# running unicodedata, all in planes 0-1 and U+E0100..U+E01EF) is deleted, so "12\u2013second", "12\u0301s" and
-# "12\u20dd s" are seen as claims.
+# One str.translate table (a single linear C pass) applied before NFKC and again after it: Unicode hyphens, dashes
+# and the minus sign (U+2010..U+2015, U+2212; NFKC keeps them) become ASCII '-', and every combining mark (categories
+# Mn and Me) and every other non-starter (canonical combining class > 0, e.g. the Mc marks U+302E and U+1B44) of the
+# running unicodedata, all in planes 0-1 and U+E0000..U+E0FFF, is deleted, plus the halfwidth (semi-)voiced sound
+# marks U+FF9E/U+FF9F (Lm, NFKC -> U+3099/U+309A, ccc 8). Deleting them before NFKC keeps NFKC from composing a unit
+# letter with a mark ("12 s\u0301" -> U+015B) and leaves it no run of non-starters to sort (quadratic on CPython
+# 3.9), so "12\u2013second", "12\u0301s", "12 s\u0301" and "12\u20dd s" are seen as claims.
 _HYPHENS = tuple(range(0x2010, 0x2016)) + (0x2212,)
+_HALFWIDTH_SOUND_MARKS = (0xFF9E, 0xFF9F)
 
 
 def _claim_table():
-    cat = unicodedata.category
-    marks = [c for r in (range(0x20000), range(0xE0000, 0xE1000)) for c in r if cat(chr(c)) in ("Mn", "Me")]
-    table = dict.fromkeys(marks)
+    cat, ccc = unicodedata.category, unicodedata.combining
+    marks = [c for r in (range(0x20000), range(0xE0000, 0xE1000)) for c in r
+             if cat(chr(c)) in ("Mn", "Me") or ccc(chr(c)) > 0]
+    table = dict.fromkeys(marks + list(_HALFWIDTH_SOUND_MARKS))
     table.update(dict.fromkeys(_HYPHENS, "-"))
     return table
 
@@ -320,15 +325,17 @@ def slide_texts(slot):
 
 def claim_view(text):
     """The text the timing-claim scan sees: NFKC-normalised (fullwidth digits become ASCII) with zero-width and
-    format characters removed, Unicode hyphens/dashes/minus mapped to '-' and combining marks (Mn, Me) deleted.
-    Capped at MAX_CLAIM_TEXT characters before and after normalisation."""
+    format characters removed, Unicode hyphens/dashes/minus mapped to '-' and combining marks / non-starters deleted
+    (_CLAIM_TABLE, applied before NFKC so no mark composes with a unit letter, and again after it). Capped at
+    MAX_CLAIM_TEXT characters before and after normalisation."""
     if not isinstance(text, str):
         raise RenderFail("timing-claim scan needs a string")
     if len(text) > MAX_CLAIM_TEXT:
         raise RenderFail("text for the timing-claim scan exceeds %d characters" % MAX_CLAIM_TEXT)
     if text.isascii():
         return text
-    view = unicodedata.normalize("NFKC", _ZW_RE.sub("", text))
+    pre = _ZW_RE.sub("", text).translate(_CLAIM_TABLE)
+    view = unicodedata.normalize("NFKC", pre)
     if len(view) > MAX_CLAIM_TEXT:
         raise RenderFail("normalised text for the timing-claim scan exceeds %d characters" % MAX_CLAIM_TEXT)
     return _ZW_RE.sub("", view).translate(_CLAIM_TABLE)
@@ -545,7 +552,8 @@ def id_hits(text, ids):
         raise RenderFail("train-ID scan needs a string")
     if not ids:
         return None
-    if not isinstance(ids, dict) or not all(isinstance(ids.get(k), dict) for k in ("cs", "ci")):
+    if not isinstance(ids, dict) or not all(isinstance(ids.get(k), dict) for k in ("cs", "ci")) or \
+            not _is_int(ids.get("n")) or ids["n"] < 0:
         raise RenderFail("train-ID table malformed")
     for k in ("cs", "ci"):
         for ln, group in ids[k].items():
@@ -678,6 +686,8 @@ def _labels_only(p, k):
         j = p.find("]", k + 1)
         if j < 0:
             raise RenderFail("ffmpeg filter graph has an unclosed '['")
+        if p.find("[", k + 1, j) >= 0:
+            raise RenderFail("ffmpeg filter graph has a nested '[' in an output label")
         k = j + 1
 
 
@@ -1305,6 +1315,7 @@ def _cpu_wall(fn):
 
 def redos_bench(size=256 * 1024):
     cap = MAX_CLAIM_TEXT
+    f07 = "".join(chr(0x0300 + (i % 112)) for i in range(cap))  # mixed-CCC mark flood, built untimed
     probes = {
         "timing_over_cap": lambda: _safe(lambda: timing_claims("1" * size)),
         "timing_digits_cap": lambda: timing_claims("1" * cap),
@@ -1356,6 +1367,10 @@ def redos_bench(size=256 * 1024):
         "timing_combining_mark_256k": lambda: _safe(lambda: timing_claims("1\u0301" * (size // 2))),
         "timing_astral_mark_256kib_utf8": lambda: timing_claims("1" + "\U0001d167" * (cap - 3) + "s"),
         "timing_math_digit_sci_256kib_utf8": lambda: timing_claims("\U0001d7cf" * (cap - 6) + "e3 ms"),
+        "f07_diverse_marks_64k": lambda: timing_claims(f07),
+        "alt_marks_64k": lambda: timing_claims("\u0301\u0323" * (cap // 2)),
+        "mc_nonstarter_64k": lambda: timing_claims("\u302e\u1b44" * (cap // 2)),
+        "mc_lm_nonstarter_64k": lambda: timing_claims("\u302e\uff9e" * (cap // 2)),
     }
     out = {}
     for name, fn in probes.items():

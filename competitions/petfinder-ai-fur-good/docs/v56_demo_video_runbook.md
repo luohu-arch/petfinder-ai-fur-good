@@ -85,11 +85,12 @@ The contact sheet must end exactly at its PNG `IEND` chunk (no trailing bytes).
   verbatim in the script, the SRT, the slides and the QA JSON; the QA records presence per surface.
 - No phone timings, stopwatch readings or shelter trial numbers: a timing-claim scan (a number followed by a time
   unit, or a clock reading) must find 0 hits in the script, captions and slides. The scan runs on the
-  NFKC-normalised text with zero-width/format characters and combining marks (Mn, Me) removed and Unicode
-  hyphens, dashes and the minus sign (U+2010..U+2015, U+2212) mapped to `-`; it accepts any run of spaces, tabs,
-  hyphens or `+` between number and unit (`12  s`, `12-second`, `12\u2013second`, `12+ s`), leading decimals
-  (`.5 s`), scientific notation (`1e3 ms`, `1.5E2 s`) and the units ms/millisecond(s)/us/microsecond(s)/ns as
-  well as s/min/h and their long forms.
+  NFKC-normalised text with zero-width/format characters, combining marks (Mn, Me), every other non-starter
+  (combining class > 0) and U+FF9E/U+FF9F removed both before and after NFKC (so `12 s\u0301` is not composed into
+  another letter) and Unicode hyphens, dashes and the minus sign (U+2010..U+2015, U+2212) mapped to `-`; it
+  accepts any run of spaces, tabs, hyphens or `+` between number and unit (`12  s`, `12-second`,
+  `12\u2013second`, `12+ s`), leading decimals (`.5 s`), scientific notation (`1e3 ms`, `1.5E2 s`) and the units
+  ms/millisecond(s)/us/microsecond(s)/ns as well as s/min/h and their long forms.
 - The airplane-mode shot is a slide labelled `[recorded demo; real-phone check NOT_YET_RUN]`; it is not a
   measurement. Listings are `SIM-0001..SIM-0012 [simulated]`. BM and ZH copy is `NEEDS_NATIVE_REVIEW`.
 - Train IDs: all 20,588 PetFinder training identifiers are scanned case-sensitive, casefolded and
@@ -100,8 +101,8 @@ The contact sheet must end exactly at its PNG `IEND` chunk (no trailing bytes).
   filter graphs must use only allowlisted filter names (no text, movie or command filters); every filter flag
   form is inspected (`-vf`, `-af`, `-filter`, `-filter:<stream spec>`, `-filter_complex`, `-lavfi`), and options
   that load a file (`-filter_script*`, `-filter_complex_script`, any `-..._script` option, the ffmpeg 7 `-/option`
-  form) are refused outright. A filter graph with text after an output label (`scale[out]movie=x.mp4`) or an
-  unclosed `[` is refused.
+  form) are refused outright. A filter graph with text after an output label (`scale[out]movie=x.mp4`), an
+  unclosed `[` or a nested `[` inside an output label (`scale[a[b]`) is refused.
 - Scratch work lives in a private temp dir with prefix `i709.` and is removed on exit. It is created under an
   explicit `$TMPDIR` only when it is absolute as given, has no control/DEL characters (before and after
   resolution), resolves to an existing writable directory and lies outside every git checkout; otherwise under

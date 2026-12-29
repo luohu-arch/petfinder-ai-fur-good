@@ -805,6 +805,77 @@ class Delta2Tests(TmpCase):
         self.assertEqual(M.filter_names("[0:a]aresample=48000[a] [b];[a]volume=1[c]"), ["aresample", "volume"])
 
 
+class Delta3Tests(unittest.TestCase):
+    """Delta-3: D2-I-1, D2-N-1 and D2-N-2 of the Delta-2 blind review (145165470def)."""
+
+    IDS = Delta1Tests.IDS
+    UNIT_MARK_POCS = ("took 12 s\u0301", "took 12 ms\u0301", "took 12 m\u0301s", "took 12 h\u0302r",
+                      "took 12 s\u0323")
+    FLOODS = {"f07_diverse_marks_64k": "".join(chr(0x0300 + (i % 112)) for i in range(65536)),
+              "alt_marks_64k": "\u0301\u0323" * 32768, "mc_nonstarter_64k": "\u302e\u1b44" * 32768,
+              "mc_lm_nonstarter_64k": "\u302e\uff9e" * 32768}
+
+    # D2-I-1 (b): NFKC no longer composes a unit letter with a mark
+    def test_d2_i1_unit_letter_mark_bypass_caught(self):
+        for t in self.UNIT_MARK_POCS:
+            self.assertTrue(M.timing_claims(t), repr(t))
+        for t in ("took 12 s\u0300", "12 \uff53\u0301", "1" + "\u0301\u0323" * 4 + "2 s", "12 s\uff9e",
+                  "12 \u302e\u1b44ms", "12 h\u0302\u0323r"):
+            self.assertTrue(M.timing_claims(t), repr(t))
+
+    def test_d2_i1_claim_table_covers_every_non_starter(self):
+        table = M._CLAIM_TABLE
+        for c in (0x302E, 0x1B44, 0xFF9E, 0xFF9F, 0x0301, 0x0323, 0x20DD):
+            self.assertIn(c, table, hex(c))
+            self.assertIsNone(table[c], hex(c))
+        for c in list(range(0x20000)) + list(range(0xE0000, 0xE1000)):
+            ch = chr(c)
+            if unicodedata.combining(ch) > 0 or unicodedata.category(ch) in ("Mn", "Me"):
+                self.assertIn(c, table, hex(c))
+        self.assertEqual(table[0x2013], "-")
+
+    def test_d2_i1_no_false_positives(self):
+        plan = M.build_plan()
+        for text in (M.script_text(plan), M.cue_text(plan), M.all_slides_text(plan)):
+            self.assertEqual(M.timing_claims(text), [])
+        self.assertEqual(M.validate_plan(plan), [])
+        for t in ("v5.1 \u2192 v5.6", "SIM-0003 \u2013 listing", "caf\u00e9 3 steps", "na\u00efve 2 cats",
+                  "\u00e5ngstr\u00f6m 4 dogs", "12 \u015bmiles", "3 \u1e3fx", "1e3", "x1e3 ms", "1e3sx",
+                  "\u30ac\u30a4\u30c9 5 \uff76\uff9e", "bf84f90a4bc8"):
+            self.assertEqual(M.timing_claims(t), [], repr(t))
+
+    # D2-I-1 (a): mixed-CCC / Mc / Lm non-starter floods stay linear (quadratic NFKC sort on CPython 3.9)
+    def test_d2_i1_non_starter_floods_fast(self):
+        for name, s in self.FLOODS.items():
+            self.assertEqual(len(s), M.MAX_CLAIM_TEXT)
+            best = min(M._cpu_wall(lambda: M.timing_claims(s)) for _ in range(3))
+            self.assertLessEqual(max(best), M.REDOS_MAX_MS, name)
+            self.assertEqual(M.timing_claims(s), [], name)
+        rep = M.redos_bench()
+        for name in self.FLOODS:
+            self.assertIn(name, rep["probes"])
+            self.assertLessEqual(max(rep["probes"][name].values()), M.REDOS_MAX_MS, name)
+
+    # D2-N-1
+    def test_d2_n1_plan_report_ids_without_n(self):
+        for ids in ({"cs": {1: {"a"}}, "ci": {1: {"a"}}}, {"cs": {}, "ci": {}, "n": "1"},
+                    {"cs": {}, "ci": {}, "n": True}, {"cs": {}, "ci": {}, "n": -1}):
+            with self.assertRaises(M.RenderFail, msg=repr(ids)):
+                M.plan_report(M.build_plan(), ids)
+            with self.assertRaises(M.RenderFail, msg=repr(ids)):
+                M.id_hits("hello", ids)
+        self.assertTrue(M.plan_report(M.build_plan(), self.IDS)["ok"])
+
+    # D2-N-2
+    def test_d2_n2_filter_names_nested_bracket(self):
+        for g in ("scale[a[b]", "scale[a][b[c]", "[in]scale[a[b]];format=yuv420p", "scale[[a]"):
+            with self.assertRaises(M.RenderFail, msg=g):
+                M.filter_names(g)
+            with self.assertRaises(M.RenderFail, msg=g):
+                M.guard_ffmpeg(["ffmpeg", "-vf", g])
+        self.assertEqual(M.filter_names("[in]scale=1:2[a] [b];[b]format=yuv420p[c]"), ["scale", "format"])
+
+
 @unittest.skipUnless(importlib.util.find_spec("PIL") is not None, "Pillow not installed")
 class SheetTests(unittest.TestCase):
     def test_contact_sheet(self):
