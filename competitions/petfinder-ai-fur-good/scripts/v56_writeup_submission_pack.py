@@ -17,8 +17,13 @@ scanners are reused unchanged.
       Deterministic fixture matrix; one JSON report whose digest is identical across runs. Fixtures live in a
       private temp dir (prefix "i734.") that is removed at the end.
   redos-bench
-      >= 24 adversarial 64-256 KiB probes, 3 runs with the garbage collector on and 3 off; pass when the larger
-      median is <= 25 ms for every probe.
+      >= 24 adversarial 64-256 KiB probes (Delta-1 adds 11 non-ASCII copy-scan, writeup, manifest and 60,000 B
+      Markdown-manifest probes), 3 runs with the garbage collector on and 3 off; pass when the larger median is
+      <= 25 ms for every probe.
+
+Delta-1 (Item 734 R0 review I-1..I-4, N-1..N-3): one claim view per copy scan; exact shapes and PackError on every
+public entry point; exact-case --pack-dir, --fs-dir and --train-csv; D-5 punctuation view, MP4_READY claims, JSON
+keys and text outside the delta markers scanned; the Item 701 token hash and every manifest field checked.
 
 Exit codes: 0 pass; 1 a check failed (JSON report on stdout); 2 bad command line, unsafe path or unreadable input
 (stdout stays empty, one line on stderr).
@@ -195,8 +200,10 @@ def writeup_text():
 
 
 def item701_tokens_sha256(body):
-    """SHA-256 of the whitespace-collapsed body with the D-5 fix reverted (the Item 701 block it came from)."""
-    _need(body, str, "body")
+    """SHA-256 of the whitespace-collapsed body with the D-5 fix reverted (the Item 701 block it came from). The body
+    is refused above FILE_CAP characters before any work."""
+    if len(_need(body, str, "body")) > FILE_CAP:
+        raise PackError("body exceeds %d characters" % FILE_CAP)
     return hashlib.sha256(" ".join(body.split()).replace(D5_NEW, D5_OLD).encode("utf-8")).hexdigest()
 
 
@@ -215,8 +222,14 @@ def _label_counts(body):
 def build_manifest(writeup_bytes):
     """The judge-repro manifest for a writeup (bytes). Durations are integers (never prose), and no string holds a
     video link: the video stays MP4_HOLD_PENDING_KOKORO."""
+    k = judge_kit()
     _need(writeup_bytes, bytes, "writeup_bytes")
-    body = judge_kit().writeup_body(writeup_bytes.decode("utf-8"))
+    try:
+        body = k.writeup_body(writeup_bytes.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise PackError("writeup_bytes is not UTF-8") from None
+    except k.KitError as e:
+        raise PackError(str(e)) from None
     cmd = "python3 -I -B scripts/"
     return {
         "schema": SCHEMA, "item": ITEM, "kind": "judge-repro-manifest", "identity": "luohu-arch",
@@ -264,8 +277,32 @@ def build_manifest(writeup_bytes):
     }
 
 
+def _same_shape(x, tmpl):
+    """True when x has exactly the builtin types and dict keys of tmpl at every level; list items follow the shape of
+    tmpl's first item. Iterative and bounded by tmpl's depth (x may be any object)."""
+    stack = [(x, tmpl)]
+    while stack:
+        a, t = stack.pop()
+        if type(a) is not type(t):
+            return False
+        if type(t) is dict:
+            if a.keys() != t.keys():
+                return False
+            stack.extend((a[key], t[key]) for key in t)
+        elif type(t) is list and t:
+            stack.extend((item, t[0]) for item in a)
+    return True
+
+
 def manifest_md(m):
-    """Markdown view of a manifest dict (ASCII; built only from build_manifest-shaped values)."""
+    """Markdown view of a manifest dict (ASCII). PackError unless m has exactly the build_manifest shape (same keys
+    and builtin types at every level)."""
+    if type(m) is not dict or not _same_shape(m, _canon()[1]):
+        raise PackError("m must have the build_manifest shape")
+    return _md(m)
+
+
+def _md(m):
     lp, z, v, w = m["live_page"], m["shelter_zip"], m["video"], m["writeup"]
     rows = ["# v5.6 judge reproduction manifest (Item %d)" % m["item"], "",
             "- Identity: `%s` (academic). Release commit `%s`; judge kit `%s` at `%s` (`%s`)." % (
@@ -294,25 +331,58 @@ def manifest_md(m):
     return "\n".join(rows) + "\n"
 
 
+_CANON = []
+
+
+def _manifest_keys(m):
+    """Every dict key of a manifest tree (iterative)."""
+    out, stack = set(), [m]
+    while stack:
+        x = stack.pop()
+        if type(x) is dict:
+            out.update(x)
+            stack.extend(x.values())
+        elif type(x) is list:
+            stack.extend(x)
+    return frozenset(out)
+
+
+def _canon():
+    """(canonical blobs, canonical manifest, canonical manifest key names), built once (deterministic). Internal:
+    callers never mutate them; pack_blobs() hands out a copy."""
+    if not _CANON:
+        wb = writeup_text().encode("ascii")
+        m = build_manifest(wb)
+        blobs = {WRITEUP_FILE: wb,
+                 MANIFEST_JSON: (json.dumps(m, ensure_ascii=True, sort_keys=True, indent=1, allow_nan=False) +
+                                 "\n").encode("ascii"),
+                 MANIFEST_MD: _md(m).encode("ascii")}
+        blobs[SUMS_FILE] = sums_bytes(blobs)
+        _CANON.append((blobs, m, _manifest_keys(m)))
+    return _CANON[0]
+
+
 def pack_blobs():
     """{file name: bytes} of the canonical pack (deterministic)."""
-    wb = writeup_text().encode("ascii")
-    m = build_manifest(wb)
-    blobs = {WRITEUP_FILE: wb,
-             MANIFEST_JSON: (json.dumps(m, ensure_ascii=True, sort_keys=True, indent=1, allow_nan=False) +
-                             "\n").encode("ascii"),
-             MANIFEST_MD: manifest_md(m).encode("ascii")}
-    blobs[SUMS_FILE] = sums_bytes(blobs)
-    return blobs
+    return dict(_canon()[0])
 
 
 def sums_bytes(blobs):
+    """SHA256SUMS bytes for the SEALED files of blobs (an exact dict holding exact bytes for each SEALED name; other
+    keys are ignored). PackError otherwise."""
+    if type(blobs) is not dict or not all(type(blobs.get(n)) is bytes for n in SEALED):
+        raise PackError("blobs must be a dict holding bytes for %s" % ", ".join(SEALED))
     return "".join("%s  %s\n" % (hashlib.sha256(blobs[n]).hexdigest(), n) for n in SEALED).encode("ascii")
 
 
 # ------------------------------------------------------------------------------------------- scanners
 
 _ALNUM = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
+# D-5 and MP4_READY scanner view: every ASCII character that is not a letter, digit or space reads as a space, so
+# inline separators and Markdown ('no/timers', 'no_timers', '**no** timers', '`no` `timers`', 'no (timers)',
+# "no'timers") collapse to the bare phrase. One str.translate pass (NFKC already folded fullwidth punctuation).
+_PUNCT_TABLE = {c: " " for c in range(0x21, 0x7F) if not chr(c).isalnum()}
+MP4_READY_PHRASES = ("mp4 ready", "mp4ready")
 
 
 def norm_view(text):
@@ -321,7 +391,16 @@ def norm_view(text):
     _need(text, str, "text")
     if len(text) > FILE_CAP:
         raise PackError("text exceeds %d characters" % FILE_CAP)
-    return " ".join(judge_kit().claim_view(text).casefold().replace("-", " ").split())
+    return _norm_low(judge_kit()._low(judge_kit().claim_view(text)))
+
+
+def _norm_low(low):
+    """norm view from the frozen kit's _low(view) (casefolded, whitespace-collapsed): '-' read as a space."""
+    return " ".join(low.replace("-", " ").split())
+
+
+def _punct_view(norm):
+    return " ".join(norm.translate(_PUNCT_TABLE).split())
 
 
 def _bounded_count(view, phrase):
@@ -333,55 +412,92 @@ def _bounded_count(view, phrase):
     return n
 
 
+def _bare_norm(norm):
+    return _bounded_count(_punct_view(norm), D5_OLD)
+
+
 def _bare_count(text):
-    return _bounded_count(norm_view(text), D5_OLD)
+    return _bare_norm(norm_view(text))
 
 
-def d5_findings(text):
-    """BARE_NO_TIMERS when the bare phrase is present (any case, dash, NFKC or whitespace form)."""
-    n = _bare_count(text)
+def _d5_norm(norm):
+    n = _bare_norm(norm)
     return ["BARE_NO_TIMERS: %d" % n] if n else []
 
 
+def d5_findings(text):
+    """BARE_NO_TIMERS when the bare phrase is present (any case, dash, NFKC, whitespace or inline punctuation and
+    Markdown form)."""
+    return _d5_norm(norm_view(text))
+
+
+def _d5_fix_norm(norm):
+    return " ".join(D5_NEW.casefold().replace("-", " ").split()) in norm
+
+
 def d5_fix_present(text):
-    return " ".join(D5_NEW.casefold().replace("-", " ").split()) in norm_view(text)
+    return _d5_fix_norm(norm_view(text))
+
+
+def _video_norm(norm):
+    return [m for m in VIDEO_MARKERS if m in norm]
 
 
 def video_link_hits(text):
     """Video-link markers (MP4/MOV/WebM file names, video hosts) in the normalised view; at most 64 distinct."""
-    v = norm_view(text)
-    return [m for m in VIDEO_MARKERS if m in v]
+    return _video_norm(norm_view(text))
+
+
+def _mp4_ready_norm(norm):
+    pv = _punct_view(norm)
+    return [p for p in MP4_READY_PHRASES if _bounded_count(pv, p)]
+
+
+def mp4_ready_hits(text):
+    """'MP4_READY' in any case, dash, NFKC, whitespace or punctuation form ('mp4 ready', 'MP4-Ready', 'MP4READY'):
+    the video is MP4_HOLD_PENDING_KOKORO, so no file may call it ready."""
+    return _mp4_ready_norm(norm_view(text))
 
 
 def missing_pins(text):
-    k = judge_kit()
-    flat = " ".join(_need(text, str, "text").split())
-    if len(flat) > FILE_CAP:
+    """Pins (whole tokens) absent from the whitespace-collapsed text; refused above FILE_CAP characters before any
+    split."""
+    if len(_need(text, str, "text")) > FILE_CAP:
         raise PackError("text exceeds %d characters" % FILE_CAP)
+    k = judge_kit()
+    flat = " ".join(text.split())
     return [p for p in PINS if not k.has_token(flat, p)]
 
 
 def copy_findings(prefix, text):
-    """Frozen-kit copy scans (timing, testimonial, shelter count, URL, PII) plus the D-5 and video checks."""
+    """Frozen-kit copy scans (timing, testimonial, shelter count, URL, PII) plus the D-5, video and MP4_READY checks.
+    One claim view (one NFKC pass) feeds every scan: the frozen kit's single-view helpers run on it."""
     k = judge_kit()
+    _need(prefix, str, "prefix")
     if len(_need(text, str, "text")) > FILE_CAP:
         raise PackError("text exceeds %d characters" % FILE_CAP)
-    out = ["%s_TIMING_CLAIM: %s" % (prefix, c) for c in k.timing_claims(text)]
-    out += ["%s_TESTIMONIAL: %s" % (prefix, c) for c in k.testimonial_hits(text)]
-    out += ["%s_SHELTER_COUNT: %s" % (prefix, c) for c in k.shelter_count_claims(text)]
-    out += ["%s_URL: %s" % (prefix, c) for c in k.url_findings(text)]
-    out += ["%s_PII: %s" % (prefix, c) for c, n in sorted(k.pii_hits(text).items()) if n]
-    out += ["%s_%s" % (prefix, f) for f in d5_findings(text)]
-    out += ["%s_MP4_LINK_WHILE_HOLD: %s" % (prefix, c) for c in video_link_hits(text)]
+    view = k.claim_view(text)
+    low = k._low(view)
+    norm = _norm_low(low)
+    out = ["%s_TIMING_CLAIM: %s" % (prefix, c) for c in k._timing_view(view, low)]
+    out += ["%s_TESTIMONIAL: %s" % (prefix, c) for c in k._testimonial_low(low)]
+    out += ["%s_SHELTER_COUNT: %s" % (prefix, c) for c in k._count_low(low)]
+    out += ["%s_URL: %s" % (prefix, c) for c in k._url_view(view, (k.LIVE_URL,))]
+    out += ["%s_PII: %s" % (prefix, c) for c, n in sorted(k._pii_view(text, view).items()) if n]
+    out += ["%s_%s" % (prefix, f) for f in _d5_norm(norm)]
+    out += ["%s_MP4_LINK_WHILE_HOLD: %s" % (prefix, c) for c in _video_norm(norm)]
+    out += ["%s_MP4_READY_CLAIM: %s" % (prefix, c) for c in _mp4_ready_norm(norm)]
     return out
 
 
-def _strings(obj):
-    """Every str (values only) in a strict-JSON tree, iteratively."""
+def _strings(obj, skip_keys=frozenset()):
+    """Every str in a strict-JSON tree, iteratively: values and dict keys (keys in skip_keys, the canonical manifest
+    key names, are not scanned; any other key is, so text smuggled into a key is still caught)."""
     out, stack = [], [obj]
     while stack:
         x = stack.pop()
         if type(x) is dict:
+            out.extend(key for key in x if type(key) is str and key not in skip_keys)
             stack.extend(x.values())
         elif type(x) is list:
             stack.extend(x)
@@ -451,12 +567,15 @@ def verify_blobs(blobs, ids=None):
         f += _manifest_findings(blobs[MANIFEST_JSON], blobs[WRITEUP_FILE])
     if MANIFEST_MD in texts:
         f += _scan_or_flag("MANIFEST_MD", texts[MANIFEST_MD])
+        if not k.has_token(texts[MANIFEST_MD], HOLD_STATUS):
+            f.append("MANIFEST_MD_HOLD_MISSING: the Markdown manifest must state %s" % HOLD_STATUS)
     if ids is not None:
+        pf = k._prefix_filter(ids["ci"])
         for n in SEALED:
             if n not in texts:
                 continue
             try:
-                h = file_id_hits(texts[n], ids)
+                h = _id_scan(texts[n], ids, pf)
             except (PackError, k.KitError):
                 f.append("TRAIN_ID_UNSCANNABLE: %s" % n)
                 continue
@@ -471,6 +590,30 @@ def file_id_hits(text, ids):
     if len(_need(text, str, "text")) > FILE_CAP:
         raise PackError("text exceeds %d characters" % FILE_CAP)
     return judge_kit().id_hits(text, ids)
+
+
+def _id_scan(text, ids, pf):
+    """file_id_hits for a table already validated by the frozen kit's _check_id_table, with its prefix filter pf
+    (_prefix_filter(ids['ci'])) computed once per pack: the same steps as the frozen kit's id_hits (built from its
+    helpers, unchanged), without re-validating the 20,588-ID table for every file."""
+    k = judge_kit()
+    if len(_need(text, str, "text")) > FILE_CAP:
+        raise PackError("text exceeds %d characters" % FILE_CAP)
+    m, prefixes = pf
+    if text.isascii():
+        low = text.casefold()
+        pos = k._candidates(low, m, prefixes)
+        ci = k._count_at(low, ids["ci"], pos)
+        return {"cs": k._count_at(text, ids["cs"], pos), "ci": ci, "nfkc": ci}
+    if len(text) > k.MAX_VIEW_CHARS:
+        raise PackError("non-ASCII text exceeds %d characters" % k.MAX_VIEW_CHARS)
+    view = k._nfkc_capped(text.translate(k._CLAIM_TABLE), k.MAX_VIEW_CHARS).translate(k._CLAIM_TABLE).casefold()
+    low = text.casefold()
+    if len(low) > k.MAX_VIEW_CHARS or len(view) > k.MAX_VIEW_CHARS:
+        raise PackError("casefolded text exceeds %d characters" % k.MAX_VIEW_CHARS)
+    ci = k._count_at(low, ids["ci"], k._candidates(low, m, prefixes))
+    return {"cs": k._windows(text, ids["cs"]) if ci else 0, "ci": ci,
+            "nfkc": k._count_at(view, ids["ci"], k._candidates(view, m, prefixes))}
 
 
 def _scan_or_flag(prefix, text):
@@ -491,15 +634,21 @@ def _writeup_findings(text):
         return ["WRITEUP_UNSCANNABLE: %s" % e]
     if text.count(BEGIN) != 1:
         f.append("WRITEUP_MARKERS: the delta block markers are missing")
+    elif (text[:text.index(BEGIN)] + text[text.index(END) + len(END):]).strip():
+        f.append("WRITEUP_OUTSIDE_MARKERS: text outside the delta block markers")
     f += ["WRITEUP_" + x for x in r["findings"]]
     if r["status"] != "WRITEUP_GO" and not r["findings"]:
         f.append("WRITEUP_HOLD")
     try:
         f += ["MISSING_PIN: %s" % p for p in missing_pins(body)]
-        f += d5_findings(body)
-        if not d5_fix_present(body):
+        norm = norm_view(body)
+        f += _d5_norm(norm)
+        if not _d5_fix_norm(norm):
             f.append("D5_FIX_MISSING")
-        f += ["MP4_LINK_WHILE_HOLD: %s" % c for c in video_link_hits(body)]
+        f += ["MP4_LINK_WHILE_HOLD: %s" % c for c in _video_norm(norm)]
+        f += ["MP4_READY_CLAIM: %s" % c for c in _mp4_ready_norm(norm)]
+        if item701_tokens_sha256(body) != ITEM701_TOKENS_SHA256:
+            f.append("WRITEUP_ITEM701_TOKENS: the delta differs from the Item 701 block beyond the D-5 fix")
     except (PackError, k.KitError) as e:
         f.append("WRITEUP_UNSCANNABLE: %s" % e)
     return f
@@ -513,16 +662,25 @@ def _manifest_findings(data, writeup_bytes):
         return ["MANIFEST_MALFORMED: %s" % e]
     if type(m) is not dict:
         return ["MANIFEST_MALFORMED: top level must be an object"]
+    cm, ckeys = _canon()[1], _canon()[2]
     f = []
+    if m.keys() != cm.keys():
+        f.append("MANIFEST_KEYS: top-level keys differ")
     for key, want in (("schema", SCHEMA), ("item", ITEM), ("kind", "judge-repro-manifest"),
                       ("release_commit", RELEASE_COMMIT)):
         if not k._exact_eq(m.get(key), want):
+            f.append("MANIFEST_FIELD: %s" % key)
+    for key in ("identity", "judge_kit", "live_page", "shelter_zip", "video", "train_id_firewall", "repro",
+                "owner_steps"):
+        if not k._exact_eq(m.get(key), cm[key]):
             f.append("MANIFEST_FIELD: %s" % key)
     v = m.get("video")
     if type(v) is not dict or not k._exact_eq(v.get("status"), HOLD_STATUS):
         f.append("MANIFEST_MP4_STATUS: the video must stay %s" % HOLD_STATUS)
     if type(v) is not dict or "video_link" not in v or v.get("video_link") is not None:
         f.append("MANIFEST_MP4_LINK: no video link while %s" % HOLD_STATUS)
+    if type(v) is not dict or not k._exact_eq(v.get("n3"), cm["video"]["n3"]):
+        f.append("MANIFEST_N3: cue 33 must stay N3_OPEN_DEFERRED with its pinned bounds")
     z = m.get("shelter_zip")
     if type(z) is not dict or not k._exact_eq(z.get("bytes"), ZIP_BYTES) or \
             not k._exact_eq(z.get("sha256"), ZIP_SHA256):
@@ -533,19 +691,32 @@ def _manifest_findings(data, writeup_bytes):
     w = m.get("writeup")
     if type(w) is not dict or not k._exact_eq(w.get("sha256"), hashlib.sha256(writeup_bytes).hexdigest()):
         f.append("MANIFEST_WRITEUP_SHA")
-    text = "\n".join(_strings(m))
+    cw = cm["writeup"]
+    if type(w) is not dict or w.keys() != cw.keys() or \
+            not all(k._exact_eq(w[key], cw[key]) for key in cw if key != "sha256"):
+        f.append("MANIFEST_FIELD: writeup")
+    text = "\n".join(_strings(m, ckeys))
     if len(text) > FILE_CAP:
         return f + ["MANIFEST_UNSCANNABLE: strings exceed %d characters" % FILE_CAP]
     return f + _scan_or_flag("MANIFEST", text)
 
 
+def _exact_dir(k, d, flag):
+    """The last component of d must be listed in its parent with this exact spelling (APFS is case-insensitive, so
+    lstat also finds 'PACK_A' for 'pack_a'); the root directory is refused."""
+    if d == "/":
+        raise Refused("%s must not be the root directory" % flag)
+    k._exact_names(os.path.dirname(d), (os.path.basename(d),), flag)
+    return d
+
+
 def read_pack(pack_dir):
-    """{file name: bytes} from a pack dir: absolute, normalised, symlink-free; the dir must list exactly the 4 pack
-    file names (exact case); each file is a regular file opened with O_NOFOLLOW and size-capped. A file-set
-    mismatch returns the names found (verify_blobs reports PACK_FILE_SET)."""
+    """{file name: bytes} from a pack dir: absolute, normalised, symlink-free, listed in its parent with this exact
+    spelling; the dir must list exactly the 4 pack file names (exact case); each file is a regular file opened with
+    O_NOFOLLOW and size-capped. A file-set mismatch returns the names found (verify_blobs reports PACK_FILE_SET)."""
     k = judge_kit()
     try:
-        d = k.safe_dir(_need(pack_dir, str, "pack_dir"), "--pack-dir")
+        d = _exact_dir(k, k.safe_dir(_need(pack_dir, str, "pack_dir"), "--pack-dir"), "--pack-dir")
         try:
             names = sorted(os.listdir(d))
         except OSError:
@@ -684,6 +855,35 @@ def _blob_cases(canon, ids):
         ("seal_format", dict(canon, **{SUMS_FILE: canon[SUMS_FILE].upper()}), ["SEAL_FORMAT"], []),
         ("file_set_extra", dict(canon, **{"notes.txt": b""}), ["PACK_FILE_SET"], []),
     ]
+    for i, form in enumerate(("no/timers", "no_timers", "no, timers", "no: timers", "no; timers", "**no** timers",
+                              "`no` `timers`", "no (timers)", "no \"timers\"", "no'timers")):
+        cases.append(("d1_bare_phrase_punct_%02d" % i, _with_writeup(
+            canon, lambda t, form=form: t.replace("no storage,", form + ", no storage,")), ["BARE_NO_TIMERS"], []))
+    cases += [
+        ("d1_writeup_mp4_ready", _with_writeup(canon, lambda t: t.replace(END, "Status: MP4_READY.\n" + END)),
+         ["MP4_READY_CLAIM"], []),
+        ("d1_writeup_outside_markers", _with_writeup(canon, lambda t: "Used by 99 shelters.\n" + t),
+         ["WRITEUP_OUTSIDE_MARKERS"], []),
+        ("d1_writeup_outside_url", _with_writeup(canon, lambda t: t + "https://youtu.be/evil\n"),
+         ["WRITEUP_OUTSIDE_MARKERS"], []),
+        ("d1_writeup_word_edit", _with_writeup(canon, lambda t: t.replace("three taps?", "four taps?")),
+         ["WRITEUP_ITEM701_TOKENS"], []),
+        ("d1_manifest_key_smuggle", _with_manifest(canon, lambda m: m["video"].update(
+            {"https://youtu.be/evil_key": 1, D5_OLD: 1, "MP4_READY": 1})),
+         ["MANIFEST_URL", "MANIFEST_BARE_NO_TIMERS", "MANIFEST_MP4_READY_CLAIM", "MANIFEST_FIELD"], []),
+        ("d1_manifest_owner_ready", _with_manifest(canon, lambda m: m["owner_steps"].append("mark it mp4-ready")),
+         ["MANIFEST_MP4_READY_CLAIM", "MANIFEST_FIELD"], []),
+        ("d1_manifest_identity", _with_manifest(canon, lambda m: m.update(identity="someone-else")),
+         ["MANIFEST_FIELD"], []),
+        ("d1_manifest_words", _with_manifest(canon, lambda m: m["writeup"].update(words=701)), ["MANIFEST_FIELD"], []),
+        ("d1_manifest_n3", _with_manifest(canon, lambda m: m["video"]["n3"].update(status="N3_CLOSED")),
+         ["MANIFEST_N3"], []),
+        ("d1_manifest_extra_key", _with_manifest(canon, lambda m: m.update(extra=1)), ["MANIFEST_KEYS"], []),
+        ("d1_manifest_md_ready", _reseal(dict(canon, **{MANIFEST_MD: canon[MANIFEST_MD] + b"MP4 ready.\n"})),
+         ["MANIFEST_MD_MP4_READY_CLAIM"], []),
+        ("d1_manifest_md_no_hold", _reseal(dict(canon, **{MANIFEST_MD: canon[MANIFEST_MD].replace(
+            HOLD_STATUS.encode("ascii"), b"ON_HOLD")})), ["MANIFEST_MD_HOLD_MISSING"], []),
+    ]
     for lab in LABELS:
         cases.append(("missing_label_" + lab.strip("[]").lower(),
                       _with_writeup(canon, lambda t, lab=lab: t.replace(lab, "LABEL")), ["WRITEUP_MISSING_LABEL"], []))
@@ -759,6 +959,20 @@ def _fs_cases(root, ids):
     os.remove(os.path.join(b, "extra.txt"))
     os.mkdir(os.path.join(b, "sub"))
     case("verify_extra_dir", lambda: verify_writeup_pack(b, ids), "WRITEUP_PACK_HOLD", ["PACK_FILE_SET"])
+    # Delta-1: exact-case dirs (refused on a case-insensitive volume; missing, so refused, on a case-sensitive one),
+    # the root directory, and a read-only --fs-dir.
+    case("d1_verify_wrong_case_dir", lambda: verify_writeup_pack(os.path.join(root, "PACK_A"), ids), "REFUSED")
+    case("d1_verify_root_dir", lambda: verify_writeup_pack("/", ids), "REFUSED")
+    fe = os.path.join(root, "fs_empty")
+    os.mkdir(fe)
+    case("d1_fs_dir_wrong_case", lambda: simulate_pack_matrix(os.path.join(root, "FS_EMPTY")), "REFUSED")
+    case("d1_fs_dir_root", lambda: simulate_pack_matrix("/"), "REFUSED")
+    ro = os.path.join(root, "fs_ro")
+    os.mkdir(ro, 0o555)
+    try:
+        case("d1_fs_dir_read_only", lambda: simulate_pack_matrix(ro), "REFUSED")
+    finally:
+        os.chmod(ro, 0o755)
     return out
 
 
@@ -778,18 +992,23 @@ def simulate_pack_matrix(fs_dir=None):
     base = _tmp_base()
     if fs_dir is not None:
         try:
-            base = k.safe_dir(_need(fs_dir, str, "fs_dir"), "--fs-dir")
+            base = _exact_dir(k, k.safe_dir(_need(fs_dir, str, "fs_dir"), "--fs-dir"), "--fs-dir")
             if k._git_marker_above(base):
                 raise Refused("--fs-dir must not lie inside a git checkout or worktree")
             if os.listdir(base):
                 raise Refused("--fs-dir must be empty")
+            if not os.access(base, os.W_OK | os.X_OK):
+                raise Refused("--fs-dir is not writable")
         except k.KitError as e:
             raise Refused(str(e)) from None
         except OSError:
             raise Refused("--fs-dir cannot be listed") from None
     ids = synthetic_ids()
     rows = _blob_cases(pack_blobs(), ids)
-    root = tempfile.mkdtemp(prefix=TMP_PREFIX, dir=base)
+    try:
+        root = tempfile.mkdtemp(prefix=TMP_PREFIX, dir=base)
+    except OSError:
+        raise Refused("cannot create a private fixture dir") from None
     try:
         rows += _fs_cases(os.path.realpath(root) if fs_dir is None else root, ids)
     finally:
@@ -814,6 +1033,11 @@ def _bench_probes():
 
     def fill(unit, n=cap):
         return (unit * (n // len(unit) + 1))[:n]
+
+    canon = pack_blobs()
+
+    def copy(t):
+        return copy_findings("P", t)
 
     sums_flood = ("0" * 64 + "  " + WRITEUP_FILE + "\n") * 760
     deep = b"[" * 30000 + b"]" * 30000
@@ -849,6 +1073,21 @@ def _bench_probes():
         ("id_hits_pack_128k_capped", lambda t: file_id_hits(t, ids), fill("a", 128 * kb)),
         ("id_hits_pack_256k_capped", lambda t: file_id_hits(t, ids), fill("zq000", 256 * kb)),
         ("norm_view_ascii", norm_view, fill("ab- \n")),
+        # Delta-1: 64 KiB non-ASCII copy scans (one claim view per call) and the 60,000 B non-ASCII Markdown manifest.
+        ("d1_copy_fullwidth_a_64k", copy, fill("\uff41")),
+        ("d1_copy_fullwidth_timing_64k", copy, fill("\uff15 \uff53\uff45\uff43\uff4f\uff4e\uff44\uff53 ")),
+        ("d1_copy_fullwidth_d5_near_64k", copy, fill("\uff4e\uff4f \uff54\uff49\uff4d\uff45\uff52 ")),
+        ("d1_copy_latin1_64k", copy, fill("\u00e9")),
+        ("d1_copy_cjk_64k", copy, fill("\u4e00")),
+        ("d1_copy_combining_64k", copy, fill("e\u0301")),
+        ("d1_copy_punct_d5_64k", copy, fill("**no** `timer` (no) 'mp4' ")),
+        ("d1_writeup_latin1_60k", _writeup_findings, BEGIN + "\u00e9" * 60000 + END),
+        ("d1_manifest_latin1_60k", lambda t: _manifest_findings(t.encode("utf-8"), b""),
+         '{"a": "' + "\u00e9" * 60000 + '"}'),
+        ("d1_verify_blobs_md_latin1_60000b", lambda b: verify_blobs(_reseal(dict(canon, **{MANIFEST_MD: b})), ids),
+         ("\u00e9" * 30000).encode("utf-8")),
+        ("d1_verify_blobs_md_cjk_60000b", lambda b: verify_blobs(_reseal(dict(canon, **{MANIFEST_MD: b})), ids),
+         ("\u4e00" * 20000).encode("utf-8")),
     )
 
 
@@ -926,7 +1165,11 @@ def _ids(path):
     if path is None:
         return None
     try:
-        return k.load_train_ids(path)
+        p = k.safe_file(path, "--train-csv")
+        if p == "/":
+            raise Refused("--train-csv must not be the root directory")
+        k._exact_names(os.path.dirname(p), (os.path.basename(p),), "--train-csv")
+        return k.load_train_ids(p)
     except k.KitError as e:
         raise Refused(str(e)) from None
 

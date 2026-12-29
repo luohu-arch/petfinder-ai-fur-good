@@ -248,5 +248,252 @@ class CliTest(TempCase):
                              hashlib.sha256(P.pack_blobs()[P.SUMS_FILE]).hexdigest())
 
 
+def _dual_gc_median_ms(fn, arg):
+    """The larger of the 3-run medians with the garbage collector on and off (the redos-bench rule)."""
+    import gc
+    import time
+    meds = []
+    was = gc.isenabled()
+    try:
+        for on in (True, False):
+            if on:
+                gc.enable()
+            else:
+                gc.disable()
+            runs = []
+            for _ in range(3):
+                t0 = time.perf_counter()
+                fn(arg)
+                runs.append((time.perf_counter() - t0) * 1000.0)
+            meds.append(sorted(runs)[1])
+    finally:
+        if was:
+            gc.enable()
+        else:
+            gc.disable()
+    return max(meds)
+
+
+def _old_copy_findings(prefix, text):
+    """The Item 734 R0 composition (7 claim views) as the reference for the single-view rewrite."""
+    out = ["%s_TIMING_CLAIM: %s" % (prefix, c) for c in K.timing_claims(text)]
+    out += ["%s_TESTIMONIAL: %s" % (prefix, c) for c in K.testimonial_hits(text)]
+    out += ["%s_SHELTER_COUNT: %s" % (prefix, c) for c in K.shelter_count_claims(text)]
+    out += ["%s_URL: %s" % (prefix, c) for c in K.url_findings(text)]
+    out += ["%s_PII: %s" % (prefix, c) for c, n in sorted(K.pii_hits(text).items()) if n]
+    return out
+
+
+class Delta1Tests(TempCase):
+    """Item 734 Delta-1: I-1..I-4 and N-1..N-3 of the R0 blind review."""
+
+    # I-1 ---------------------------------------------------------------------------------------------------
+    def test_i1_copy_findings_single_view_matches_frozen_scans(self):
+        samples = ("plain ascii", "A poster takes 3 seconds and 12 shelters said it is a game changer.",
+                   "\uff15 \uff53\uff45\uff43 at https://evil.example/x?utm_x=1 mail a@b.co +60 12-345 6789",
+                   "\"We love it\" \u4e00\u4e8c e\u0301 www.x.y", "no\u200b timers \u00e9" * 50)
+        for t in samples:
+            got = [x for x in P.copy_findings("P", t) if not x.split(":")[0].endswith(
+                ("BARE_NO_TIMERS", "MP4_LINK_WHILE_HOLD", "MP4_READY_CLAIM"))]
+            self.assertEqual(got, _old_copy_findings("P", t), t[:40])
+
+    def test_i1_copy_findings_64k_non_ascii_under_budget(self):
+        cap = P.FILE_CAP
+        for unit in ("\uff41", "\uff15 \uff53\uff45\uff43\uff4f\uff4e\uff44\uff53 ",
+                     "\uff4e\uff4f \uff54\uff49\uff4d\uff45\uff52 ", "\u00e9", "\u4e00"):
+            text = (unit * (cap // len(unit) + 1))[:cap]
+            ms = _dual_gc_median_ms(lambda t: P.copy_findings("P", t), text)
+            self.assertLessEqual(ms, P.REDOS_MAX_MS, (unit, ms))
+
+    def test_i1_verify_blobs_60000b_markdown_under_budget(self):
+        canon = P.pack_blobs()
+        md = ("\u00e9" * 30000).encode("utf-8")
+        self.assertLessEqual(len(md), P.FILE_CAP)
+        blobs = P._reseal(dict(canon, **{P.MANIFEST_MD: md}))
+        ms = _dual_gc_median_ms(lambda b: P.verify_blobs(b, IDS), blobs)
+        self.assertLessEqual(ms, P.REDOS_MAX_MS, ms)
+
+    def test_i1_bench_has_non_ascii_probes(self):
+        names = [p[0] for p in P._bench_probes()]
+        d1 = [n for n in names if n.startswith("d1_")]
+        self.assertGreaterEqual(len(d1), 6, names)
+        self.assertIn("d1_verify_blobs_md_latin1_60000b", d1)
+        for n in ("d1_copy_fullwidth_a_64k", "d1_copy_fullwidth_timing_64k", "d1_copy_fullwidth_d5_near_64k",
+                  "d1_copy_latin1_64k", "d1_copy_cjk_64k"):
+            self.assertIn(n, d1)
+
+    def test_i1_id_scan_matches_frozen_id_hits(self):
+        pf = K._prefix_filter(IDS["ci"])
+        for t in ("ref zq0000007 ZQ0000008", "\uff5a\uff51\uff10000042 \u00e9", "x" * 100, "\u4e00zq0000001"):
+            self.assertEqual(P._id_scan(t, IDS, pf), K.id_hits(t, IDS), t)
+
+    # I-2 ---------------------------------------------------------------------------------------------------
+    def test_i2_public_api_raises_pack_error_only(self):
+        class StrSub(str):
+            pass
+
+        m = json.loads(P.pack_blobs()[P.MANIFEST_JSON].decode("ascii"))
+        bad_calls = [
+            (P.manifest_md, (None,)), (P.manifest_md, ({},)), (P.manifest_md, (dict(m, item="x"),)),
+            (P.manifest_md, (dict(m, live_page=dict(m["live_page"], files=[1])),)), (P.manifest_md, ([],)),
+            (P.sums_bytes, (None,)), (P.sums_bytes, ({},)), (P.sums_bytes, ({n: "x" for n in P.SEALED},)),
+            (P.build_manifest, (b"\xff\xfe",)), (P.build_manifest, (b"<!-- WRITEUP-V56-DELTA-END -->",)),
+            (P.copy_findings, (123, "hello")), (P.copy_findings, (StrSub("P"), "hello")),
+            (P.copy_findings, (None, "hello")), (P.missing_pins, (" " * 262144,)),
+            (P.missing_pins, ("a" * (P.FILE_CAP + 1),)), (P.item701_tokens_sha256, ("a" * 262144,)),
+        ]
+        for fn, args in bad_calls:
+            with self.assertRaises(P.PackError, msg=fn.__name__):
+                fn(*args)
+        self.assertEqual(P.manifest_md(m), P.pack_blobs()[P.MANIFEST_MD].decode("ascii"))
+
+    def test_i2_simulate_read_only_fs_dir_refused(self):
+        ro = os.path.join(self.tmp, "ro")
+        os.mkdir(ro, 0o555)
+        try:
+            with self.assertRaises(P.Refused):
+                P.simulate_pack_matrix(ro)
+            rc, out, err = _run(["simulate-pack-matrix", "--fs-dir", ro])
+            self.assertEqual((rc, out, err.count("\n")), (2, "", 1))
+        finally:
+            os.chmod(ro, 0o755)
+
+    # I-3 ---------------------------------------------------------------------------------------------------
+    def test_i3_wrong_case_dirs_refused(self):
+        a = os.path.join(self.tmp, "pack_a")
+        self.assertEqual(P.emit_writeup_pack(a)["status"], "WRITEUP_PACK_GO")
+        self.assertEqual(P.verify_writeup_pack(a, IDS)["status"], "WRITEUP_PACK_GO")
+        fe = os.path.join(self.tmp, "fs_empty")
+        os.mkdir(fe)
+        for fn, arg in ((lambda d: P.verify_writeup_pack(d, IDS), os.path.join(self.tmp, "PACK_A")),
+                        (lambda d: P.verify_writeup_pack(d, IDS), "/"),
+                        (P.simulate_pack_matrix, os.path.join(self.tmp, "FS_EMPTY")), (P.simulate_pack_matrix, "/")):
+            with self.assertRaises(P.Refused, msg=arg):
+                fn(arg)
+        self.assertEqual(os.listdir(fe), [])
+
+    def test_i3_matrix_has_wrong_case_rows(self):
+        rows = {r["case"]: r for r in P.simulate_pack_matrix()["rows"]}
+        for n in ("d1_verify_wrong_case_dir", "d1_fs_dir_wrong_case", "d1_fs_dir_read_only", "d1_verify_root_dir",
+                  "d1_fs_dir_root"):
+            self.assertTrue(rows[n]["ok"], n)
+            self.assertEqual(rows[n]["status"], "REFUSED", n)
+
+    # I-4 ---------------------------------------------------------------------------------------------------
+    def test_i4_d5_inline_punctuation_caught(self):
+        for t in ("no/timers", "no_timers", "no, timers", "no: timers", "no; timers", "**no** timers",
+                  "`no` `timers`", "no (timers)", "no \"timers\"", "no'timers", "No.Timers",
+                  "\uff4e\uff4f\uff0ftimers"):
+            self.assertTrue(P.d5_findings(t), t)
+            self.assertTrue([x for x in P.copy_findings("P", t) if "BARE_NO_TIMERS" in x], t)
+        for t in ("no background timers", "piano/timers", "no timer", "nothing, timers", P.WRITEUP_BODY):
+            self.assertEqual(P.d5_findings(t), [], t[:40])
+
+    def test_i4_mp4_ready_flagged_everywhere(self):
+        for t in ("MP4_READY", "mp4 ready", "Mp4-Ready", "MP4READY", "`MP4`: ready", "\uff2d\uff30\uff14_READY"):
+            self.assertTrue(P.mp4_ready_hits(t), t)
+            self.assertTrue([x for x in P.copy_findings("MANIFEST_MD", t) if "MP4_READY_CLAIM" in x], t)
+        for t in ("MP4_HOLD_PENDING_KOKORO", "mp4 not ready", "mp4s ready", P.WRITEUP_BODY):
+            self.assertEqual(P.mp4_ready_hits(t), [], t[:40])
+        w = P.writeup_text().replace(P.END, "Video: MP4_READY.\n" + P.END)
+        self.assertIn("MP4_READY_CLAIM", P._codes(P._writeup_findings(w)))
+        m = json.loads(P.pack_blobs()[P.MANIFEST_JSON].decode("ascii"))
+        m["owner_steps"].append("the MP4_READY build")
+        data = json.dumps(m).encode("ascii")
+        self.assertIn("MANIFEST_MP4_READY_CLAIM", P._codes(P._manifest_findings(data, P.pack_blobs()[P.WRITEUP_FILE])))
+
+    def test_i4_markdown_manifest_must_state_hold(self):
+        canon = P.pack_blobs()
+        md = canon[P.MANIFEST_MD].replace(P.HOLD_STATUS.encode("ascii"), b"ON_HOLD")
+        codes = P._codes(P.verify_blobs(P._reseal(dict(canon, **{P.MANIFEST_MD: md}))))
+        self.assertIn("MANIFEST_MD_HOLD_MISSING", codes)
+
+    def test_i4_json_keys_scanned(self):
+        m = json.loads(P.pack_blobs()[P.MANIFEST_JSON].decode("ascii"))
+        m["https://youtu.be/evil_key"] = 1
+        m[P.D5_OLD] = 1
+        m["MP4_READY"] = 1
+        codes = P._codes(P._manifest_findings(json.dumps(m).encode("ascii"), P.pack_blobs()[P.WRITEUP_FILE]))
+        for c in ("MANIFEST_URL", "MANIFEST_BARE_NO_TIMERS", "MANIFEST_MP4_READY_CLAIM", "MANIFEST_KEYS"):
+            self.assertIn(c, codes)
+        self.assertEqual(P._manifest_findings(P.pack_blobs()[P.MANIFEST_JSON], P.pack_blobs()[P.WRITEUP_FILE]), [])
+
+    def test_i4_text_outside_markers(self):
+        w = P.writeup_text()
+        self.assertEqual(P._writeup_findings(w), [])
+        for extra in ("https://youtu.be/evil", P.D5_OLD, "Used by 99 shelters", "5 seconds"):
+            for t in (extra + "\n" + w, w + extra + "\n"):
+                self.assertIn("WRITEUP_OUTSIDE_MARKERS", P._codes(P._writeup_findings(t)), extra)
+        self.assertEqual(P._writeup_findings("\n  " + w + "\n\n"), [])
+
+    # N-1..N-3 ----------------------------------------------------------------------------------------------
+    def test_n1_item701_tokens_and_manifest_fields(self):
+        w = P.writeup_text().replace("three taps?", "four taps?")
+        self.assertIn("WRITEUP_ITEM701_TOKENS", P._codes(P._writeup_findings(w)))
+        canon = P.pack_blobs()
+        base = json.loads(canon[P.MANIFEST_JSON].decode("ascii"))
+        edits = (lambda m: m.update(identity="x"), lambda m: m["judge_kit"].update(bytes=1),
+                 lambda m: m["live_page"]["files"][0].update(bytes=1), lambda m: m["live_page"].update(gate="X"),
+                 lambda m: m["shelter_zip"].update(entries=8), lambda m: m["shelter_zip"].update(unpacked_bytes=1),
+                 lambda m: m["writeup"].update(words=701), lambda m: m["writeup"]["labels"].update(NOT_YET_RUN=2),
+                 lambda m: m["writeup"].update(item701_tokens_sha256="0" * 64),
+                 lambda m: m["writeup"]["d5"].update(status="OPEN"), lambda m: m["video"]["n3"].update(cue=34),
+                 lambda m: m["train_id_firewall"].update(hits=1))
+        for i, fn in enumerate(edits):
+            m = json.loads(json.dumps(base))
+            fn(m)
+            f = P._manifest_findings(json.dumps(m).encode("ascii"), canon[P.WRITEUP_FILE])
+            self.assertTrue([x for x in f if x.startswith(("MANIFEST_FIELD", "MANIFEST_N3"))], i)
+
+    def test_n2_train_csv_exact_case(self):
+        path = os.path.join(self.tmp, "train.csv")
+        rows = ["RescuerID,PetID"] + ["zq%030d,zq%07d" % (i % 5595, i) for i in range(14993)]
+        with open(path, "w") as f:
+            f.write("\n".join(rows) + "\n")
+        self.assertEqual(P._ids(path)["n"], 20588)
+        with self.assertRaises(P.Refused):
+            P._ids(os.path.join(self.tmp, "TRAIN.CSV"))
+        rc, out, err = _run(["verify-writeup-pack", "--pack-dir", self.tmp, "--train-csv",
+                             os.path.join(self.tmp, "TRAIN.CSV")])
+        self.assertEqual((rc, out, err.count("\n")), (2, "", 1))
+
+    def test_n3_item701_tokens_cap(self):
+        with self.assertRaises(P.PackError):
+            P.item701_tokens_sha256("a " * 131072)
+        self.assertEqual(P.item701_tokens_sha256(P.WRITEUP_BODY), P.ITEM701_TOKENS_SHA256)
+
+    # Canonical pins and CLI --------------------------------------------------------------------------------
+    def test_canonical_pack_pins_unchanged(self):
+        want = {P.WRITEUP_FILE: (4594, "6c705026fcbb"), P.MANIFEST_JSON: (4269, "217e5e937401"),
+                P.MANIFEST_MD: (2718, "06dae81fe4c3"), P.SUMS_FILE: (277, "5d0e835bf427")}
+        got = {n: (len(b), hashlib.sha256(b).hexdigest()[:12]) for n, b in P.pack_blobs().items()}
+        self.assertEqual(got, want)
+
+    def test_cli_delta1_refusals_rc2(self):
+        a = os.path.join(self.tmp, "pack_a")
+        P.emit_writeup_pack(a)
+        fe = os.path.join(self.tmp, "fs_empty")
+        os.mkdir(fe)
+        csv_ok = os.path.join(self.tmp, "ids.csv")
+        with open(csv_ok, "w") as f:
+            f.write("\n".join(["RescuerID,PetID"] + ["zq%030d,zq%07d" % (i % 5595, i) for i in range(14993)]) + "\n")
+        cases = [["verify-writeup-pack", "--pack-dir", os.path.join(self.tmp, "PACK_A"), "--train-csv", csv_ok],
+                 ["verify-writeup-pack", "--pack-dir", "/", "--train-csv", csv_ok],
+                 ["verify-writeup-pack", "--pack-dir", a, "--train-csv", os.path.join(self.tmp, "IDS.CSV")],
+                 ["emit-writeup-pack", "--out-dir", os.path.join(self.tmp, "o"), "--train-csv",
+                  os.path.join(self.tmp, "Ids.csv")],
+                 ["simulate-pack-matrix", "--fs-dir", os.path.join(self.tmp, "FS_EMPTY")],
+                 ["simulate-pack-matrix", "--fs-dir", "/"],
+                 ["verify-writeup-pack", "--pack-dir", a, "--train-csv", "/"]]
+        for argv in cases:
+            rc, out, err = _run(argv)
+            self.assertEqual((rc, out), (2, ""), argv)
+            self.assertTrue(err.startswith("error: "), argv)
+            self.assertEqual(err.count("\n"), 1, argv)
+        rc, out, err = _run(["verify-writeup-pack", "--pack-dir", a, "--train-csv", csv_ok])
+        self.assertEqual((rc, err, json.loads(out)["status"]), (0, "", "WRITEUP_PACK_GO"))
+        self.assertEqual(os.listdir(fe), [])
+
+
 if __name__ == "__main__":
     unittest.main()
