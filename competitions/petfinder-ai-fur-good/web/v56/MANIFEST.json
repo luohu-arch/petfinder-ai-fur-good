@@ -1,0 +1,31 @@
+{
+ "files": {
+  "app.css": {
+   "bytes": 2030,
+   "sha256": "c7dda71f5b6bcaabcc1a69214189e1fd65bcea058ad46a3c2fd8c8e0584e3f9e"
+  },
+  "core.js": {
+   "bytes": 35484,
+   "sha256": "a997ffa06f98d08e1d2c25cc7b2b48304bbb47ce88e8f4e1c577c041c212e5e6"
+  },
+  "extras.js": {
+   "bytes": 5661,
+   "sha256": "e6a47b4503b60841d5f327b603c0c4eb9c4677e19fbac32c304cb7419af1d275"
+  },
+  "index.html": {
+   "bytes": 5144,
+   "sha256": "48d1a526424b292e79c33432fe1db2233f7233b100185f85ff2456d441274264"
+  },
+  "model_v51.js": {
+   "bytes": 249117,
+   "sha256": "99b4f367d64c806dbdc21c49e96dff90233eb31e942dc7f8033047aaf7c80888"
+  },
+  "triage.js": {
+   "bytes": 4966,
+   "sha256": "00760dd3a8af42a29bad2ff60c285efa47ebc930994e8d6df56394a11dc2293a"
+  }
+ },
+ "identity": "academic",
+ "kit": "petfinder-v56-ux-handoff",
+ "version": "1.0.0"
+}
