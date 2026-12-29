@@ -755,7 +755,7 @@ class Delta2Tests(unittest.TestCase):
             text = _text(rel)
             self.assertEqual(P.count_tokens(text, V.NETWORK_TOKENS), 0, rel)
             self.assertEqual(P.count_tokens(text, V.SINK_TOKENS, P.BANNED_CASE), 0, rel)
-        for t in ('a["opened"]', "x.open(1)", 'k["domains"]', "write(1)"):
+        for t in ('a["opened"]', "x.reopen(1)", 'k["domains"]', "write(1)"):
             n = P.count_tokens(t, V.NETWORK_TOKENS) + P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE)
             self.assertEqual(n, 0, t)
 
@@ -1129,11 +1129,203 @@ class Delta4Tests(unittest.TestCase):
             n = P.count_tokens(t, V.NETWORK_TOKENS) + P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE)
             self.assertGreaterEqual(n, 1, t)
         new = (".coo" + "kie", ".dom" + "ain", ".loca" + "tion", "self." + op, "top." + op, "parent." + op,
-               "frames." + op, "ref" + "lect", ".wri" + "te(", ".writ" + "eln(") + V._bracket_keys(
+               "frames." + op, "ref" + "lect", ".wri" + "te", ".writ" + "eln") + V._bracket_keys(
                    "docu" + "ment", "win" + "dow", "ref" + "lect")
         self.assertTrue(set(new) <= set(V.NETWORK_TOKENS) | set(V.SINK_TOKENS))
         for rel in sorted(V.WEB):
             self.assertEqual(P.count_tokens(_text(rel), new), 0, rel)
+
+
+def _probe5_n(s, ins):
+    """s with ins at the 5 probe points of the first delta split (independent of v55_verify._probe5)."""
+    n, m, a = len(s), len(s) // 2, 2 * 64
+    out, last = [], 0
+    for cut in sorted((m - a, n // 4, m, m + a, 3 * n // 4)):
+        out += [s[last:cut], ins]
+        last = cut
+    return "".join(out) + s[last:]
+
+
+class Delta5Tests(unittest.TestCase):
+    """Regression tests for the Delta-5 fixes (D4-I-1..D4-I-3) of the Delta-4 blind review. Every probe string
+    is built by concatenation so that this file stays clean under the gate's own scans."""
+
+    maxDiff = None
+    CAN = Delta4Tests.CAN
+    HND = Delta4Tests.HND
+    CON = Delta4Tests.CON
+    NEG = Delta3Tests.NEG
+
+    def _probes(self):
+        k = V.KIB72
+        uniq_sep = " ".join("%06x-%06x" % (i, i + 1) for i in range(5500))[:k]
+        uniq_dbl = "--".join("%06x" % i for i in range(11000))[:k]
+        op, cl = CMT + "x*/'\\u0061'+'b'", "'c'+'\\u0064'" + CMT[0] + "*y*/"
+        mk, sp = "<i>" + CMT + "m*/</i>", " " + CMT + "m*/ "
+        return {
+            "Q1_5probe_markup_sep": "<b>" + op + " " + _probe5_n(uniq_sep[:73680], mk) + " " + cl + "</b>",
+            "Q2_5probe_dblsep_markup": "<b>" + op + " " + _probe5_n(uniq_dbl[:73680], mk) + " " + cl + "</b>",
+            "Q4_mid_dblsep_markup": "<b>" + op + " " + _splice_n(uniq_dbl[:73660], mk, 1) + " " + cl + "</b>",
+            "Q5_33edit_dblsep_markup": "<b>" + op + " " + _splice_n(uniq_dbl[:73400], mk, 33) + " " + cl + "</b>",
+            "P2_shift1200_mid_sep": op + " " + CMT + "z" * 1200 + "*/ " + _splice_n(uniq_sep[:72480], sp, 1) + " "
+            + cl,
+        }
+
+    def test_d4_i1_bench_probes_registered(self):
+        """D4-I-1 (G8): Q1, Q2, Q4, Q5 and P2 of the review are registered, required, >= 72 KiB and byte-exact,
+        read 0 and stay under 25 ms (best of 3, GC on); an entry injected next to an edit is still found."""
+        cases = V.bench_cases()
+        for name, arg in sorted(self._probes().items()):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertEqual(cases[name][1], arg, name)
+            self.assertGreaterEqual(len(arg), V.KIB72 - 16, name)
+            self.assertEqual(cases[name][0](arg), 0, name)
+            best = min(V.timed(cases[name][0], arg)[0] for _ in range(3))
+            self.assertLessEqual(best, V.LIMIT_S, (name, best))
+            mid = len(arg) // 2
+            for at in (40, len(arg) // 4, mid - 128, mid, mid + 130, len(arg) - 40):
+                for ins in (" " + self.CAN + self.HND + " ", "--" + self.CAN + self.HND + "--",
+                            " my" + self.CON + "-x ", "-" + self.CON + "-", CMT + "q*/" + self.CAN + self.HND):
+                    self.assertGreaterEqual(V.deny_hits(arg[:at] + ins + arg[at:], True), 1, (name, at, ins))
+        for name in ("deny_js_multiline_cat_web", "money_js_multiline_cat"):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertGreaterEqual(len(cases[name][1]), V.KIB72 - 16, name)
+
+    def test_d4_i1_sub_run_bounds(self):
+        """D4-I-1: two adjacent separators end a sub-run (the compounds of a run are those of its sub-runs);
+        the delta pieces of the double-separator probes stay small, and a probe lattice that defeats every probe
+        of the first split no longer keeps the whole view as one range."""
+        w = "ab cd--ef-gh__ij".translate(V._SEP_TBL)
+        self.assertEqual(V._run_bounds(w, 8, 9), (7, 12))
+        self.assertEqual(V._run_bounds(w, 3, 4), (3, 5))
+        self.assertEqual(V._left_bound(w, 0, 16), 14)
+        self.assertEqual(V._right_bound(w, 7, 16), 12)
+        rnd = random.Random(7631)
+        for _ in range(3000):
+            s = "".join(rnd.choice("ab1-_. ") for _ in range(rnd.randint(0, 40)))
+            parts = s.translate(V._SEP_TBL).replace("--", "- ").split(" ")
+            got, pos = set(), 0
+            for p in parts:
+                got |= set(V._CCOMP_RE.findall(s[pos:pos + len(p)]))
+                pos += len(p) + 1
+            self.assertEqual(got, set(V._CCOMP_RE.findall(s)), repr(s))
+        for name, arg in sorted(self._probes().items()):
+            c0 = P._squeeze(arg)
+            for v in V._deep_views(arg, P.decoded_view(arg))[1:]:
+                if v.isascii():
+                    got = sum(b - a for a, b in V._delta_regions(c0, v))
+                    self.assertLess(got, 8192, (name, got))
+
+    def test_d4_i1_delta_equals_full_scan(self):
+        """D4-I-1: the delta/sub-run/chained-skip deny_hits equals a full compound scan of every view (no delta
+        at all) on long double-separator, mixed-separator and separated texts with edits on the probe lattice,
+        many scattered edits and long leading comments."""
+        rnd = random.Random(5632)
+        c = self.CAN + self.HND
+        pieces = (c, "--" + c + "--", "zzv55" + CMT + "m*/canary" + self.HND, self.CON, "my" + self.CON + "-x",
+                  self.CON + "Q", "sub" + self.CON + "ct", "con", "tra", CMT + "m*/", "<i>", "</i>", "'+'",
+                  "' +\n        '", " ", "-", "--", "-.", "__", ".", "\\u0061", "&#97;", "\n", "x")
+        fills = (lambda n: "--".join("%06x" % i for i in range(n // 8 + 1))[:n],
+                 lambda n: "-.".join("%05x" % i for i in range(n // 7 + 1))[:n],
+                 lambda n: " ".join("%06x-%06x" % (i, i + 1) for i in range(n // 13 + 1))[:n],
+                 lambda n: "-".join("%05x" % i for i in range(n // 6 + 1))[:n])
+        full = lambda base, v, skip=None: V._compounds(v)  # noqa: E731
+        hits = 0
+        for trial in range(90):
+            s = rnd.choice(fills)(rnd.choice((3000, 9000, 20000)))
+            mode = trial % 3
+            if mode == 0:
+                s = _probe5_n(s, rnd.choice(pieces))
+            for _ in range(rnd.choice((1, 5, 33)) if mode else 2):
+                k = rnd.randrange(len(s) + 1)
+                s = s[:k] + "".join(rnd.choice(pieces) for _ in range(rnd.randint(1, 3))) + s[k:]
+            if mode == 2:
+                s = CMT + "z" * 1200 + "*/ " + s
+            for web in (False, True):
+                got = V.deny_hits(s, web)
+                with _patched(V, _delta_compounds=full):
+                    want = V.deny_hits(s, web)
+                self.assertEqual(got, want, (trial, web))
+                hits += got > 0
+        self.assertGreater(hits, 40)
+
+    def test_d4_i2_indented_multiline_concat(self):
+        """D4-I-2 (G5/G6): an indented multiline concatenation (line break and 8 spaces, blank lines, "+" on the
+        next line, a comment before the "+") no longer hides a token or an amount from the 10 web scanners; the
+        8 English controls stay 0 in the same shapes, a label in the joined literal still labels the amount, and
+        the clean bundle stays 0."""
+        ind = "\n" + " " * 8
+        pocs = ['const s = "con" +' + ind + '"tra" + " " + "foo";',
+                'const s = "mycon" +' + ind + '"tra" + " " + "foo";',
+                'const s = "con" ' + CMT + 'c*/ +' + ind + '"tra" + " " + "foo";',
+                'const s = "con"' + ind + '+ "tra" + " " + "foo";', 'var s = "cost USD " +' + ind + '"500";\n',
+                'var s = "$" +' + ind + '"500";\n', 'var s = "$" ' + CMT + 'c*/ +' + ind + '"500";\n',
+                'var s = "$"' + "\n" * 9 + '+ "500";\n', 'var s = "$"' + ind + '+ "500";\n']
+        pocs += ['const s = "' + self.CAN + '" +' + ind + '"' + self.HND + '";', "var s = '$' +\t\r\n'500';\n",
+                 'var s = "$" +' + "\n" * 20 + " " * 40 + '"500";\n']
+        for t in pocs:
+            self.assertGreaterEqual(_web_total(t), 1, t)
+        self.assertEqual(len(self.NEG), 8)
+        for n in self.NEG:
+            for t in ('const s = "' + n[:3] + '" +' + ind + '"' + n[3:] + '" + " " + "foo";',
+                      'const s = "' + n[:3] + '"' + "\n" * 9 + '+ "' + n[3:] + '";'):
+                self.assertEqual(_web_total(t), 0, t)
+        self.assertEqual(V.money_unlabelled('var a = "$" +' + ind + '"5 [simulated]";\n', True), 0)
+        for rel in sorted(V.WEB):
+            self.assertEqual(_web_total(_text(rel)), 0, rel)
+
+    def test_d4_i2_money_views_superset_of_parent(self):
+        """D4-I-2: money_unlabelled still reads the earlier narrow fold, so a label that the wide fold joins
+        from a later line onto an amount line never hides an amount; the wide fold stays linear."""
+        t = 'var a = "$" +\n "5"' + "\n" * 9 + '+ "[simulated]";\n'
+        self.assertGreaterEqual(V.money_unlabelled(t, True), 1)
+        with _patched(V, _JS_CAT8_RE=V._JS_CAT_RE):
+            self.assertEqual(V.money_unlabelled(t, True), 0)
+        flood = ('"' + " \n" * 4000 + "+" + "\n " * 4000) * 4
+        best = min(V.timed(lambda s: V._JS_CAT_RE.sub("", s), flood)[0] for _ in range(3))
+        self.assertLessEqual(best, V.LIMIT_S, best)
+
+    def test_d4_i3_receiver_agnostic_write_open_and_timers(self):
+        """D4-I-3 (G3/G4): .write/.writeln/.open with or without a call (.call/.apply/.bind, tagged templates,
+        optional calls, aliases), any setInterval use and every non-function use of setTimeout are found; the
+        clean bundle stays 0 for every new token."""
+        q = '"'
+        wr, wl, op = "wri" + "te", "writ" + "eln", "op" + "en"
+        doc, win = "docu" + "ment", "win" + "dow"
+        st, si = "set" + "Timeout", "set" + "Interval"
+        d = "var d = " + doc + "; "
+        pocs = [d + "d." + wr + ".call(d, " + q + "x" + q + ");", d + "d." + wl + ".call(d, " + q + "x" + q + ");",
+                d + "d." + wr + ".apply(d, [" + q + "x" + q + "]);",
+                d + "var w = d." + wr + ".bind(d); w(" + q + "x" + q + ");", d + "d." + wr + "`x`;",
+                d + "d." + wl + "`x`;", d + "d?." + wr + "?.(" + q + "x" + q + ");",
+                d + "d?." + wl + "?.(" + q + "x" + q + ");"]
+        pocs += ["var f = " + w + "?." + op + "; f(" + q + "x" + q + ");" for w in (win, "self", "top", "parent",
+                                                                                     "frames")]
+        pocs += ["self?." + op + "?.(" + q + "x" + q + ");", "var w = " + win + "; var o = w." + op + "; o(1);",
+                 "var w = " + win + "; w." + op + "?.(" + q + "x" + q + ");"]
+        js = q + "alert(1)" + q
+        pocs += [si + ".call(" + win + ", fn, 0);", si + "?.(fn, 0);", "var t = " + si + "; t(fn, 0);",
+                 st + ".call(" + win + ", " + js + ", 0);", st + ".apply(" + win + ", [" + js + ", 0]);",
+                 "var t = " + st + ".bind(" + win + "); t(" + js + ", 0);", st + "?.(" + js + ", 0);"]
+        self.assertEqual(len(pocs), 23)
+        pocs += ["var t = " + st + "; t(" + js + ", 0);", st + "(`alert(1)`, 0);", "(0, " + st + ")(" + js + ", 0);",
+                 st + "[" + q + "call" + q + "](" + win + ", " + js + ", 0);", "var o = {t: " + st + "};",
+                 "f(" + st + ", 1);", "var t = () => " + st + ";", "return " + st + ";",
+                 "var w = " + win + ";\nw\n." + op + "(1);", "d." + wr + " . call(d, 1);"]
+        for t in pocs:
+            n = (P.count_tokens(t, V.NETWORK_TOKENS) + P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE)
+                 + P.count_banned(t))
+            self.assertGreaterEqual(n, 1, t)
+        new = (".op" + "en", ".wri" + "te", ".writ" + "eln", "setinter" + "val", "settime" + "out.",
+               "settime" + "out?", "=settime" + "out")
+        self.assertTrue(set(new) <= set(V.NETWORK_TOKENS) | set(V.SINK_TOKENS))
+        for rel in sorted(V.WEB):
+            text = _text(rel)
+            self.assertEqual(P.count_tokens(text, V.NETWORK_TOKENS), 0, rel)
+            self.assertEqual(P.count_tokens(text, V.SINK_TOKENS, P.BANNED_CASE), 0, rel)
+        for t in (st + "(function () { x(); }, 1000);", "x.reopen(1)", "x.rewrite(1)", "opener(1)"):
+            n = P.count_tokens(t, V.NETWORK_TOKENS) + P.count_tokens(t, V.SINK_TOKENS, P.BANNED_CASE)
+            self.assertEqual(n, 0, t)
 
 
 if __name__ == "__main__":

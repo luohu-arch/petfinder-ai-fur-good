@@ -350,14 +350,24 @@ NETWORK_TOKENS = _bracket_keys("coo" + "kie", "op" + "en", "dom" + "ain", "navig
     # open, and the Reflect API (Reflect.get / Reflect.set reach every bracket-protected member without "[").
     ".coo" + "kie", ".dom" + "ain", ".loca" + "tion", "self.op" + "en", "top.op" + "en", "parent.op" + "en",
     "frames.op" + "en", "ref" + "lect",
+    # Any .open member, with or without a call (var o = w.open; w?.open; w.open?.(...); x.open.call(...)).
+    ".op" + "en",
 ) + _bracket_keys("docu" + "ment", "win" + "dow", "ref" + "lect")
-SINK_TOKENS = _bracket_keys("wri" + "te", "writ" + "eln", "settime" + "out", "setinter" + "val") + (
+# setTimeout reaches eval only with a string argument, so the bundle's own setTimeout(function ...) stays
+# allowed: every other use of the name is a sink (a string/template call, a member such as .call/.apply/.bind,
+# an optional call, a bracket key, the name passed, stored or returned as a value). setInterval is not used
+# by the bundle at all, so the bare name is a sink.
+_TIMEOUT = "settime" + "out"
+SINK_TOKENS = _bracket_keys("wri" + "te", "writ" + "eln", _TIMEOUT, "setinter" + "val") + (
     "inner" + "html", "outer" + "html", "insertadjacent" + "html", "document." + "write", "ev" + "al",
     "sethtml" + "unsafe", "dom" + "parser", "parsefrom" + "string", "createcontextual" + "fragment",
-    "new" + "function", "src" + "doc", "java" + "script:", "settimeout(" + '"', "settimeout(" + "'",
-    "setinterval(", 'document["' + 'write', "document['" + "write",
-    # Receiver-agnostic dot notation (var d = document; d.write(...), self["document"].writeln(...)).
-    ".wri" + "te(", ".writ" + "eln(",
+    "new" + "function", "src" + "doc", "java" + "script:", 'document["' + 'write', "document['" + "write",
+    "setinter" + "val",
+) + tuple(_TIMEOUT + c for c in ('("', "('", "(`", ".", "?", "[", ")", ",", ";", "}", "]", ":", "`", "|", "&")) + tuple(
+    c + _TIMEOUT for c in ("=", "(", ",", "[", ":", "?", "|", "&", "return", "=>")) + (
+    # Receiver-agnostic dot notation with or without a call (var d = document; d.write(...), d.write.call(d, x),
+    # d.write`x`, d?.write?.(x), self["document"].writeln(...)).
+    ".wri" + "te", ".writ" + "eln",
 )
 # Hashed denylist (G5): lowercase identity handles and commercial platform terms, stored as (length, CRC-32,
 # SHA-256 prefix, CRC-32 of the first 6 characters or 0, needs a right word boundary) so that no handle is
@@ -420,6 +430,8 @@ _IGN_RE = re.compile(u"[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\
                      u"\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3"
                      u"\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
 _WIDE_TBL = str.maketrans({chr(c): " " for c in range(128) if not (chr(c).isalnum() or chr(c) in "-_.")})
+# The same with every separator read as "-" (two adjacent separators: "--"), for the sub-run bounds.
+_SEP_TBL = {**_WIDE_TBL, ord("_"): "-", ord("."): "-"}
 _SEP_DEL = {ord("-"): None, ord("_"): None, ord("."): None}
 _SEP_NUL = {ord("-"): "\x00", ord("_"): "\x00", ord("."): "\x00"}
 _CASED_RUN_RE = re.compile(r"[0-9A-Za-z]+")
@@ -455,10 +467,14 @@ def _word_trie(words):
 _HOST_RE = re.compile(r"\.(?<=[0-9a-z\-]\.)" + _word_trie(TLDS) + r"(?![0-9a-z\-])")
 _IPV4_RE = re.compile(r"[0-9](?<![0-9A-Za-z.][0-9])[0-9]{0,2}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?![0-9A-Za-z.])")
 _MONEY_RE = re.compile(r"(?:\$ ?|\b(?:USD|MYR|RM) {0,2})-?[0-9]|[0-9] {0,2}(?:USD|MYR|RM)\b", re.I)
-# Adjacent JS string literals joined by "+" with at most 8 spaces or line feeds on each side ("a " + "b" ->
-# "a b"; a line break next to the "+", as left by a stripped line comment, is joined too); the spaces inside
-# the literals are kept, so "USD " + "500" still reads "USD 500".
-_JS_CAT_RE = re.compile(r"['\"`][ \n]{0,8}\+[ \n]{0,8}['\"`]")
+# Adjacent JS string literals joined by "+" with any white space on each side ("a " + "b" -> "a b"; line
+# breaks, indentation and blank lines next to the "+", as in a multiline concatenation or left by a stripped
+# comment, are joined too); the spaces inside the literals are kept, so "USD " + "500" still reads "USD 500".
+# The white space class is disjoint from the quotes and "+" (no backtracking: linear time).
+_JS_CAT_RE = re.compile(r"['\"`][ \t\r\n]*\+[ \t\r\n]*['\"`]")
+# The earlier fold (at most 8 spaces or line feeds on each side) is still read by money_unlabelled: a wider
+# fold can join a [simulated] label from a later line onto an amount line, so the narrower view is kept too.
+_JS_CAT8_RE = re.compile(r"['\"`][ \n]{0,8}\+[ \n]{0,8}['\"`]")
 # Escape and entity sites of the v54 decoder (every JS/CSS escape starts with a backslash, every HTML entity
 # with an ampersand) and the slack around one site that any chained decode can reach.
 _SITE_PAD = 64
@@ -476,7 +492,6 @@ _CLIP_RUN = 1024
 _CLIP_MARGIN = 64
 _CLIP_SPAN = 3 * _DENY_MAX
 _RUN_WIN = _CLIP_RUN
-_SEP2_RE = re.compile(r"[-_.]{2}")
 _ID_ATTR_RE = re.compile(r'<(input|select|button)\s[^<>]{0,300}?\bid="([a-z][a-z0-9\-]{0,30})"')
 _NONASCII_RE = re.compile(r"[^\x00-\x7f]")
 # G9: assigned CJK Unified Ideographs (U+4E00..U+9FFC, all assigned since Unicode 13 / Python 3.9) and a fixed
@@ -491,7 +506,9 @@ LIMIT_S = 0.025
 KIB72 = 72 * 1024
 # G8: bench cases that must be registered (one or more per scanner of every gate) and the minimum case count.
 BENCH_REQUIRED = (
-    "F2_mid_markup_web", "F3_mid_sep_web", "F6_17edit_markup_web", "F7_17edit_sep_web", "handle_lit_comment_tag_web",
+    "Q1_5probe_markup_sep", "Q2_5probe_dblsep_markup", "Q4_mid_dblsep_markup", "Q5_33edit_dblsep_markup",
+    "P2_shift1200_mid_sep", "deny_js_multiline_cat_web", "money_js_multiline_cat", "F2_mid_markup_web",
+    "F3_mid_sep_web", "F6_17edit_markup_web", "F7_17edit_sep_web", "handle_lit_comment_tag_web",
     "money_annexb_comments", "cased_syn_two_end_esc", "cased_syn_zeros_esc", "deny_camel_flood",
     "deny_comma_two_end_web", "deny_glued_hex", "deny_ignorables", "deny_markup", "deny_markup_two_end_web",
     "deny_prefix_flood", "deny_sep_one_end_web", "deny_uniq_js_multi_web", "deny_web_views", "handle_ignorables",
@@ -1067,23 +1084,27 @@ def _delta_regions(base, v):
     m = v54()
     p, s = m._common_affix(base, v)
     regions = []
-    todo = [(p, max(p, len(v) - s), p, max(p, len(base) - s))]
+    # (a, b, c, d, o): range v[a:b], its matching range base[c:d], and the offset o of the aligned position in
+    # base (v[i] is expected near base[i + o]).
+    todo = [(p, max(p, len(v) - s), p, max(p, len(base) - s), 0)]
     budget = _DELTA_ANCHORS
     h = _ANCHOR // 2
     while todo:
-        a, b, c, d = todo.pop()
+        a, b, c, d, o = todo.pop()
         if b - a <= _DELTA_DIRECT or budget <= 0:
             regions.append((a, b))
             continue
-        # The midpoint first, then two anchors beside it and the two quarter points (an edit at the midpoint, or
-        # edits spaced evenly on the midpoint/quarter lattice, no longer end the split). A split spends one
-        # anchor; a range gives up after _DELTA_PROBES probes that are not found (C-level finds only).
+        # The midpoint first, then two anchors beside it and the two quarter points; a split spends one anchor.
+        # Each probe is looked up near its aligned position (views differ from base by small edits), then the
+        # midpoint anywhere in range (a shifted view). When no probe is found (edits on every probe point, or a
+        # shift beyond _DELTA_NEAR) the range is still split at its midpoint, without a match: each half is
+        # probed again, the left half aligned on the left end, the right half on the right end (C-level finds
+        # only), so edits placed on one probe lattice never keep a long range whole.
         budget -= 1
         q = -1
         k = (a + b) // 2
         for mid in (k, k - 2 * _ANCHOR, k + 2 * _ANCHOR, (3 * a + b) // 4, (a + 3 * b) // 4)[:_DELTA_PROBES]:
-            # Near the aligned position first (views differ from base by small edits), then anywhere in range.
-            e = c + mid - a
+            e = mid + o
             q = base.find(v[mid - h:mid + h], max(c, e - _DELTA_NEAR), min(d, e + _DELTA_NEAR))
             if q >= 0:
                 break
@@ -1091,83 +1112,99 @@ def _delta_regions(base, v):
             mid = k
             q = base.find(v[mid - h:mid + h], c, d)
         if q < 0:
-            regions.append((a, b))
+            todo.append((a, k, c, d, o))
+            todo.append((k, b, c, d, d - b))
             continue
         ls = _match_len(base, q, v, mid - h, min(q - c, mid - h - a), -1)
         rp = _match_len(base, q + 2 * h, v, mid + h, min(d - q - 2 * h, b - mid - h), 1)
-        todo.append((a, mid - h - ls, c, q - ls))
-        todo.append((mid + h + rp, b, q + 2 * h + rp, d))
+        o = q - mid + h
+        todo.append((a, mid - h - ls, c, q - ls, o))
+        todo.append((mid + h + rp, b, q + 2 * h + rp, d, o))
     return regions
 
 
-def _clip_ok(v, cut, lo, hi):
+def _clip_ok(v, w, cut, lo, hi):
     """True when the separator at cut sits inside one compound (letters or digits on both sides) and v[lo:hi]
-    (the kept side next to it, inside the same run) holds no two adjacent separators, so no compound starts or
-    ends within _CLIP_SPAN characters of the cut: the compound that the cut shortens stays longer than any
-    entry (also without its separators)."""
-    return (v[cut - 1].isalnum() and v[cut + 1].isalnum()
-            and _SEP2_RE.search(v, max(0, lo - 1), hi + 1) is None)
+    (the kept side next to it, inside the same run) holds no two adjacent separators (w: the _SEP_TBL view of
+    v), so no compound starts or ends within _CLIP_SPAN characters of the cut: the compound that the cut
+    shortens stays longer than any entry (also without its separators)."""
+    return v[cut - 1].isalnum() and v[cut + 1].isalnum() and w.find("--", max(0, lo - 1), hi + 1) < 0
 
 
-def _run_bounds(v, a, b):
-    """(lo, hi): v[a:b] widened to whole runs of compound characters, read from a window of _RUN_WIN characters
-    on each side only (C-level translate/find). A side that holds no run boundary within its window is None:
-    that run reaches more than _RUN_WIN >= _CLIP_RUN characters past the range."""
-    n = len(v)
+def _left_bound(w, i, j):
+    """On a _SEP_TBL view w: the start of the sub-run that ends at j, when it starts in w[i:j] (just after a
+    non-compound character, or just after two adjacent separators), else -1 (C-level rfind)."""
+    s, d = w.rfind(" ", i, j), w.rfind("--", i, j)
+    return max(s, d + 1) + 1 if s >= 0 or d >= 0 else -1
+
+
+def _right_bound(w, i, j):
+    """On a _SEP_TBL view w: the end of the sub-run that starts at i, when it ends in w[i:j] (just before a
+    non-compound character, or just before two adjacent separators), else -1 (C-level find)."""
+    s, d = w.find(" ", i, j), w.find("--", i, j)
+    return min(s, d) if s >= 0 and d >= 0 else max(s, d)
+
+
+def _run_bounds(w, a, b):
+    """(lo, hi): range [a, b) of the _SEP_TBL view w widened to whole sub-runs of compound characters, read
+    from a window of _RUN_WIN characters on each side only (C-level find/rfind). A sub-run ends at a
+    non-compound character or at two adjacent separators: _CCOMP_RE never matches across either, and the
+    regex scan resumes on the far side of each exactly as on a fresh string, so the compounds of a run are the
+    compounds of its sub-runs. A side that holds no sub-run boundary within its window is None: that sub-run
+    reaches more than _RUN_WIN >= _CLIP_RUN characters past the range."""
+    n = len(w)
     x = max(0, a - _RUN_WIN)
-    lo = v[x:a].translate(_WIDE_TBL).rfind(" ")
-    lo = x + lo + 1 if lo >= 0 or x == 0 else None
+    lo = _left_bound(w, x, a)
+    lo = lo if lo >= 0 else (0 if x == 0 else None)
     y = min(n, b + _RUN_WIN)
-    hi = v[b:y].translate(_WIDE_TBL).find(" ")
-    hi = b + hi if hi >= 0 else (n if y == n else None)
+    hi = _right_bound(w, b, y)
+    hi = hi if hi >= 0 else (n if y == n else None)
     return lo, hi
 
 
-def _clip_lo(v, a, lo, whole):
-    """Start of the kept piece left of a range at a whose run starts at lo (None: more than _RUN_WIN characters
-    before a). The last separator before a - _CLIP_MARGIN is searched in the window first; only when that
-    gives no valid cut is the run start located exactly (whole view translated once, kept in whole)."""
+def _clip_lo(v, w, a, lo):
+    """Start of the kept piece left of a range at a whose sub-run starts at lo (None: more than _RUN_WIN
+    characters before a). The last separator before a - _CLIP_MARGIN is searched in the window first; only
+    when that gives no valid cut is the sub-run start located exactly (w: the _SEP_TBL view of v, every
+    separator read as "-")."""
     x = a - _CLIP_MARGIN
     if lo is None:
         w0 = a - _RUN_WIN
-        cut = max(v.rfind("-", w0, x), v.rfind("_", w0, x), v.rfind(".", w0, x))
-        if cut > w0 and _clip_ok(v, cut, cut + 1, cut + 1 + _CLIP_SPAN):
+        cut = w.rfind("-", w0, x)
+        if cut > w0 and _clip_ok(v, w, cut, cut + 1, cut + 1 + _CLIP_SPAN):
             return cut + 1
-        if not whole:
-            whole.append(v.translate(_WIDE_TBL))
-        lo = whole[0].rfind(" ", 0, a) + 1
+        lo = max(0, _left_bound(w, 0, a))
     if x > lo:
-        cut = max(v.rfind("-", lo, x), v.rfind("_", lo, x), v.rfind(".", lo, x))
-        if cut > lo and _clip_ok(v, cut, cut + 1, cut + 1 + _CLIP_SPAN):
+        cut = w.rfind("-", lo, x)
+        if cut > lo and _clip_ok(v, w, cut, cut + 1, cut + 1 + _CLIP_SPAN):
             return cut + 1
     return lo
 
 
-def _clip_hi(v, b, hi, whole):
-    """End of the kept piece right of a range at b whose run ends at hi (None: more than _RUN_WIN characters
-    after b); the mirror of _clip_lo."""
+def _clip_hi(v, w, b, hi):
+    """End of the kept piece right of a range at b whose sub-run ends at hi (None: more than _RUN_WIN
+    characters after b); the mirror of _clip_lo."""
     y = b + _CLIP_MARGIN
     if hi is None:
         w1 = b + _RUN_WIN - 1
-        cuts = [c for c in (v.find("-", y, w1), v.find("_", y, w1), v.find(".", y, w1)) if c >= 0]
-        if cuts and _clip_ok(v, min(cuts), min(cuts) - _CLIP_SPAN, min(cuts)):
-            return min(cuts)
-        if not whole:
-            whole.append(v.translate(_WIDE_TBL))
-        hi = whole[0].find(" ", b)
-        hi = len(v) if hi < 0 else hi
+        cut = w.find("-", y, w1)
+        if cut >= 0 and _clip_ok(v, w, cut, cut - _CLIP_SPAN, cut):
+            return cut
+        hi = _right_bound(w, b, len(w))
+        hi = len(w) if hi < 0 else hi
     if y < hi:
-        cuts = [c for c in (v.find("-", y, hi), v.find("_", y, hi), v.find(".", y, hi)) if c >= 0]
-        cut = min(cuts) if cuts else hi
-        if cut < hi - 1 and _clip_ok(v, cut, cut - _CLIP_SPAN, cut):
+        cut = w.find("-", y, hi)
+        cut = hi if cut < 0 else cut
+        if cut < hi - 1 and _clip_ok(v, w, cut, cut - _CLIP_SPAN, cut):
             return cut
     return hi
 
 
 def _delta_compounds(base, v, skip=None):
     """_compounds(v) minus compounds that v shares with base: only the ranges of _delta_regions are read, each
-    widened to whole runs of compound characters (letters, digits, "-", "_", "."; C-level find/rfind on the
-    translated view), so every compound left out lies inside a run of v that sits strictly inside a stretch
+    widened to whole sub-runs of compound characters (letters, digits, "-", "_", "."; two adjacent separators
+    end a sub-run, see _run_bounds; C-level find/rfind on the _SEP_TBL view, translated once), so every
+    compound left out lies inside a sub-run of v that sits strictly inside a stretch
     that occurs verbatim in base (with the same non-compound character on each side), which is a run of base,
     and its compounds are compounds of base too. skip, when given, is the run set of base (an ASCII base view):
     a run of those ranges that is also a run of base has only compounds of base and is dropped in C before
@@ -1182,12 +1219,12 @@ def _delta_compounds(base, v, skip=None):
     of _DENY_MAX separator-free characters that meets a range lies inside the kept piece, and every other
     window lies inside a stretch that occurs verbatim in base, so it is a window of a base compound."""
     regions = sorted(_delta_regions(base, v))
-    whole = []
+    w = v.translate(_SEP_TBL) if regions else v
     pieces = []
     for a, b in regions:
-        lo, hi = _run_bounds(v, a, b)
+        lo, hi = _run_bounds(w, a, b)
         if lo is None or hi is None or hi - lo > _CLIP_RUN:
-            lo, hi = _clip_lo(v, a, lo, whole), _clip_hi(v, b, hi, whole)
+            lo, hi = _clip_lo(v, w, a, lo), _clip_hi(v, w, b, hi)
         if pieces and lo <= pieces[-1][1]:
             pieces[-1][1] = max(pieces[-1][1], hi)
         else:
@@ -1245,7 +1282,7 @@ def deny_hits(text, web=False):
             b0 = text if i < np else deep[0]
             prev = views[i - 1]
             if i - 1 != np and abs(len(prev) - len(v)) < abs(len(b0) - len(v)):
-                got = _delta_compounds(prev, v)
+                got = _delta_compounds(prev, v, base_runs[0 if i < np else np])
             else:
                 got = _delta_compounds(b0, v, base_runs[0 if i < np else np])
         if not v.isascii():
@@ -1315,8 +1352,11 @@ def money_unlabelled(text, js=False):
     a trailing comment opened by an HTML comment marker no longer labels the line) and then
     with adjacent string literals folded (_JS_CAT_RE: the spaces inside the literals are kept, so "cost USD " +
     "500", "price " + "50" + " RM only" and "$" /*c*/ + "500" read "cost USD 500", "price 50 RM only" and
-    "$500"). The earlier view (all spaces dropped, then folded) is still read as well, on the text with and
-    without comments, so no amount found before is missed ("$" + "  500"). The cleaned decoded view (_clean:
+    "$500", also across line breaks, indentation and blank lines next to the "+"). The earlier view (all spaces
+    dropped, then folded) is still read as well, on the text with and without comments, so no amount found
+    before is missed ("$" + "  500"), and so is that view folded across line breaks next to the "+"; the
+    earlier narrow fold (_JS_CAT8_RE) is kept as well, so a label that the wide fold joins onto an amount line
+    from a later line never hides an amount found before. The cleaned decoded view (_clean:
     NUL and default-ignorables removed, NFKC) is folded too, and every folded view holding a tag opener is also
     read tag-stripped, so "$" + "&#8203;500", "\\uff04" + "500" and "$" + "<b>500</b>" read "$500". Identical
     sources (escape-free text: raw, decoded and cleaned are the same) are stripped and folded once."""
@@ -1336,7 +1376,10 @@ def money_unlabelled(text, js=False):
                 jv = m.js_comment_views(v)
                 _add_new(srcs, jv[:-1] if jv else (m.strip_comments(v),))
         for v in srcs:
-            for f in (v, _JS_CAT_RE.sub("", v) if "+" in v else v, m._fold(v.replace(" ", ""))):
+            nosp = v.replace(" ", "")
+            cat = "+" in nosp
+            folds = (_JS_CAT8_RE.sub("", v), _JS_CAT_RE.sub("", v), _JS_CAT_RE.sub("", nosp)) if cat else ()
+            for f in (v, m._fold(nosp)) + folds:
                 for x in (f, _strip_markup(f) if "<" in f else f):
                     if x not in vs:
                         vs.append(x)
@@ -1655,6 +1698,15 @@ def _splice(s, ins, n):
     return ins.join(s[a:b] for a, b in zip(cuts, cuts[1:]))
 
 
+def _probe5(s, ins):
+    """s with ins at the 5 probe points of the first _delta_regions split of a view of s: the midpoint m, m -
+    2 * _ANCHOR, m + 2 * _ANCHOR and the two quarter points."""
+    n = len(s)
+    m = n // 2
+    cuts = [0] + sorted((m - 2 * _ANCHOR, n // 4, m, m + 2 * _ANCHOR, 3 * n // 4)) + [n]
+    return ins.join(s[a:b] for a, b in zip(cuts, cuts[1:]))
+
+
 def bench_cases(ids=None, lengths=None, cased=None):
     """name -> (scanner, >= 72 KiB adversarial input) for every scanner the gate uses."""
     m = v54()
@@ -1679,7 +1731,24 @@ def bench_cases(ids=None, lengths=None, cased=None):
     # Annex-B comment flood for the money scanner.
     mk, sp = "<i>/" + "*m*/</i>", " /" + "*m*/ "
     lit_cmt = (('"x" /' + '*c*/ + "<b>y</b>" + ') * 3000)[:KIB72]
+    # Delta-4 review probes (D4-I-1): edits on all 5 probe points of the first split, a midpoint edit, 5 probe
+    # edits or 33 evenly spaced edits (more than _DELTA_ANCHORS) of a double-separator run, and a leading
+    # comment that shifts the view by more than _DELTA_NEAR; (D4-I-2) indented multiline concatenation floods.
+    uniq_dbl = "--".join("%06x" % i for i in range(11000))[:KIB72]
+    cat_nl = ('"$" +\n        "1" ' * 6000)[:KIB72]
     return {
+        "Q1_5probe_markup_sep": (lambda s: deny_hits(s, True),
+                                 "<b>" + js_open + " " + _probe5(uniq_sep[:73680], mk) + " " + js_close + "</b>"),
+        "Q2_5probe_dblsep_markup": (lambda s: deny_hits(s, True),
+                                    "<b>" + js_open + " " + _probe5(uniq_dbl[:73680], mk) + " " + js_close + "</b>"),
+        "Q4_mid_dblsep_markup": (lambda s: deny_hits(s, True),
+                                 "<b>" + js_open + " " + _splice(uniq_dbl[:73660], mk, 1) + " " + js_close + "</b>"),
+        "Q5_33edit_dblsep_markup": (lambda s: deny_hits(s, True), "<b>" + js_open + " " + _splice(
+            uniq_dbl[:73400], mk, 33) + " " + js_close + "</b>"),
+        "P2_shift1200_mid_sep": (lambda s: deny_hits(s, True), js_open + " /" + "*" + "z" * 1200 + "*/ " + _splice(
+            uniq_sep[:72480], sp, 1) + " " + js_close),
+        "deny_js_multiline_cat_web": (lambda s: deny_hits(s, True), cat_nl),
+        "money_js_multiline_cat": (lambda s: money_unlabelled(s, True), cat_nl),
         "F2_mid_markup_web": (lambda s: deny_hits(s, True),
                               "<b>" + js_open + " " + _splice(uniq_comma[:73668], mk, 1) + " " + js_close + "</b>"),
         "F3_mid_sep_web": (lambda s: deny_hits(s, True),
