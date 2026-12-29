@@ -65,7 +65,7 @@ import types
 import unicodedata
 import zlib
 from itertools import chain, compress, filterfalse, groupby
-from operator import itemgetter
+from operator import itemgetter, methodcaller
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -371,9 +371,13 @@ SINK_TOKENS = _bracket_keys("wri" + "te", "writ" + "eln", _TIMEOUT, "setinter" +
 )
 # The single-character contexts above cannot list every way to hand setTimeout a string (a parenthesised,
 # variable, indexed, sequence, conditional, comment-led or String(...) argument, a call on the next line):
-# timer_sink_hits counts every setTimeout that is not directly followed by "(function(" on the lowercase
-# whitespace-compacted views, so a function expression is the only argument form left allowed.
-_TIMER_RE = re.compile(re.escape(_TIMEOUT) + r"(?!\(function\()")
+# timer_sink_hits counts every setTimeout on the lowercase whitespace-compacted views whose first argument is
+# not one complete function expression: "(function(" + plain parameters + "){", a balanced body (strings and
+# escapes skipped) and then "," or ")" (so an IIFE, a .call/.apply/.bind, a && / ?: / + operand that hands
+# setTimeout a string is counted too).
+_TIMER_FN_RE = re.compile(r"\(function\([a-z0-9_,$]*\)\{")
+_TIMER_TOK_RE = re.compile("[{}'\"`\\\\]")
+_TIMER_STR = {q: re.compile(q + r"(?:[^" + q + r"\\]|\\.)*" + q, re.S) for q in "'\"`"}
 # Hashed denylist (G5): lowercase identity handles and commercial platform terms, stored as (length, CRC-32,
 # SHA-256 prefix, CRC-32 of the first 6 characters or 0, needs a right word boundary) so that no handle is
 # spelled out in this repository. Includes one test canary. Every entry is matched as a whole token (as
@@ -480,6 +484,9 @@ _MONEY_RE = re.compile(r"(?:\$ ?|\b(?:USD|MYR|RM) {0,2})-?[0-9]|[0-9] {0,2}(?:US
 # comment, are joined too); the spaces inside the literals are kept, so "USD " + "500" still reads "USD 500".
 # The white space class is disjoint from the quotes and "+" (no backtracking: linear time).
 _JS_CAT_RE = re.compile(r"['\"`][ \t\r\n]*\+[ \t\r\n]*['\"`]")
+_CAT_WS = " \t\r\n"
+_QUOTES = "'\"`"
+_CAT_FAST = 64
 # The earlier fold (at most 8 spaces or line feeds on each side) is still read by money_unlabelled: a wider
 # fold can join a [simulated] label from a later line onto an amount line, so the narrower view is kept too.
 _JS_CAT8_RE = re.compile(r"['\"`][ \n]{0,8}\+[ \n]{0,8}['\"`]")
@@ -501,9 +508,11 @@ _DELTA_SKEW = 4 * _DELTA_TRIAL
 _DELTA_PROBES = 5
 _DELTA_NEAR = 1024
 _ANCHOR = 64
-# _delta_compounds cuts a changed run longer than _CLIP_RUN at separators at least _CLIP_MARGIN characters
-# around each range (a window of _DENY_MAX separator-free characters spans at most 2 * _DENY_MAX - 1 characters).
+# _delta_compounds cuts a changed sub-run longer than _CLIP_FINE at separators with _DENY_MAX letters or digits
+# (at most _CLIP_MARGIN characters) around each range (a window of _DENY_MAX separator-free characters spans at
+# most 2 * _DENY_MAX - 1 characters); _CLIP_RUN bounds the window searched for a cut or a sub-run boundary.
 _CLIP_RUN = 1024
+_CLIP_FINE = 128
 _CLIP_MARGIN = 2 * _DENY_MAX
 _CLIP_SPAN = 3 * _DENY_MAX
 _RUN_WIN = _CLIP_RUN
@@ -529,7 +538,9 @@ KIB72 = 72 * 1024
 BENCH_REQUIRED = (
     "Q1_5probe_markup_sep", "Q2_5probe_dblsep_markup", "Q4_mid_dblsep_markup", "Q5_33edit_dblsep_markup",
     "P2_shift1200_mid_sep", "D2_65edit_single_dash_mk", "D2_65edit_spacepair_mk", "D2_129edit_single_dash_mk",
-    "D2_129edit_spacepair_mk", "timer_sink_flood", "deny_js_multiline_cat_web", "money_js_multiline_cat",
+    "D2_129edit_spacepair_mk", "ADV_200_pair", "ADV_257_pair", "ADV_257_dash", "timer_sink_flood",
+    "timer_unclosed_paren_flood", "timer_unclosed_brace_flood", "timer_valid_fn_flood", "deny_js_multiline_cat_web",
+    "money_js_multiline_cat",
     "F2_mid_markup_web", "F3_mid_sep_web", "F6_17edit_markup_web", "F7_17edit_sep_web", "handle_lit_comment_tag_web",
     "money_annexb_comments", "cased_syn_two_end_esc", "cased_syn_zeros_esc", "deny_camel_flood",
     "deny_comma_two_end_web", "deny_glued_hex", "deny_ignorables", "deny_markup", "deny_markup_two_end_web",
@@ -761,12 +772,67 @@ def cased_id_hits(text, ids, lengths):
     return hits
 
 
+def _fn_body_end(v, i):
+    """Index just past the "}" that closes the "{" at v[i] (nested braces counted; '...', "..." and
+    `...` literals and backslash escapes skipped, C-level token and literal regexes), or -1 when it never
+    closes."""
+    depth, pos, n = 0, i, len(v)
+    while True:
+        mm = _TIMER_TOK_RE.search(v, pos)
+        if mm is None:
+            return -1
+        c, pos = mm.group(), mm.end()
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return pos
+        elif c == "\\":
+            pos += 1
+        else:
+            lit = _TIMER_STR[c].match(v, pos - 1)
+            if lit is None:
+                return -1
+            pos = lit.end()
+        if pos >= n:
+            return -1
+
+
+def _timer_view_hits(v):
+    """setTimeout calls on one lowercase compacted view whose first argument is not exactly one function
+    expression (_TIMER_FN_RE prefix, a body that closes (_fn_body_end), then "," or ")"). Fail closed and
+    linear: once a body never closes, or the bodies read so far exceed 2 * len(v) + 4096 characters (deeply
+    nested calls), every later setTimeout of the view is counted without a scan."""
+    hits, pos, budget, fail_end = 0, 0, 2 * len(v) + 4096, -1
+    while True:
+        k = v.find(_TIMEOUT, pos)
+        if k < 0:
+            return hits
+        pos = k + len(_TIMEOUT)
+        mm = _TIMER_FN_RE.match(v, pos)
+        if mm is None or fail_end >= 0:
+            hits += 1
+            continue
+        end = _fn_body_end(v, mm.end() - 1)
+        if end < 0:
+            hits += 1
+            fail_end = len(v)
+            continue
+        budget -= end - mm.end()
+        if budget < 0:
+            fail_end = len(v)
+        if end >= len(v) or v[end] not in ",)":
+            hits += 1
+
+
 def timer_sink_hits(text):
-    """setTimeout uses other than a direct setTimeout(function ...) call (_TIMER_RE) on every lowercase
+    """setTimeout uses other than a complete setTimeout(function ...) call (_timer_view_hits) on every lowercase
     whitespace-compacted view of v54 all_views (raw, decoded, comment-stripped and folded, so a comment, an
     escape, a line break or a concatenation never hides one): setTimeout evaluates any string argument,
-    however it is computed, so only the literal function-expression argument stays allowed."""
-    return sum(len(_TIMER_RE.findall(v)) for v in v54().all_views(text, True)[1])
+    however it is computed (an immediately invoked or bound function, an operand of &&, ?: or +), so only a
+    literal function expression that is the whole first argument stays allowed."""
+    return sum(map(_timer_view_hits, v54().all_views(text, True)[1]))
 
 
 def phone_hits(text):
@@ -796,12 +862,33 @@ def _comment_views(m, s, memo):
     return _js_views(m, s, memo)[0] if _has_comment(m, s) else ()
 
 
+def _js_scan(m, text):
+    """Exactly v54 js_scan(text), step for step, except that its labelled-jump regex (_JS_LABEL_JUMP_RE, which
+    only matches at a literal "break" or "continue") is run only on a view that holds one of those words (a
+    C-level substring test first): the same views and the same refusal, without a regex pass over every view."""
+    if "\\u{" in text:
+        return [], True
+    s0, amb = m._js_strip(text)
+    if amb >= m.JS_AMB_LIMIT:
+        return [], True
+    out = [s0]
+    if amb:
+        s1, amb1 = m._js_strip(text, True)
+        if amb1 >= m.JS_AMB_LIMIT:
+            return [], True
+        out.append(s1)
+    if any(("break" in s or "continue" in s) and m._JS_LABEL_JUMP_RE.search(s) for s in out):
+        return [], True
+    out.append(m.strip_comments_naive(text))
+    return out, False
+
+
 def _js_views(m, s, memo):
-    """(comment-stripped views of s, refused): v54 js_scan once per distinct s (memo); when the scan refuses s,
-    the views are its literal-unaware strip alone."""
+    """(comment-stripped views of s, refused): v54 js_scan (_js_scan) once per distinct s (memo); when the scan
+    refuses s, the views are its literal-unaware strip alone."""
     got = memo.get(s)
     if got is None:
-        views, refused = m.js_scan(s)
+        views, refused = _js_scan(m, s)
         got = memo[s] = (tuple(views) or (m.strip_comments_naive(s),), refused)
     return got
 
@@ -810,7 +897,12 @@ def _tag_sources(m, cd, memo):
     """The tag-stripped cleaned decoded text (_TAG_RE) and its comment-stripped views, each once: the
     comment-stripped views of cd (_comment_views, the scan shared with cd) with their tags stripped, and the
     literal-unaware strip of the tag-stripped text (a tag that hid a comment opener); the comment-stripped views
-    of the tag-stripped text itself when only that holds an opener."""
+    of the tag-stripped text itself when only that holds an opener. Built once per cd (memo, keyed by a tuple,
+    never mistaken for a text key): the fold sources and the deep views share them."""
+    key = ("tags", cd)
+    got = memo.get(key)
+    if got is not None:
+        return got
     st = _TAG_RE.sub("", cd)
     out = [st]
     if _has_comment(m, cd):
@@ -819,6 +911,7 @@ def _tag_sources(m, cd, memo):
             _add_new(out, (m.strip_comments_naive(st),))
     else:
         _add_new(out, _comment_views(m, st, memo))
+    memo[key] = out
     return out
 
 
@@ -843,6 +936,35 @@ def _fold_sources(text, dec, memo):
     return srcs
 
 
+def _cat_sub(s, rx, ws):
+    """Exactly rx.sub("", s) for rx = _JS_CAT_RE (ws: its white space class) or v54 _FOLD_RE (ws = ""), whose
+    matches are a quote, optional white space, "+", optional white space and a quote: with at most _CAT_FAST
+    plus signs, none next to white space, every match is a quote, "+" and a quote around one plus sign, taken
+    left to right without overlap (C-level finds, one splice per match); otherwise the regex itself."""
+    if s.count("+") > _CAT_FAST:
+        return rx.sub("", s)
+    out, last, n = [], 0, len(s)
+    i = s.find("+")
+    while i >= 0:
+        if 0 < i < n - 1:
+            left, right = s[i - 1], s[i + 1]
+            if left in ws or right in ws:
+                return rx.sub("", s)
+            if left in _QUOTES and right in _QUOTES and i - 1 >= last:
+                out.append(s[last:i - 1])
+                last = i + 2
+        i = s.find("+", i + 1)
+    if not out:
+        return s
+    out.append(s[last:])
+    return "".join(out)
+
+
+def _fold_exact(m, s):
+    """Exactly v54 _fold(s): _cat_sub with its _FOLD_RE when s holds a "+", else s itself."""
+    return _cat_sub(s, m._FOLD_RE, "") if "+" in s else s
+
+
 def _js_fold_views(text, dec, memo=None):
     """Space-preserving JS fold views: every fold source (_fold_sources) that holds a "+" with adjacent string
     literals joined (_JS_CAT_RE; the spaces inside the literals are kept, so 'ab' + 'cd' + ' ' + 'x' reads
@@ -850,7 +972,7 @@ def _js_fold_views(text, dec, memo=None):
     out = []
     for s in _fold_sources(text, dec, {} if memo is None else memo):
         if "+" in s:
-            f = _JS_CAT_RE.sub("", s)
+            f = _cat_sub(s, _JS_CAT_RE, _CAT_WS)
             _add_new(out, (f, _clean(f)))
     return out
 
@@ -881,26 +1003,50 @@ def _case_views(m, text, dec, memo, js_out=None):
         srcs.append(m.strip_comments_naive(m._joined(dec)))
     for s in srcs:
         j = m._joined(s)
-        c = m._fold(c0 if j is text else m._squeeze(j))
+        c = _fold_exact(m, c0 if j is text else m._squeeze(j))
         got = [c]
         if dec != text and ("\\" in c or "&" in c):
             dc = m.decoded_view(c)
             if dc != c:
-                got.append(m._fold(m._squeeze(dc)))
+                got.append(_fold_exact(m, m._squeeze(dc)))
         _add_new(out, got)
         if js_out is not None and s in aware:
             _add_new(js_out, got)
     return out
 
 
-def _deep_views(text, dec, memo=None):
+def _deleted_at(s, rx):
+    """The positions in rx.sub("", s) where a non-empty match of rx was deleted, ascending: every stretch of
+    that result between two such positions (or a string end) is a stretch of s verbatim."""
+    pts = []
+    gone = 0
+    for a, b in map(methodcaller("span"), rx.finditer(s)):
+        if b > a:
+            pts.append(a - gone)
+            gone += b - a
+    return pts
+
+
+def _deletion_of(m, base, v):
+    """The regex rx when v == rx.sub("", base) for the tag regex (_TAG_RE) or the literal-unaware comment
+    regex of v54 (C-level substitution and comparison), else None."""
+    if len(v) >= len(base):
+        return None
+    for rx, key in ((_TAG_RE, "<"), (m._NAIVE_COMMENT_RE, "/")):
+        if key in base and rx.sub("", base) == v:
+            return rx
+    return None
+
+
+def _deep_views(text, dec, memo=None, prov=None):
     """The v54 case-preserving whitespace-compacted views (folded, comment-stripped, decoded) with their
     cleaned forms and, for every such view built from the JS-aware comment strip that holds a "<", its
     tag-stripped form (_TAG_RE, folded again, so the JS-aware comment strip composes with the tag strip: a real
     comment between two literals and a tag inside the second one both vanish; the compacted raw and decoded
     text and the literal-unaware strips are tag-stripped on the cleaned decoded text below), plus, when the
     cleaned decoded text holds a "<", the compacted fold of each of its tag-stripped sources (_tag_sources),
-    each once."""
+    each once. prov, when given, receives t -> v for a tag-stripped view t == _TAG_RE.sub("", v) that needs no
+    fold (no "+" left), so deny_hits reads t against v at exactly its tag deletion sites (_deleted_at)."""
     m = v54()
     memo = {} if memo is None else memo
     out, aware = [], []
@@ -908,12 +1054,15 @@ def _deep_views(text, dec, memo=None):
         _add_new(out, (v, _clean(v)))
     for v in aware:
         if "<" in v:
-            t = m._fold(_TAG_RE.sub("", v))
+            u = _TAG_RE.sub("", v)
+            t = _fold_exact(m, u)
+            if prov is not None and t is u and t not in out and t.isascii():
+                prov[t] = v
             _add_new(out, (t, _clean(t)))
     cd = _clean(dec)
     if "<" in cd:
         for s in _tag_sources(m, cd, memo):
-            _add_new(out, (m._fold(m._squeeze(m._joined(s))),))
+            _add_new(out, (_fold_exact(m, m._squeeze(m._joined(s))),))
     return out
 
 
@@ -1192,21 +1341,50 @@ def _right_bound(w, i, j):
     return min(s, d) if s >= 0 and d >= 0 else max(s, d)
 
 
-def _run_bounds(w, a, b):
+def _run_bounds(w, a, b, win=_RUN_WIN):
     """(lo, hi): range [a, b) of the _SEP_TBL view w widened to whole sub-runs of compound characters, read
-    from a window of _RUN_WIN characters on each side only (C-level find/rfind). A sub-run ends at a
+    from a window of win (default _RUN_WIN) characters on each side only (C-level find/rfind). A sub-run ends at a
     non-compound character or at two adjacent separators: _CCOMP_RE never matches across either, and the
     regex scan resumes on the far side of each exactly as on a fresh string, so the compounds of a run are the
     compounds of its sub-runs. A side that holds no sub-run boundary within its window is None: that sub-run
-    reaches more than _RUN_WIN >= _CLIP_RUN characters past the range."""
+    reaches more than win - 2 characters past the range (a two-separator boundary must lie inside the window).
+    With win = _CLIP_FINE + 2 the result is exact whenever the widened range is at most _CLIP_FINE long, and
+    some side is None or the widened range is longer than _CLIP_FINE otherwise, as with the default window."""
     n = len(w)
-    x = max(0, a - _RUN_WIN)
+    x = max(0, a - win)
     lo = _left_bound(w, x, a)
     lo = lo if lo >= 0 else (0 if x == 0 else None)
-    y = min(n, b + _RUN_WIN)
+    y = min(n, b + win)
     hi = _right_bound(w, b, y)
     hi = hi if hi >= 0 else (n if y == n else None)
     return lo, hi
+
+
+def _alnum_back(w, a):
+    """The largest x <= a - _DENY_MAX such that w[x:a] holds at least _DENY_MAX letters or digits (w: the
+    _SEP_TBL view, so every other character reads "-" or " "; C-level counts, a few steps), or 0: a window of
+    _DENY_MAX separator-free characters that meets a range at a starts inside w[x:a] (at most _CLIP_MARGIN
+    characters back over single separators, fewer where separators are sparse)."""
+    x = a - _DENY_MAX
+    while x > 0:
+        got = a - x - w.count("-", x, a) - w.count(" ", x, a)
+        if got >= _DENY_MAX:
+            return x
+        x -= _DENY_MAX - got
+    return 0
+
+
+def _alnum_fwd(w, b):
+    """The mirror of _alnum_back: the smallest y >= b + _DENY_MAX such that w[b:y] holds at least _DENY_MAX
+    letters or digits, or len(w)."""
+    n = len(w)
+    y = b + _DENY_MAX
+    while y < n:
+        got = y - b - w.count("-", b, y) - w.count(" ", b, y)
+        if got >= _DENY_MAX:
+            return y
+        y += _DENY_MAX - got
+    return n
 
 
 def _clip_lo(v, w, a, lo):
@@ -1214,7 +1392,7 @@ def _clip_lo(v, w, a, lo):
     characters before a). The last separator before a - _CLIP_MARGIN is searched in the window first; only
     when that gives no valid cut is the sub-run start located exactly (w: the _SEP_TBL view of v, every
     separator read as "-")."""
-    x = a - _CLIP_MARGIN
+    x = _alnum_back(w, a)
     if lo is None:
         w0 = a - _RUN_WIN
         cut = w.rfind("-", w0, x)
@@ -1228,10 +1406,34 @@ def _clip_lo(v, w, a, lo):
     return lo
 
 
+def _cut_lo(v, w, a):
+    """_clip_lo(v, w, a, lo) for the sub-run start lo that _run_bounds(w, a, a) gives, without locating lo
+    first: the last separator before a - _CLIP_MARGIN within _RUN_WIN characters (C-level rfind) is the cut
+    that _clip_lo takes whenever nothing between it and a ends the sub-run (no white space, no two adjacent
+    separators) and _clip_ok holds there; otherwise lo is located and _clip_lo decides."""
+    x = _alnum_back(w, a)
+    w0 = max(0, a - _RUN_WIN)
+    cut = w.rfind("-", w0, x) if x > w0 else -1
+    if cut > w0 and _left_bound(w, cut, a) < 0 and _clip_ok(v, w, cut, cut + 1, cut + 1 + _CLIP_SPAN):
+        return cut + 1
+    return _clip_lo(v, w, a, _run_bounds(w, a, a)[0])
+
+
+def _cut_hi(v, w, b):
+    """_clip_hi(v, w, b, hi) for the sub-run end hi that _run_bounds(w, b, b) gives; the mirror of _cut_lo (the
+    cut must leave a compound character before the sub-run end)."""
+    y = _alnum_fwd(w, b)
+    cut = w.find("-", y, b + _RUN_WIN - 1)
+    if 0 <= cut < len(w) - 1 and w.find(" ", b, cut + 2) < 0 and w.find("--", b, cut + 3) < 0 and _clip_ok(
+            v, w, cut, cut - _CLIP_SPAN, cut):
+        return cut
+    return _clip_hi(v, w, b, _run_bounds(w, b, b)[1])
+
+
 def _clip_hi(v, w, b, hi):
     """End of the kept piece right of a range at b whose sub-run ends at hi (None: more than _RUN_WIN
     characters after b); the mirror of _clip_lo."""
-    y = b + _CLIP_MARGIN
+    y = _alnum_fwd(w, b)
     if hi is None:
         w1 = b + _RUN_WIN - 1
         cut = w.find("-", y, w1)
@@ -1247,7 +1449,7 @@ def _clip_hi(v, w, b, hi):
     return hi
 
 
-def _delta_compounds(base, v, skip=None):
+def _delta_compounds(base, v, skip=None, regions=None):
     """_compounds(v) minus compounds that v shares with base: only the ranges of _delta_regions are read, each
     widened to whole sub-runs of compound characters (letters, digits, "-", "_", "."; two adjacent separators
     end a sub-run, see _run_bounds; C-level find/rfind on the _SEP_TBL view, translated once), so every
@@ -1257,10 +1459,12 @@ def _delta_compounds(base, v, skip=None):
     a run of those ranges that is also a run of base has only compounds of base and is dropped in C before
     the regex (so a range that still spans unchanged text costs one translate/split/set difference). ASCII v;
     a decoded, markup-stripped, comment-stripped or folded view of a long text costs its changed runs,
-    wherever and however many they are. A run longer than _CLIP_RUN (a whitespace-compacted view glues a whole
-    separated text into one run) is cut around each range instead: from just after the last separator ("-",
-    "_" or ".") at least _CLIP_MARGIN characters before the range to just before the first separator at least
-    _CLIP_MARGIN characters after it (the run end where there is none). Every cut sits at a real separator, so
+    wherever and however many they are. Ranges closer than _CLIP_MARGIN are read as one. A sub-run longer than
+    _CLIP_FINE (a whitespace-compacted view glues a whole separated text into one run) is cut around each
+    range instead: from just after the last separator ("-", "_" or ".") with at least _DENY_MAX letters or
+    digits between it and the range (_alnum_back; at most _CLIP_MARGIN characters back over single separators)
+    to just before the mirror separator after it (_alnum_fwd; the sub-run end where there is none, located in
+    a narrow window first, see _cut_lo / _cut_hi). Every cut sits at a real separator, so
     each kept piece starts and ends at a real sub-run boundary (an entry that ends there is a right-boundary
     hit through the separated tails anyway) and is longer than any entry (no new whole token); every window
     of _DENY_MAX separator-free characters that meets a range lies inside the kept piece, and every other
@@ -1273,23 +1477,33 @@ def _delta_compounds(base, v, skip=None):
     reads a view with few edits, and only a dense edit stream that runs it out of anchors tries the new runs
     (a view whose length differs from base by more than _DELTA_SKEW tries them at once: that many changed
     characters are, as a rule, more edits than the trial anchors; either way only the cost differs). A view
-    whose edits glue long runs is split in full (_delta_regions down to _DELTA_FINE)."""
-    regions = None
-    if skip is None or (len(skip) > _RUNDIFF_RUNS and abs(len(v) - len(base)) <= _DELTA_SKEW):
-        regions = _delta_regions(base, v, True)
+    whose edits glue long runs is split in full (_delta_regions down to _DELTA_FINE). regions, when given, are
+    such ranges already known (the deletion sites of a view built from base by deletions alone, _deleted_at)."""
     if regions is None:
-        if skip is not None:
-            new = set(filterfalse(skip.__contains__, v.translate(_WIDE_TBL).split()))
-            if sum(map(len, new)) <= _RUNDIFF_CHARS:
-                return _compounds(v, runs=new)
-        regions = _delta_regions(base, v)
-    regions = sorted(regions)
-    w = v.translate(_SEP_TBL) if regions else v
+        if skip is None or (len(skip) > _RUNDIFF_RUNS and abs(len(v) - len(base)) <= _DELTA_SKEW):
+            regions = _delta_regions(base, v, True)
+        if regions is None:
+            if skip is not None:
+                new = set(filterfalse(skip.__contains__, v.translate(_WIDE_TBL).split()))
+                if sum(map(len, new)) <= _RUNDIFF_CHARS:
+                    return _compounds(v, runs=new)
+            regions = _delta_regions(base, v)
+    # Ranges closer than _CLIP_MARGIN are read as one (a range may cover unchanged text; their clipped pieces
+    # would overlap anyway), so each piece costs one widening.
+    spans = []
+    for a, b in sorted(regions):
+        if spans and a - spans[-1][1] < _CLIP_MARGIN:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    w = v.translate(_SEP_TBL) if spans else v
     pieces = []
-    for a, b in regions:
-        lo, hi = _run_bounds(w, a, b)
-        if lo is None or hi is None or hi - lo > _CLIP_RUN:
-            lo, hi = _clip_lo(v, w, a, lo), _clip_hi(v, w, b, hi)
+    for a, b in spans:
+        lo, hi = _run_bounds(w, a, b, _CLIP_FINE + 2)
+        if lo is None or hi is None or hi - lo > _CLIP_FINE:
+            # A side found within the narrow window is exact (its nearest boundary), else _cut_lo/_cut_hi.
+            lo = _cut_lo(v, w, a) if lo is None else _clip_lo(v, w, a, lo)
+            hi = _cut_hi(v, w, b) if hi is None else _clip_hi(v, w, b, hi)
         if pieces and lo <= pieces[-1][1]:
             pieces[-1][1] = max(pieces[-1][1], hi)
         else:
@@ -1312,10 +1526,11 @@ def deny_hits(text, web=False):
     m = v54()
     dec = m.decoded_view(text)
     plain = _plain_views(text, dec)
+    prov = {}
     if web:
         memo = {}
         plain += [v for v in _js_fold_views(text, dec, memo) if v not in plain]
-    deep = [v for v in _deep_views(text, dec, memo) if v not in plain] if web else []
+    deep = [v for v in _deep_views(text, dec, memo, prov) if v not in plain] if web else []
     # With web=True the deep views hold the whitespace-compacted raw and decoded text, whose spans contain every
     # span of the raw and decoded views, so those two are not window-scanned twice; and a compound of any other
     # plain view (markup-stripped, cleaned) that is also a compound of the raw or decoded view has the very same
@@ -1348,10 +1563,23 @@ def deny_hits(text, web=False):
             # the decoded text (or with and without one strip) differ only at those sites, so a near-equal
             # length finds them; every compound of every view already read is in comps and in span_comps, or
             # subsumed, so any of them is a valid base.
+            # A tag-stripped deep view whose source view was already read in this section is read against that
+            # source at its known deletion sites (_deep_views prov) instead, unless the closest view is within
+            # _DELTA_SKEW characters (a near copy: its few differences are cheaper); so is a deep view that is
+            # exactly the closest view with its tags or comments deleted (_deletion_of).
             lo = 0 if i < np else np
             n = len(v)
             bv = min(reversed(views[lo:i]), key=lambda x: abs(len(x) - n))
-            got = _delta_compounds(bv, v, base_runs[lo])
+            src = rx = None
+            if i > np and abs(len(bv) - n) > _DELTA_SKEW:
+                src, rx = prov.get(v), _TAG_RE
+                if src is None or src not in views[np:i]:
+                    rx = _deletion_of(m, bv, v)
+                    src = bv if rx is not None else None
+            if src is not None:
+                got = _delta_compounds(src, v, base_runs[lo], [(p, p) for p in _deleted_at(src, rx)])
+            else:
+                got = _delta_compounds(bv, v, base_runs[lo])
         if not v.isascii():
             got |= _compounds(v.lower())
         comps |= got
@@ -1440,7 +1668,7 @@ def money_unlabelled(text, js=False):
             if _has_comment(m, v):
                 # JS-aware views only (js_scan ends with the literal-unaware strip, which could cut a label out
                 # of a string literal); the default JS-aware strip when the scan refuses the text.
-                jv = m.js_comment_views(v)
+                jv = _js_scan(m, v)[0]
                 _add_new(srcs, jv[:-1] if jv else (m.strip_comments(v),))
         for v in srcs:
             nosp = v.replace(" ", "")
@@ -1816,6 +2044,11 @@ def bench_cases(ids=None, lengths=None, cased=None):
         "D2_65edit_spacepair_mk": (lambda s: deny_hits(s, True), dense(pair, 65)),
         "D2_129edit_single_dash_mk": (lambda s: deny_hits(s, True), dense(dash, 129)),
         "D2_129edit_spacepair_mk": (lambda s: deny_hits(s, True), dense(pair, 129)),
+        # Delta-6 review probes (D6-I-1): 200 and 257 evenly spaced markup edits (gaps near _DELTA_FINE) of the
+        # space-pair and single-separator runs, exactly 72 KiB.
+        "ADV_200_pair": (lambda s: deny_hits(s, True), dense(pair, 200)),
+        "ADV_257_pair": (lambda s: deny_hits(s, True), dense(pair, 257)),
+        "ADV_257_dash": (lambda s: deny_hits(s, True), dense(dash, 257)),
         "Q1_5probe_markup_sep": (lambda s: deny_hits(s, True),
                                  "<b>" + js_open + " " + _probe5(uniq_sep[:73680], mk) + " " + js_close + "</b>"),
         "Q2_5probe_dblsep_markup": (lambda s: deny_hits(s, True),
@@ -1879,6 +2112,10 @@ def bench_cases(ids=None, lengths=None, cased=None):
         "v54_net_tokens": (lambda s: m.count_tokens(s, NETWORK_TOKENS), ("fe tc h" * KIB72)[:KIB72]),
         "v54_sink_tokens": (lambda s: m.count_tokens(s, SINK_TOKENS, m.BANNED_CASE), ("in ne r" * KIB72)[:KIB72]),
         "timer_sink_flood": (timer_sink_hits, ((_TIMEOUT + "(function (") * KIB72)[:KIB72]),
+        # Delta-6 review probes (D6-I-2): unclosed calls, unclosed function bodies and complete callbacks.
+        "timer_unclosed_paren_flood": (timer_sink_hits, ((_TIMEOUT + "(") * KIB72)[:KIB72]),
+        "timer_unclosed_brace_flood": (timer_sink_hits, ((_TIMEOUT + "(function () {") * KIB72)[:KIB72]),
+        "timer_valid_fn_flood": (timer_sink_hits, ((_TIMEOUT + "(function () {}, 1);") * KIB72)[:KIB72]),
         "ids_ci_unique_hex": (lambda s: m.id_hits(s, low_ids, lengths), uniq),
         "ids_ci_zeros": (lambda s: m.id_hits(s, low_ids, lengths), "0" * KIB72),
         "ids_cs_unique_hex": (lambda s: cased_id_hits(s, cased, lengths), uniq.upper()),

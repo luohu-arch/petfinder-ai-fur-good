@@ -1038,7 +1038,7 @@ class Delta4Tests(unittest.TestCase):
                  lambda n: ",".join("%06x" % i for i in range(n // 7 + 1))[:n],
                  lambda n: "-".join("%05x" % i for i in range(n // 6 + 1))[:n],
                  lambda n: "".join("%06x" % i for i in range(n // 6 + 1))[:n])
-        full = lambda base, v, skip=None: V._compounds(v)  # noqa: E731
+        full = lambda base, v, skip=None, regions=None: V._compounds(v)  # noqa: E731
         hits = 0
         for trial in range(120):
             s = rnd.choice(fills)(rnd.choice((3000, 9000, 20000)))
@@ -1230,7 +1230,7 @@ class Delta5Tests(unittest.TestCase):
                  lambda n: "-.".join("%05x" % i for i in range(n // 7 + 1))[:n],
                  lambda n: " ".join("%06x-%06x" % (i, i + 1) for i in range(n // 13 + 1))[:n],
                  lambda n: "-".join("%05x" % i for i in range(n // 6 + 1))[:n])
-        full = lambda base, v, skip=None: V._compounds(v)  # noqa: E731
+        full = lambda base, v, skip=None, regions=None: V._compounds(v)  # noqa: E731
         hits = 0
         for trial in range(90):
             s = rnd.choice(fills)(rnd.choice((3000, 9000, 20000)))
@@ -1416,7 +1416,7 @@ class Delta6Tests(unittest.TestCase):
         fills = (lambda n: "-".join("%06x" % i for i in range(n // 7 + 1))[:n],
                  lambda n: " ".join("%06x-%06x" % (i, i + 1) for i in range(n // 14 + 1))[:n],
                  lambda n: ",".join("%06x" % i for i in range(n // 7 + 1))[:n])
-        full = lambda base, v, skip=None: V._compounds(v)  # noqa: E731
+        full = lambda base, v, skip=None, regions=None: V._compounds(v)  # noqa: E731
         hits = 0
         for trial in range(60):
             s = rnd.choice(fills)(rnd.choice((4000, 12000)))
@@ -1466,15 +1466,195 @@ class Delta6Tests(unittest.TestCase):
         best = float("inf")
         for _ in range(5):
             t0 = time.process_time()
-            sum(len(V._TIMER_RE.findall(v)) for v in views)
+            sum(map(V._timer_view_hits, views))
             best = min(best, time.process_time() - t0)
-        self.assertLessEqual(best, 0.001, best)
+        self.assertLessEqual(best, 0.010, best)
         self.assertLessEqual(min(V.timed(V.timer_sink_hits, flood)[0] for _ in range(3)), V.LIMIT_S)
         with _patched(V, timer_sink_hits=lambda t: 1):
             ok, out = V.run_check(_train_csv())
         self.assertFalse(ok)
         self.assertFalse(out["gates"]["G4_dom_sinks_zero"])
         self.assertEqual(out["counts"]["dom_sinks"], len(V.WEB))
+
+
+class Delta7Tests(unittest.TestCase):
+    """Regression tests for the Delta-7 fixes (D6-I-1, D6-I-2) of the Delta-6 blind review. Every probe string
+    is built by concatenation so that this file stays clean under the gate's own scans."""
+
+    maxDiff = None
+    CAN = Delta4Tests.CAN
+    HND = Delta4Tests.HND
+    CON = Delta4Tests.CON
+    OP, CL, MK = Delta6Tests.OP, Delta6Tests.CL, Delta6Tests.MK
+    ST = "set" + "Time" + "out"
+
+    def _dense(self, run, n):
+        head, tail = "<b>" + self.OP + " ", " " + self.CL + "</b>"
+        return head + _splice_n(run[:V.KIB72 - len(head) - len(tail) - n * len(self.MK)], self.MK, n) + tail
+
+    def _probes(self):
+        dash = "-".join("%06x" % i for i in range(11000))
+        pair = " ".join("%06x-%06x" % (i, i + 1) for i in range(5500))
+        return {"D2_129edit_spacepair_mk": self._dense(pair, 129), "ADV_200_pair": self._dense(pair, 200),
+                "ADV_257_pair": self._dense(pair, 257), "ADV_257_dash": self._dense(dash, 257)}
+
+    def _full(self):
+        return lambda base, v, skip=None, regions=None: V._compounds(v)
+
+    def test_d6_i1_dense_probes_registered(self):
+        """D6-I-1 (G8): the 200- and 257-edit space-pair / single-separator markup probes of the review are
+        registered next to D2_129edit_spacepair_mk, required, exactly 72 KiB and byte-exact, read 0 and stay
+        under 25 ms (best of 3, GC on); an entry injected next to an edit, between edits or at an end is found."""
+        cases = V.bench_cases()
+        self.assertGreaterEqual(len(cases), V.BENCH_MIN_CASES)
+        for name, arg in sorted(self._probes().items()):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertEqual(cases[name][1], arg, name)
+            self.assertEqual(len(arg), V.KIB72, name)
+            self.assertEqual(cases[name][0](arg), 0, name)
+            best = min(V.timed(cases[name][0], arg)[0] for _ in range(3))
+            self.assertLessEqual(best, V.LIMIT_S, (name, best))
+            at0 = arg.find(self.MK, len(arg) // 2)
+            for at in (40, at0, at0 + len(self.MK), at0 + 100, len(arg) - 40):
+                for ins in (" " + self.CAN + self.HND + " ", "-" + self.CAN + self.HND + "-",
+                            " my" + self.CON + "-x ", CMT + "q*/" + self.CAN + self.HND):
+                    self.assertGreaterEqual(V.deny_hits(arg[:at] + ins + arg[at:], True), 1, (name, at, ins))
+
+    def test_d6_i1_dense_streams_equal_full_scan(self):
+        """D6-I-1: with coalesced regions, the small-window sub-run bounds, the adaptive margin, the direct
+        cuts and the tag / comment deletion points, deny_hits equals a full compound scan of every view on
+        dense (up to 257-edit) markup and comment edit streams with entries spliced anywhere."""
+        rnd = random.Random(7631)
+        c = self.CAN + self.HND
+        pieces = (c, "-" + c + "-", " " + c, "zzv55" + self.MK + "canary" + self.HND, self.CON, "my" + self.CON
+                  + "-x", self.MK, " " + CMT + "m*/ ", "<i>", "</i>", "-", "--", " ", "'+'", "\n")
+        fills = (lambda n: "-".join("%06x" % i for i in range(n // 7 + 1))[:n],
+                 lambda n: " ".join("%06x-%06x" % (i, i + 1) for i in range(n // 14 + 1))[:n],
+                 lambda n: "-".join("abcdefghij"[i % 10] for i in range(n // 2 + 1))[:n])
+        hits = 0
+        for trial in range(40):
+            s = rnd.choice(fills)(rnd.choice((6000, 16000)))
+            s = _splice_n(s, rnd.choice((self.MK, " " + CMT + "m*/ ", "<i>")), rnd.choice((65, 200, 257)))
+            for _ in range(rnd.choice((0, 1, 3))):
+                k = rnd.randrange(len(s) + 1)
+                s = s[:k] + rnd.choice(pieces) + s[k:]
+            if trial % 2:
+                s = "<b>" + self.OP + " " + s + " " + self.CL + "</b>"
+            for web in (False, True):
+                got = V.deny_hits(s, web)
+                with _patched(V, _delta_compounds=self._full()):
+                    want = V.deny_hits(s, web)
+                self.assertEqual(got, want, (trial, web))
+                hits += got > 0
+        self.assertGreater(hits, 10)
+
+    def test_d6_i1_clip_margin_one_char_per_separator(self):
+        """D6-I-1: on one-character compounds (one separator per letter, the densest case of the adaptive
+        margin, exactly _CLIP_MARGIN characters back) an entry whose last or first letter sits 1..40
+        characters from an edit is found, and random dense streams read exactly what a full scan reads."""
+        rnd = random.Random(7632)
+        self.assertEqual(V._CLIP_MARGIN, 2 * V._DENY_MAX)
+        letters = "-".join("bcdfghjklmnpqrstvwxz"[i % 20] for i in range(4000))
+        word = self.CAN + self.HND
+        for gap in range(1, 41):
+            for side in (-1, 1):
+                at = 4000 + (gap if side > 0 else -gap)
+                at -= at % 2
+                for ins in ("-" + word + "-", "-" + "-".join(word) + "-"):
+                    base = letters
+                    edit = 4000 - 4000 % 2
+                    v = base[:edit] + self.MK + base[edit:]
+                    k = at if at < edit else at + len(self.MK)
+                    v = v[:k] + ins + v[k:]
+                    with _patched(V, _delta_compounds=self._full()):
+                        want = V.deny_hits(v, True)
+                    self.assertEqual(V.deny_hits(v, True), want, (gap, side, ins))
+                    self.assertGreaterEqual(want, 1, (gap, side, ins))
+        hits = 0
+        for trial in range(150):
+            v = "-".join(rnd.choice("abcxyz") for _ in range(rnd.choice((500, 2000))))
+            for _ in range(rnd.choice((1, 40, 200))):
+                k = rnd.randrange(len(v) + 1)
+                v = v[:k] + rnd.choice(("-", " ", "--", "q", "<i>", self.MK, "-" + word, word[:9])) + v[k:]
+            got = V.deny_hits(v, True)
+            with _patched(V, _delta_compounds=self._full()):
+                self.assertEqual(got, V.deny_hits(v, True), trial)
+            hits += got > 0
+        self.assertGreater(hits, 10)
+
+    def test_d6_i1_fast_fold_and_scan_replicas(self):
+        """D6-I-1: _cat_sub equals the _JS_CAT_RE substitution, _fold_exact equals v54 _fold and _js_scan
+        (label regex only when break / continue occurs) equals v54 js_scan, on random JS-ish strings."""
+        rnd = random.Random(7633)
+        al = "'\"`+ \t\r\n\\ab/*<>{}()-."
+        for _ in range(8000):
+            s = "".join(rnd.choice(al) for _ in range(rnd.choice((0, 1, 3, 8, 30, 120))))
+            if rnd.random() < 0.3:
+                s *= rnd.choice((2, 40))
+            self.assertEqual(V._cat_sub(s, V._JS_CAT_RE, V._CAT_WS), V._JS_CAT_RE.sub("", s), repr(s))
+            self.assertEqual(V._fold_exact(P, s), P._fold(s), repr(s))
+        toks = ("break", "continue", " ", "/", "*", "x", "\n", "'", '"', "`", "${", "}", "(", ")", "if", "lbl",
+                "/re/", "+", SL2, CMT, "*/", "\\u{61}", "<" + "!--", "--" + ">", ";", ":")
+        for _ in range(4000):
+            s = "".join(rnd.choice(toks) for _ in range(rnd.choice((1, 6, 30, 80))))
+            self.assertEqual(V._js_scan(P, s), P.js_scan(s), repr(s))
+        for s in ("<b>a</b><i>b</i>", "x" + CMT + "c*/y" + CMT + "d*/z"):
+            for rx in (V._TAG_RE, P._NAIVE_COMMENT_RE):
+                v = rx.sub("", s)
+                if v != s:
+                    self.assertIs(V._deletion_of(P, s, v), rx)
+                    pts = V._deleted_at(s, rx)
+                    self.assertTrue(pts and all(0 <= p <= len(v) for p in pts), (s, pts))
+        self.assertIsNone(V._deletion_of(P, "<b>a</b>", "<b>a</b>"))
+
+    def test_d6_i2_function_expression_timer_sinks(self):
+        """D6-I-2 (G3/G4): the 9 function-expression setTimeout PoCs of the review (IIFE, call / apply / bind,
+        operators after the body) and the 22 earlier string-eval ones are sinks; a function argument whose body
+        closes before , or ) is not, also with braces and quotes inside its literals; the 4 web files read 0."""
+        st, q = self.ST, '"'
+        a = q + "alert(1)" + q
+        d6 = [st + "(function () { return " + a + "; }(), 0);", st + "(function (s) { return s; }(" + a + "), 0);",
+              st + "(function () { return " + q + "al" + q + " + " + q + "ert(1)" + q + "; }(), 0);",
+              st + "(function () {} && " + a + ", 0);", st + "(function () {} ? " + a + " : " + q + q + ", 0);",
+              st + "(function () { return " + a + "; }.call(null), 0);",
+              st + "(function () { return " + a + "; }.apply(null, []), 0);",
+              st + "(function () { return " + a + "; }.bind(null)(), 0);", st + "(function () {} + " + q + q
+              + ", 0);"]
+        self.assertEqual(len(d6), 9)
+        for t in d6:
+            self.assertGreaterEqual(V.timer_sink_hits(t), 1, t)
+            self.assertGreaterEqual(_web_total(t) + V.timer_sink_hits(t), 1, t)
+        clean = (st + "(function () { x(); }, 1000);", st + " ( function ( ) { x(); } , 1);",
+                 st + "(function (a, b) { var s = '}'; f(" + q + "{" + q + ", `}`); }, 5);",
+                 st + "(function () { if (a) { b(); } else { c('\\''); } });", "clearTimeout(t);")
+        for t in clean:
+            self.assertEqual(V.timer_sink_hits(t), 0, t)
+        self.assertEqual(len(V.WEB), 4)
+        for rel in sorted(V.WEB):
+            self.assertEqual(V.timer_sink_hits(_text(rel)), 0, rel)
+        self.assertGreaterEqual(V.timer_sink_hits(st + "(function () { '", ), 1)
+        self.assertGreaterEqual(V.timer_sink_hits(st + "(function () {"), 1)
+        self.assertGreaterEqual(V.timer_sink_hits(st + "(function () {}.x, 0);"), 1)
+
+    def test_d6_i2_flood_probes_registered(self):
+        """D6-I-2 (G8): the 72 KiB unclosed-paren, unclosed-brace and valid-function timer floods are
+        registered, required, exactly 72 KiB and read in <= 25 ms (best of 3, GC on); the body scan is
+        linear (fail_end cursor), so a deep nest of unclosed bodies stays fast and fails closed."""
+        cases = V.bench_cases()
+        k = V.KIB72
+        want = {"timer_unclosed_paren_flood": ((V._TIMEOUT + "(") * k)[:k],
+                "timer_unclosed_brace_flood": ((V._TIMEOUT + "(function () {") * k)[:k],
+                "timer_valid_fn_flood": ((V._TIMEOUT + "(function () {}, 1);") * k)[:k]}
+        for name, arg in sorted(want.items()):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertEqual(cases[name][1], arg, name)
+            self.assertEqual(len(arg), k, name)
+            self.assertGreaterEqual(cases[name][0](arg), 1, name)
+            best = min(V.timed(cases[name][0], arg)[0] for _ in range(3))
+            self.assertLessEqual(best, V.LIMIT_S, (name, best))
+        nest = (self.ST + "(function () {") * 1500 + "}, 1);" * 1500
+        self.assertGreaterEqual(V.timer_sink_hits(nest), 1)
+        self.assertLessEqual(min(V.timed(V.timer_sink_hits, nest)[0] for _ in range(3)), V.LIMIT_S)
 
 
 if __name__ == "__main__":
