@@ -1,0 +1,103 @@
+# v5.6 Writeup submission pack (Item 734)
+
+`scripts/v56_writeup_submission_pack.py` is a stdlib-only, offline, text-only helper that turns the Item 701
+Writeup delta into a sealed, judge-reproducible submission pack. It closes the Item 730 finding `D-5`: the
+privacy paragraph said the page runs without any timer, while the page has an opt-in manual stopwatch. The sentence now
+reads "no background timers (an opt-in manual stopwatch shows minutes on screen only and stores nothing)".
+Nothing else in the delta changes: every pinned byte figure and hash (`42,704 B`, `302,448 B`, `103,183 B`,
+`42522554dc85`, `bf84f90a4bc8`, ...), `SIM-0001`/`SIM-0003`, `14 of 14` and the 4 honesty labels
+(`NOT_YET_RUN`, `UNMEASURED_PENDING_PILOT`, `NEEDS_NATIVE_REVIEW`, `[simulated]`) stay verbatim. The whitespace-
+collapsed delta with the fix reverted hashes to the Item 701 block (pin `ITEM701_TOKENS_SHA256`).
+
+The demo video stays `MP4_HOLD_PENDING_KOKORO`: the pack carries no video link, no testimonial, no invented
+timing and no shelter count. Item 709 finding `N-3` (cue 33) stays deferred to the Kokoro re-render.
+
+The frozen judge kit `scripts/v56_judge_kit.py` (Item 722, commit `fb0e3ea36b42`, SHA-256 `7b423561714a`) is
+loaded read-only: its bytes are read once through an `O_NOFOLLOW` descriptor, checked against the pin and run
+from memory (no bytecode written). A changed kit is refused (`rc 2`). Its scanners (writeup gate, claim view,
+timing, testimonial, shelter count, URL, PII, train IDs, strict JSON, safe paths) are reused unchanged.
+
+No network, no downloads, no ffmpeg, no GPU, no binary output, no regular expressions of its own.
+
+## Commands
+
+Run from `competitions/petfinder-ai-fur-good` with `python3 -I -B scripts/v56_writeup_submission_pack.py <cmd>`.
+Paths follow the judge kit rules: absolute, normalised (no `.`, `..`, `//`, trailing `/`), no control
+characters, no symlink in any component (on macOS use `/private/tmp`). Exit codes: `0` pass, `1` a check failed
+(JSON report on stdout), `2` refused (bad command line, unsafe path, changed judge kit or unreadable input; stdout
+empty, one `error:` line on stderr).
+
+| Command | Arguments | Pass condition |
+|---|---|---|
+| `emit-writeup-pack` | `--out-dir <dir> [--train-csv <file>]` | `WRITEUP_PACK_GO` |
+| `verify-writeup-pack` | `--pack-dir <dir> --train-csv <file>` | `WRITEUP_PACK_GO` |
+| `simulate-pack-matrix` | `[--fs-dir <empty dir>]` | `PACK_MATRIX_GO`, same digest on every run |
+| `redos-bench` | none | `REDOS_OK`: every probe dual-GC median `<= 25 ms` |
+
+### emit-writeup-pack
+
+Writes 4 files into a new or empty directory that is not a symlink and lies outside every git checkout or
+worktree (files created with `O_EXCL | O_NOFOLLOW`; output bytes identical on every run):
+
+- `v56_writeup_delta.md`: the Writeup delta between `<!-- WRITEUP-V56-DELTA-BEGIN -->` and
+  `<!-- WRITEUP-V56-DELTA-END -->` (`702` words, cap `1,500`), ready to paste.
+- `v56_judge_repro_manifest.json`: live page facts (`7/7` files with bytes and SHA-256 prefixes, first load and
+  full page with caps, gate `V56_GO` `14 of 14`), the shelter ZIP (`103,183 B`, full SHA-256, 9 entries,
+  `306,071 B` unpacked, outside git), the video block (`MP4_HOLD_PENDING_KOKORO`, `video_link` `null`, cue 33
+  `N3_OPEN_DEFERRED` with its integer cue bounds), the writeup facts (SHA-256, words, label counts, `D-5`
+  `CLOSED`), the train-ID firewall, the reproduction commands (this pack, the frozen kit's `check-writeup`,
+  `verify-kokoro-plan`, `simulate-kit-matrix`, ZIP hash and integrity) and the owner steps.
+- `v56_judge_repro_manifest.md`: the same manifest for people.
+- `SHA256SUMS`: the 3 files above, in that order.
+
+Before writing, the pack is verified in memory exactly as below (with `--train-csv`, also against the train IDs);
+any finding gives `WRITEUP_PACK_HOLD` and nothing is written.
+
+### verify-writeup-pack
+
+The pack dir must list exactly the 4 file names (exact case, so `V56_WRITEUP_DELTA.MD` on a case-insensitive
+volume is `PACK_FILE_SET`); each file is a regular file opened with `O_NOFOLLOW` and capped at `65,536 B`
+(`SHA256SUMS` at `4,096 B`). A symlinked file or dir is refused (`rc 2`). Findings:
+
+- `PACK_FILE_SET`, `OVERSIZE`, `SEAL_FORMAT`, `SEAL_MISMATCH`, `PACK_NOT_CANONICAL` (bytes differ from the
+  deterministic pack), `NOT_UTF8`.
+- `WRITEUP_<code>`: any finding of the frozen kit's `check_writeup_text` (`WORD_LIMIT`, `MISSING_LABEL`,
+  `MISSING_FACT`, `STALE_FACT`, `UNKNOWN_BYTE_FIGURE`, `TIMING_CLAIM`, `TESTIMONIAL`, `SHELTER_COUNT`, `URL`,
+  `PII`); the pack requires `WRITEUP_GO`.
+- `MISSING_PIN` (15 pinned tokens), `BARE_NO_TIMERS` (the bare two-word phrase in any case, dash, NFKC or
+  whitespace form), `D5_FIX_MISSING`, `MP4_LINK_WHILE_HOLD` (`.mp4`, `.mov`, `.webm`, `.mkv`, video hosts).
+- `MANIFEST_*`: strict JSON (duplicate keys, NaN, depth and size refused as `MANIFEST_MALFORMED`); schema, item,
+  kind and release commit; `MANIFEST_MP4_STATUS` unless the video is `MP4_HOLD_PENDING_KOKORO`;
+  `MANIFEST_MP4_LINK` unless `video_link` is `null`; ZIP facts; live URL; writeup SHA-256; and every string value
+  scanned for timing claims, testimonials, shelter counts, URLs, PII, the bare phrase and video links.
+  `MANIFEST_MD_*` applies the same scans to the Markdown manifest.
+- `TRAIN_ID`: any of the `20,588` train IDs in any of the 3 files (case-sensitive, casefolded, NFKC-casefolded;
+  the frozen kit's prefix-filtered `id_hits`; views above `65,536` characters are refused before any scan).
+
+### simulate-pack-matrix
+
+Runs fixed fixtures through `verify_blobs` with a synthetic `20,588`-ID table whose IDs start with `zq` (no real
+train ID does): the valid pack; the bare-phrase regression and 2 obfuscated forms; `1,500` words (passes the cap)
+and `1,501` (does not); each missing label; a testimonial, a first-person quote, digit and spelled-out timings,
+a shelter count; an MP4 URL and an MP4 file name; a removed pin and a stale first-load figure; plain, NFKC and
+upper-case train-ID leaks; manifest video link, ready status, testimonial, timing, ZIP bytes and a duplicate key;
+the bare phrase in the Markdown manifest; seal mismatch and format; an extra file. Then filesystem fixtures: emit
+twice (byte-identical), verify, and refusals (non-empty dir, relative, trailing slash, `..`, control character,
+inside git, symlinked dir, missing dir, symlinked file) plus `PACK_FILE_SET` for an upper-case name, a missing
+file, an extra file and an extra dir. Fixtures live in a private temp dir (prefix `i734.`) that is removed; with
+`--fs-dir` that dir must be absolute, empty, symlink-free and outside git, and it is left empty. The digest
+covers every case result and the pack hashes and is identical across runs.
+
+### redos-bench
+
+`>= 24` probes of `60,000` to `262,144` characters, each timed 3 times with the garbage collector on and 3 times
+off; the larger median must be `<= 25 ms`: bare-phrase floods (plain, glued, near, dashed, spaces, zero-width,
+fullwidth, combining marks, over the cap), D-5 fix, video markers, pins, copy scans (timing, number words,
+quotes), `SHA256SUMS` floods, manifest nesting, strings and an unclosed string, and `id_hits` on `64 KiB` ASCII
+(frozen kit and pack wrapper) with `128 KiB` and `256 KiB` inputs refused at the `65,536`-character view cap.
+
+## Tests
+
+    python3 -I -B -m unittest discover -s tests -p 'test_v56_writeup_submission_pack.py'
+
+The tests write nothing to stdout, remove their temp dirs and need no network, no weights and no `train.csv`.
