@@ -374,7 +374,7 @@ class Delta1Tests(TmpCase):
                 K.claim_view(text)
         with self.assertRaises(K.KitError):
             K.check_writeup_text("\ufdfa" * 58000)
-        self.assertEqual(K.MAX_VIEW_CHARS, 131072)
+        self.assertLessEqual(K.MAX_VIEW_CHARS, 131072)
         # Chunked NFKC equals one-shot NFKC on ordinary mixed text, across many chunk boundaries.
         mixed = ("Ready \uff11\uff12 \u79bb\u7ebf \uac00\u1161 \ufb03 \u2493 abc " * 900)[:60000]
         pre = mixed.translate(K._CLAIM_TABLE)
@@ -533,6 +533,105 @@ class Delta1Tests(TmpCase):
         for w in ("thirteen", "seventeen", "nineteen", "forty", "sixty", "seventy", "eighty", "ninety"):
             self.assertIn("SHELTER_COUNT", self.codes(K.BASE_WRITEUP + " Used by %s shelters." % w), w)
         self.assertEqual(K.timing_claims("one shelter, seven volunteers, few people, seconds later"), [])
+
+
+class Delta2Tests(TmpCase):
+    """Delta-1 blind review findings D1-I-1..D1-I-3 and D1-N-1..D1-N-3 (each test fails on the parent 6281e875a0f3)."""
+
+    MIX = "1,000 three a@b +6012-345 "
+    IDS = {"cs": {9: {"Ab3456789"}}, "ci": {9: {"ab3456789"}}, "n": 1}
+
+    def codes(self, text):
+        return sorted({f.split(":")[0] for f in K.check_writeup_text(text)["findings"]})
+
+    def test_d1_i1_byte_figures_after_64_known(self):
+        r = K.check_writeup_text(K.BASE_WRITEUP + " 28 B" * 64 + " First load 42,658 B. Cache 99,999 bytes.")
+        self.assertEqual(r["status"], "WRITEUP_HOLD")
+        self.assertEqual(sorted({f.split(":")[0] for f in r["findings"]}), ["STALE_FACT", "UNKNOWN_BYTE_FIGURE"])
+        for n in (64, 65, 1000, 13000):
+            known, unknown, stale = K.byte_figures("28 B " * n + "42,658 B 99,999 bytes")
+            self.assertEqual((len(known), unknown, stale), (K.MAX_MATCHES, ["99,999 bytes"], ["42,658 B"]), n)
+        p = K.share_pack()
+        p["notes"] = ["Known: " + "28 B " * 64 + "42,658 B 99,999 bytes"]
+        self.assertEqual(len([f for f in K.share_pack_findings(p) if f.startswith("FACT: notes[0]")]), 2)
+        self.assertEqual(len(K.byte_figures("1,000 B " * 8000)[1]), K.MAX_MATCHES)
+        self.assertEqual(K.byte_figures("028 B 0,028 B 42704 B"), ([], ["028 B", "0,028 B", "42704 B"], []))
+
+    def test_d1_i2_under_cap_nfkc_and_id_hits(self):
+        self.assertEqual(K.MAX_VIEW_CHARS, K.MAX_WRITEUP_CHARS)
+        for text in ("\ufdfa" * 4000 + self.MIX * 2270, "\ufdfa" * 7281, "\ufdfa" * 3641):
+            with self.assertRaises(K.KitError):
+                K.check_writeup_text(text)
+        self.assertEqual(K.check_writeup_text("\ufdfa" + self.MIX * 2519)["status"], "WRITEUP_HOLD")
+        path = os.path.join(self.tmp, "w.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\ufdfa" * 4000 + self.MIX * 2270)
+        self.assertEqual(run_cli(["check-writeup", "--writeup", path])[:2], (2, ""))
+        names = {p[0] for p in K._bench_probes()}
+        for n in ("writeup_fdfa4000_mix58k_reject", "writeup_fdfa1_mix_undercap_64k", "id_hits_ascii_64k",
+                  "id_hits_ascii_128k", "dense_known_byte_figures_63k", "dense_live_urls_63k"):
+            self.assertIn(n, names)
+        zero = {"cs": 0, "ci": 0, "nfkc": 0}
+        for n in (140000, K.MAX_TEXT_BYTES):
+            self.assertEqual(K.id_hits("a" * n, self.IDS), zero, n)
+        self.assertEqual(K.id_hits("x Ab3456789 AB3456789 ab3456789", self.IDS), {"cs": 1, "ci": 3, "nfkc": 3})
+        self.assertEqual(K.id_hits("\u79bb Ab3456789", self.IDS), {"cs": 1, "ci": 1, "nfkc": 1})
+        self.assertEqual(K.id_hits("\uff21b3456789 a\u200bb3456789", self.IDS), {"cs": 0, "ci": 0, "nfkc": 2})
+        big = K._bench_ids()
+        self.assertEqual((len(big["cs"][32]), len(big["cs"][9])), (5595, 14993))
+        self.assertEqual(K.id_hits("a" * 140000, big), zero)
+        with self.assertRaises(K.KitError):
+            K.id_hits("abc", {"cs": {9: {"Zz3456789"}}, "ci": {9: set()}, "n": 1})
+        with self.assertRaises(K.KitError):
+            K.id_hits("\u79bb" * (K.MAX_VIEW_CHARS + 1), self.IDS)
+
+    def test_d1_i3_share_pack_types_and_entries(self):
+        self.assertEqual(K.share_pack_findings(K.share_pack()), [])
+        for p in (dict(K.share_pack(), languages={1: {}, "en": {}}), dict(K.share_pack(), zip={1: "a", "name": "b"}),
+                  dict(K.share_pack(), page={2.5: 1, "first_load_bytes": 1})):
+            self.assertTrue(K.share_pack_findings(p))
+        for fn in (K.share_pack_bytes, K.share_pack_md):
+            with self.assertRaises(K.KitError):
+                fn(dict(K.share_pack(), extra=10 ** 5000))
+            with self.assertRaises(K.KitError):
+                fn(dict(K.share_pack(), extra=-(1 << 1025)))
+        self.assertIn("v56_share_pack.json", K.share_pack_bytes(dict(K.share_pack(), extra=1 << 1000)))
+        mutations = (lambda e: e.update(language="Klingon"), lambda e: e.update(evil_extra="x"),
+                     lambda e: e["labels"].append("5 stars https://evil.example/ 3 seconds"),
+                     lambda e: e["labels"].append("NOT_YET_RUN"), lambda e: e.update(labels=[]),
+                     lambda e: e.update(whatsapp=e["whatsapp"].replace("[simulated]", "X[simulated]X")),
+                     lambda e: e.update(instagram=e["instagram"].replace("[simulated]", "[simulated]_x")))
+        for i, mutate in enumerate(mutations):
+            for k in K.SHARE_LANGS:
+                p = K.share_pack()
+                mutate(p["languages"][k])
+                self.assertTrue(K.share_pack_findings(p), (i, k))
+        p = K.share_pack()
+        p["languages"]["en"][7] = "x"
+        self.assertTrue(any(f.startswith("PARITY: en keys") for f in K.share_pack_findings(p)))
+
+    def test_d1_n1_hyphen_bytes_and_collapsed_word_timing(self):
+        for t, want in ((" First load 42,658-bytes.", "STALE_FACT"),
+                        (" Cache 99,999-byte buffer.", "UNKNOWN_BYTE_FIGURE"),
+                        (" Cache 99,999 - B.", "UNKNOWN_BYTE_FIGURE"), (" Ready in half  a minute.", "TIMING_CLAIM"),
+                        (" Ready in half\n\na minute.", "TIMING_CLAIM"), (" Ready in a \t few ms.", "TIMING_CLAIM")):
+            self.assertIn(want, self.codes(K.BASE_WRITEUP + t), repr(t))
+        self.assertEqual(K.timing_claims("Ready in half  a minute."), ["half a minute"])
+        self.assertEqual(K.check_writeup_text(K.BASE_WRITEUP)["status"], "WRITEUP_GO")
+
+    def test_d1_n2_many_allowed_urls(self):
+        for n in (64, 65, 200):
+            self.assertEqual(K.url_findings((K.LIVE_URL + " ") * n), [], n)
+        self.assertIn("url glued to a word", K.url_findings((K.LIVE_URL + " ") * 65 + "xhttps://evil.example/"))
+        self.assertEqual(len(K.url_findings("https://evil.example/a " * 200)), K.MAX_MATCHES)
+
+    def test_d1_n3_kokoro_exact_case_names(self):
+        d = os.path.join(self.tmp, "w")
+        for name, _ in K.KOKORO_PINS:
+            self.write("w/" + name.upper(), b"not a weight")
+        r = K.kokoro_check(d)
+        self.assertEqual([f["state"] for f in r["files"]], ["absent", "absent"])
+        self.assertEqual(r["status"], K.KOKORO_MISSING)
 
 
 class HygieneTests(unittest.TestCase):

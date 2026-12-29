@@ -48,6 +48,7 @@ one `error:` line on stderr).
    extra memory is one chunk. Statuses: `KOKORO_READY`, `KOKORO_MISSING` (no dir or files absent),
    `KOKORO_CORRUPT` (hash mismatch), `KOKORO_OVERSIZED`, `KOKORO_UNSAFE` (symlink, directory, unreadable).
    `KOKORO_UNSAFE` wins over every other problem (a symlink next to an absent file is unsafe, not missing).
+   A weight counts only when the model dir lists it with its exact name (`VOICES-V1.0.BIN` is absent).
    Verdict order: `PACK_HASH_MISMATCH`, then any non-ready Kokoro status, then `SRT_FINDINGS_HOLD`, then
    `RERENDER_GO_FIX_N3` / `RERENDER_GO`. Anything but the last two exits `1`. Weights are never downloaded or
    generated.
@@ -67,25 +68,32 @@ characters. Findings:
 - `MISSING_FACT`: `42,704 B`, `302,448 B`, `103,183 B` or `42522554dc85` absent as a whole token
   (`142,704 B` and `42522554dc85deadbeef` do not count; the full ZIP SHA-256 does).
 - `STALE_FACT` (`42,658 B`, `302,402 B`: R0 build values) and `UNKNOWN_BYTE_FIGURE` (any `N B`, `N byte` or
-  `N bytes` figure, with any whitespace or none before the unit, that Item 701 does not publish).
+  `N bytes` figure, with any run of whitespace and `-` or none before the unit, that Item 701 does not
+  publish in its canonical grouped spelling; `028 B` and `42704 B` are unknown). The whole view is scanned:
+  known figures never use up the `64`-match budget, so a stale figure after any number of known ones is found.
 - `TIMING_CLAIM`: a number with a time unit or a clock reading, also when hidden behind NFKC forms
   (fullwidth digits, unit ligatures), Unicode dashes or minus signs, zero-width or format characters,
   combining marks or scientific notation, rare dashes (`U+2E3A`, `U+2E3B`, `U+2043`, `U+1806`, `U+058A`),
   blank fillers (`U+3164`, `U+2800`), spacing marks (`U+0903`), ratio colons (`U+2236`), 3-digit clocks
-  (`120:00`) and spelled-out numbers (`three seconds`, `a few ms`).
+  (`120:00`) and spelled-out numbers (`three seconds`, `a few ms`; whitespace runs are collapsed first, so
+  `half  a minute` also counts).
 - `TESTIMONIAL`: endorsement markers (`told us`, `said the`, `5 stars`, `game-changer`, ...) or a quote that
   opens with a first-person word; whitespace runs (Markdown line wraps, double spaces) are collapsed first.
 - `SHELTER_COUNT`: digit or number-word (`two` to `ninety`, `dozens of`, ...) counts of shelters, rescues,
   adoptions, volunteers, users, ...; any whitespace or `-` may separate number and noun.
 - `URL`: any URL other than the live page (userinfo, tracking parameters, other hosts, bare `www.`), also when
-  glued to CJK text or to a preceding word (`xhttps://`).
+  glued to CJK text or to a preceding word (`xhttps://`). Every URL is counted, so any number of copies of
+  the live page is fine; only the list of bad URLs stops at `64`.
 - `PII`: emails and Malaysian-style phone numbers, in the raw text and in the claim view (zero-width
   characters, fullwidth `@` and Unicode dashes do not hide them). With `--train-csv`, `TRAIN_ID` for any of the
-  `20,588` train IDs (case-sensitive, casefolded, NFKC-casefolded).
+  `20,588` train IDs (case-sensitive, casefolded, NFKC-casefolded). ASCII text of up to `262,144`
+  characters takes one prefix-filtered pass (about `17 ms` for `128 KiB` on CPython 3.9); non-ASCII text is
+  capped at `65,536` characters and its NFKC view is built exactly like the claim view.
 
 The claim view is built with one `str.translate` pass (marks, fillers and zero-width characters deleted,
 dashes mapped to `-`), an NFKC pass on mark-free text in `4,096`-character chunks that stops with a refusal
-as soon as the output passes `131,072` characters (`U+FDFA` alone expands to 18 characters), and a second
+as soon as the output passes `65,536` characters, the body cap (`U+FDFA` alone expands to 18 characters, so
+`3,641` of them are refused), and a second
 `str.translate` pass, so it is linear on CPython 3.9 to 3.13. Each scanner reports at most `64` matches.
 
 ### emit-share-pack
@@ -96,8 +104,11 @@ Instagram caption. Bahasa Melayu and Chinese entries carry `NEEDS_NATIVE_REVIEW`
 `[simulated]`; shelter results are `UNMEASURED_PENDING_PILOT`. The only URL is the live page. Before writing,
 the pack is checked for language and field parity, the ZIP and page facts, labels, timing claims,
 testimonials, shelter counts, URLs, PII and (with `--train-csv`) train IDs; the top-level schema, kind,
-source commit, live URL, ZIP and page values must equal the pinned ones exactly and the notes are scanned
-like the copy; any finding gives
+source commit, live URL, ZIP and page values must equal the pinned ones exactly (dicts with mixed-type keys
+are a finding, not an error) and the notes are scanned like the copy. Each language entry must have exactly
+the keys `language`, `labels` and the 5 copy fields, its `language` must be the pinned name, its labels must be
+distinct entries of the 4 honesty labels, and `[simulated]` must be a whole token in the WhatsApp and Instagram
+copy. Integers in a pack must stay below `1,024` bits. Any finding gives
 `SHARE_PACK_HOLD` and nothing is written. The out dir is refused (`rc 2`) when it is relative, contains a
 symlink, is not empty, is not writable, or lies inside a git checkout or worktree (a `.git` file or
 directory in it or any parent). Files are created with `O_EXCL | O_NOFOLLOW`. Output bytes are identical on
@@ -111,7 +122,10 @@ non-monotonic, empty, long line, three lines, high CPS, timing claim, zero durat
 `> 1,500` words, each missing label, stale and unknown byte figures, 14 obfuscated timing claims, 4
 testimonials, 4 shelter counts, 3 URLs, an email; share-pack parity and 6 mutations; and the Delta-1 cases (a
 symlink next to an absent weight, 20 scanner bypasses from the R0 review, token-bounded facts and labels, NFKC
-expansion, duplicate JSON keys, a CJK-glued URL, 3 metadata mutations, a dict subclass). Fixtures live in a
+expansion, duplicate JSON keys, a CJK-glued URL, 3 metadata mutations, a dict subclass) and the Delta-2 cases
+(byte figures after 64 known ones in a writeup and in the notes, hyphenated units, collapsed spelled-out
+timings, 65 live URLs, an under-cap NFKC refusal, mixed-type keys, a 5,000-digit int, 4 language-entry
+mutations). Fixtures live in a
 private temp dir (prefix `i722.`) removed at the end. The digest covers every case result and is identical
 across runs.
 
@@ -120,7 +134,9 @@ with it off; the larger median must be `<= 25 ms`): timing
 floods (plus, dash, digit, dot, exponent, clock), combining-mark and zero-width floods, fullwidth and CJK NFKC
 floods, testimonial, count, byte-figure, URL userinfo, scheme, email, label and phone near-misses, SRT cue
 and timestamp floods, JSON nesting, unclosed string, escaped quote, digit, exponent, width and duplicate-key
-floods, and the Delta-1 NFKC expansion (`U+FDFA`, `U+2493`, `U+FB03`) and dense-claim probes.
+floods, the Delta-1 NFKC expansion (`U+FDFA`, `U+2493`, `U+FB03`) and dense-claim probes, and the Delta-2
+probes (`U+FDFA` with dense mixed ASCII claims under and over the view cap, 64+ known byte figures, 1,149 live
+URLs, `id_hits` on `64 KiB` and `128 KiB` ASCII with a synthetic 20,588-ID table).
 Inputs above a cap are rejected before any scan.
 
 ## Tests
