@@ -12,9 +12,10 @@ README_SHELTER.txt and a generated SHA256SUMS that seals every other entry. Entr
 (no "..", no symlink on any segment, inode-based repository check that also catches case variants on a
 case-insensitive volume, O_CREAT | O_EXCL | O_NOFOLLOW, the partial file is removed on a write error).
 verify accepts only that exact container shape: <= 393,216 B, local headers contiguous from byte 0 to the
-central directory, no comment or extra field anywhere, flags 0, deflate, the fixed date, sorted order, local
-header == central record, and each raw deflate stream inflated (bounded) to exactly its declared size and CRC-32
-with nothing after the end of the stream.
+central directory, no comment or extra field anywhere, flags 0, deflate, the fixed date, sorted order, version
+made by 2.0 on Unix (20, 3), version needed 2.0 (20) and reserved byte 0 in both the central record and the local
+header, external attributes exactly 0644 << 16, local header == central record, and each raw deflate stream
+inflated (bounded) to exactly its declared size and CRC-32 with nothing after the end of the stream.
 
 Usage:
     python3.12 -I -B scripts/v56_offline_zip.py build --train-csv P --out /abs/path/name.zip
@@ -78,6 +79,9 @@ CD_REC = struct.Struct("<4sBBBBHHHHIIIHHHHHII")  # 46 B central directory record
 LFH_REC = struct.Struct("<4sBBHHHHIIIHH")  # 30 B local file header (zipfile structFileHeader)
 DOS_TIME = 0  # 00:00:00
 DOS_DATE = (0 << 9) | (1 << 5) | 1  # 1980-01-01
+CD_VERSIONS = (20, 3, 20, 0)  # central record: version made by, host system (Unix), version needed, reserved
+LFH_VERSIONS = (20, 0)  # local header: version needed, reserved (equal to the central record's)
+EXTERNAL_ATTR = MODE << 16  # 0644, file type bits 0, MS-DOS attribute bits 0 (exactly what make_zip writes)
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SUMS_LINE_RE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9_.]{1,64})")
 
@@ -438,8 +442,9 @@ def _check_eocd(data):
 
 def _parse_cd(data, n_total, cd_size, cd_off):
     """The n_total raw central directory records as tuples (CD_REC fields + filename bytes). Every record is
-    exactly 46 B + filename (no extra field, no comment, disk 0, internal attributes 0) and the records fill
-    [cd_off, cd_off + cd_size) exactly."""
+    exactly 46 B + filename (no extra field, no comment, disk 0, internal attributes 0, version made by /
+    host system / version needed / reserved exactly CD_VERSIONS, external attributes exactly EXTERNAL_ATTR) and
+    the records fill [cd_off, cd_off + cd_size) exactly."""
     recs, pos, end = [], cd_off, cd_off + cd_size
     for _ in range(n_total):
         if pos + CD_REC.size > end:
@@ -452,7 +457,14 @@ def _parse_cd(data, n_total, cd_size, cd_off):
             raise Refuse("entry comment or extra field (central directory)")
         if disk or iattr:
             raise Refuse("entry disk number or internal attributes not 0")
-        fn = data[pos + CD_REC.size:pos + CD_REC.size + fn_len]
+        if (r[1], r[2], r[3], r[4]) != CD_VERSIONS:
+            raise Refuse("entry version made by, version needed or reserved field not (20, 3, 20, 0) "
+                         "(central directory)")
+        if stat.S_ISLNK(r[17] >> 16):
+            raise Refuse("symlink entry")
+        if r[17] != EXTERNAL_ATTR:
+            raise Refuse("entry is not a plain 0644 file (central directory external attributes)")
+        fn =data[pos + CD_REC.size:pos + CD_REC.size + fn_len]
         if len(fn) != fn_len:
             raise Refuse("zip central directory record truncated")
         recs.append(r + (fn,))
@@ -510,10 +522,11 @@ def _check_name(name, seen):
 
 def inspect_zip(data, web, cased, lower=None, lengths=None):
     """Summary dict of a kit ZIP, or Refuse. Order: size (K3 cap), end record, raw central directory (exact
-    span, no comment or extra, flags 0, deflate, 1980 date), names and modes, declared sizes, the entry set,
-    sorted order, then per entry in order: contiguous layout from byte 0, local header equal to the central
-    record, exact bounded raw-deflate inflation (eof, no trailing data, CRC-32); finally the last entry must end
-    at the central directory, then SHA256SUMS, frozen web bytes, training IDs (NFKC views), README."""
+    span, no comment or extra, versions (20, 3, 20, 0), external attributes 0644 << 16, flags 0, deflate, 1980
+    date), names and modes, declared sizes, the entry set, sorted order, then per entry in order: contiguous
+    layout from byte 0, local header equal to the central record (versions (20, 0) included), exact bounded
+    raw-deflate inflation (eof, no trailing data, CRC-32); finally the last entry must end at the central
+    directory, then SHA256SUMS, frozen web bytes, training IDs (NFKC views), README."""
     if type(data) is not bytes:
         raise Refuse("zip is not bytes")
     if len(data) > BUILD_CAP:
@@ -549,8 +562,7 @@ def inspect_zip(data, web, cased, lower=None, lengths=None):
                 mode = info.external_attr >> 16
                 if stat.S_ISLNK(mode):
                     raise Refuse("symlink entry")
-                if stat.S_IFMT(mode) not in (0, stat.S_IFREG) or stat.S_IMODE(mode) != MODE or \
-                        info.external_attr & 0xFFFF or info.create_system != 3:
+                if info.external_attr != EXTERNAL_ATTR or info.create_system != 3:
                     raise Refuse("entry is not a plain 0644 file")
                 if info.file_size > UNCOMPRESSED_CAP:
                     raise Refuse("entry uncompressed size over cap (zip bomb)")
@@ -575,6 +587,8 @@ def inspect_zip(data, web, cased, lower=None, lengths=None):
                 h = LFH_REC.unpack_from(data, running)
                 if h[0] != LFH_SIG:
                     raise Refuse("local header signature")
+                if (h[1], h[2]) != LFH_VERSIONS:
+                    raise Refuse("entry version needed or reserved field not (20, 0) (local header)")
                 _check_header(h[3], h[4], h[5], h[6], "local header")
                 if h[11] != 0:
                     raise Refuse("entry comment or extra field (local header)")
@@ -727,10 +741,10 @@ def _craft_zip(entries, prepend=b"", order=None):
         flags = e.get("flags", 0)
         tm, dt = e.get("dos_time", DOS_TIME), e.get("dos_date", DOS_DATE)
         lx, cx, cm = e.get("lfh_extra", b""), e.get("cd_extra", b""), e.get("comment", b"")
-        lfh = LFH_REC.pack(LFH_SIG, 20, 0, e.get("lfh_flags", flags), method, tm, dt, crc, len(comp), usize,
+        lfh = LFH_REC.pack(LFH_SIG, *LFH_VERSIONS, e.get("lfh_flags", flags), method, tm, dt, crc, len(comp), usize,
                            len(fn), len(lx)) + fn + lx
-        recs.append(CD_REC.pack(CD_SIG, 20, 3, 20, 0, flags, method, tm, dt, crc, len(comp), usize, len(fn),
-                                len(cx), len(cm), 0, 0, MODE << 16, off) + fn + cx + cm)
+        recs.append(CD_REC.pack(CD_SIG, *CD_VERSIONS, flags, method, tm, dt, crc, len(comp), usize, len(fn),
+                                len(cx), len(cm), 0, 0, EXTERNAL_ATTR, off) + fn + cx + cm)
         body += [lfh, comp]
         off += len(lfh) + len(comp)
     cd = b"".join(recs[i] for i in (range(len(recs)) if order is None else order))

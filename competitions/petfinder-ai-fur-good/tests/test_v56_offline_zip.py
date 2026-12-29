@@ -454,6 +454,114 @@ class Delta1Tests(unittest.TestCase):
             cli.verify_bytes(data)
 
 
+def patched(data, name, cd=None, lfh=None, eattr=None):
+    """data with entry name's central record bytes 4..7 (version made by, host system, version needed, reserved)
+    set to cd, its external attributes set to eattr and its local header bytes 4..5 (version needed, reserved)
+    set to lfh, in place: sizes, offsets, CRC-32 and deflate streams stay valid."""
+    b = bytearray(data)
+    n_total, cd_size, cd_off = Z._check_eocd(data)
+    pos, hit = cd_off, 0
+    for _ in range(n_total):
+        r = Z.CD_REC.unpack_from(data, pos)
+        if data[pos + Z.CD_REC.size:pos + Z.CD_REC.size + r[12]] == (P + name).encode("ascii"):
+            hit += 1
+            if cd is not None:
+                b[pos + 4:pos + 8] = bytes(cd)
+            if eattr is not None:
+                b[pos + 38:pos + 42] = eattr.to_bytes(4, "little")
+            if lfh is not None:
+                b[r[18] + 4:r[18] + 6] = bytes(lfh)
+        pos += Z.CD_REC.size + r[12]
+    if hit != 1:
+        raise ValueError(name)
+    return bytes(b)
+
+
+def smuggled_36():
+    """D1-I-1 PoC 3: 36 bytes (a synthetic ID plus filler) spread over (cd.create_version, cd.reserved,
+    lfh.extract_version, lfh.reserved) of the 9 entries, cd.extract_version kept at 20."""
+    payload = (b"SMUGGLED " + MARK + b" header bytes").ljust(36, b".")
+    data = Z.make_zip(FILES)
+    for i, n in enumerate(Z.ENTRY_NAMES):
+        p = payload[4 * i:4 * i + 4]
+        data = patched(data, n, cd=(p[0], 3, 20, p[1]), lfh=(p[2], p[3]))
+    return payload, data
+
+
+class Delta2Tests(unittest.TestCase):
+    """Item 697 Delta-1 findings D1-I-1 (version made by / version needed / reserved in the central record and
+    the local header) and D1-N-1 (exact external attributes)."""
+
+    def refused(self, data, needle):
+        with self.assertRaises(Z.Refuse) as cm:
+            Z.inspect_zip(data, WEB, SYN)
+        self.assertIn(needle, str(cm.exception))
+
+    def test_patch_fixture_identity(self):
+        data = Z.make_zip(FILES)
+        for n in Z.ENTRY_NAMES:
+            self.assertEqual(patched(data, n, cd=(20, 3, 20, 0), lfh=(20, 0), eattr=0o644 << 16), data)
+        self.assertEqual(Z.inspect_zip(data, WEB, SYN)["entries"], 9)
+
+    def test_extract_version_63(self):
+        # PoC 1: CPython zipfile reads version needed 6.3, but Info-ZIP unzip -t exits 81 on such an entry
+        # ("need PK compat. v6.3 (can do v4.5)") and skips it, so a shelter could not unpack index.html.
+        data = Z.make_zip(FILES)
+        for n in ("index.html", "MANIFEST.json"):
+            self.refused(patched(data, n, cd=(20, 3, 63, 0), lfh=(63, 0)), "(20, 3, 20, 0)")
+            self.refused(patched(data, n, cd=(20, 3, 63, 0)), "(20, 3, 20, 0)")
+
+    def test_extract_version_45_and_0(self):
+        data = Z.make_zip(FILES)
+        for ev in (45, 0, 10, 21):
+            self.refused(patched(data, "index.html", cd=(20, 3, ev, 0), lfh=(ev, 0)), "(central directory)")
+
+    def test_create_version_not_20(self):
+        data = Z.make_zip(FILES)
+        for cv in (0, 10, 45, 63, 255):
+            self.refused(patched(data, "core.js", cd=(cv, 3, 20, 0)), "version made by")
+
+    def test_create_system_not_unix(self):
+        data = Z.make_zip(FILES)
+        for cs in (0, 11, 19, 255):
+            self.refused(patched(data, "core.js", cd=(20, cs, 20, 0)), "version made by")
+
+    def test_cd_reserved_not_0(self):
+        data = Z.make_zip(FILES)
+        for rv in (1, 0x80, 255):
+            self.refused(patched(data, "app.css", cd=(20, 3, 20, rv)), "reserved")
+
+    def test_lfh_only_mismatch(self):
+        # PoC 2: local header (255, 255) against central (20, 0) broke "local header == central record".
+        data = Z.make_zip(FILES)
+        for lv in ((255, 255), (63, 0), (45, 0), (0, 0), (20, 1), (20, 255)):
+            self.refused(patched(data, "index.html", lfh=lv), "(local header)")
+
+    def test_36_byte_header_smuggle(self):
+        payload, data = smuggled_36()
+        self.assertEqual(len(payload), 36)
+        self.assertEqual(len(data), len(Z.make_zip(FILES)))
+        self.refused(data, "(20, 3, 20, 0)")
+
+    def test_external_attr_exact(self):
+        data = Z.make_zip(FILES)
+        for ea in ((stat.S_IFREG | 0o644) << 16, (0o644 << 16) | 0x20, (0o644 << 16) | 0x01, 0o600 << 16, 0):
+            self.refused(patched(data, "triage.js", eattr=ea), "plain 0644")
+        self.refused(kit_zip(mode=stat.S_IFREG | 0o644), "plain 0644")
+        self.refused(kit_zip(mode=stat.S_IFLNK | 0o777), "symlink entry")
+
+    def test_cli_refuses_delta2_vectors(self):
+        cli = CliRefusalTests("check_refused")
+        data = Z.make_zip(FILES)
+        for bad in (patched(data, "index.html", cd=(20, 3, 63, 0), lfh=(63, 0)),
+                    patched(data, "index.html", lfh=(255, 255)),
+                    smuggled_36()[1],
+                    patched(data, "README_SHELTER.txt", cd=(45, 3, 45, 0), lfh=(45, 0)),
+                    patched(data, "app.css", cd=(20, 3, 20, 7)),
+                    patched(data, "triage.js", eattr=(stat.S_IFREG | 0o644) << 16)):
+            cli.verify_bytes(bad)
+
+
 class BenchAndHygieneTests(unittest.TestCase):
     def test_bench_go(self):
         ok, doc = Z.run_bench(WEB)
