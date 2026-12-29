@@ -90,10 +90,13 @@ class MatrixTests(unittest.TestCase):
 
     def test_bench_probe_shapes(self):
         probes = K._bench_probes()
-        self.assertGreaterEqual(len(probes), 24)
+        self.assertGreaterEqual(len(probes), 39)
         for name, fn, arg in probes:
-            self.assertTrue(64 * 1024 - 4096 <= len(arg) <= 256 * 1024 + 4096, name)
             self.assertTrue(callable(fn))
+            if arg is None:
+                continue
+            size = len(arg if type(arg) is bytes else arg.encode("utf-8"))
+            self.assertTrue(60 * 1024 <= size and len(arg) <= 256 * 1024 + 4096, name)
 
 
 class WriteupTests(unittest.TestCase):
@@ -351,6 +354,187 @@ class ApiGuardTests(unittest.TestCase):
                 K.safe_file(p, "--x")
 
 
+class Delta1Tests(TmpCase):
+    """R0 blind review findings I-1..I-5 and N-2..N-3 (each assertion fails on the parent af50fc851b0e)."""
+
+    def codes(self, text):
+        return sorted({f.split(":")[0] for f in K.check_writeup_text(text)["findings"]})
+
+    def ready_pins(self, rel):
+        pins = []
+        for name, _ in K.KOKORO_PINS:
+            data = b"fixture-" + name.encode()
+            self.write(rel + "/" + name, data)
+            pins.append((name, hashlib.sha256(data).hexdigest()))
+        return os.path.join(self.tmp, rel), tuple(pins)
+
+    def test_i1_nfkc_expansion_capped(self):
+        for text in ("\ufdfa" * 58000, "\ufdfa" * 261120, "\u2493" * (63 * 1024)):
+            with self.assertRaises(K.KitError):
+                K.claim_view(text)
+        with self.assertRaises(K.KitError):
+            K.check_writeup_text("\ufdfa" * 58000)
+        self.assertEqual(K.MAX_VIEW_CHARS, 131072)
+        # Chunked NFKC equals one-shot NFKC on ordinary mixed text, across many chunk boundaries.
+        mixed = ("Ready \uff11\uff12 \u79bb\u7ebf \uac00\u1161 \ufb03 \u2493 abc " * 900)[:60000]
+        pre = mixed.translate(K._CLAIM_TABLE)
+        import unicodedata
+        self.assertEqual(K._nfkc_capped(pre, 10 ** 6), unicodedata.normalize("NFKC", pre))
+
+    def test_i1_dense_claims_bounded(self):
+        self.assertLessEqual(len(K.timing_claims("1 s " * 64512)), 4 * K.MAX_MATCHES)
+        self.assertLessEqual(len(K.shelter_count_claims("14 shelters " * 5000)), K.MAX_MATCHES)
+        self.assertLessEqual(len(K.byte_figures("1,000 B " * 8000)[1]), K.MAX_MATCHES)
+
+    def test_i1_srt_expansion_is_a_finding(self):
+        cues = K.parse_srt("1\n00:00:00,000 --> 00:00:09,000\n" + "\ufdfa" * 21500 + "\n")
+        self.assertIn("SRT_TEXT_UNSCANNABLE", {f["code"] for f in K.srt_findings(cues)})
+
+    def test_i1_bench_has_delta1_probes(self):
+        names = {p[0] for p in K._bench_probes()}
+        for n in ("nfkc_fdfa_expand_58k", "claim_view_fdfa_255k", "timing_ascii_dense_255k", "srt_nfkc_fdfa_21500",
+                  "writeup_255k_outer_63k_inner"):
+            self.assertIn(n, names)
+
+    def test_i2_broken_srt_blocks_rerender(self):
+        broken = ("1\n00:00:05,000 --> 00:00:02,000\nReady in 3 seconds.\n\n2\n00:00:01,000 --> 00:00:02,000\n" +
+                  "x" * 50 + "\na\nb\n")
+        pack = self.make_pack(broken)
+        model, pins = self.ready_pins("weights")
+        r = K.verify_kokoro_plan(pack, model, pins=pins)
+        self.assertEqual(r["kokoro"]["status"], K.KOKORO_READY)
+        self.assertEqual(r["verdict"], "SRT_FINDINGS_HOLD")
+        self.assertIn("SRT_NON_POSITIVE_DURATION", r["srt"]["blocking_codes"])
+        good = K.verify_kokoro_plan(self.make_pack_at("p2", FRESH_SRT), model, pins=pins)
+        self.assertEqual(good["verdict"], "RERENDER_GO_FIX_N3")
+
+    def make_pack_at(self, rel, srt):
+        old = self.tmp
+        os.mkdir(os.path.join(old, rel))
+        self.tmp = os.path.join(old, rel)
+        try:
+            return self.make_pack(srt)
+        finally:
+            self.tmp = old
+
+    def test_i2_symlink_not_masked_by_absent(self):
+        self.write("real/x", b"x")
+        os.mkdir(os.path.join(self.tmp, "m"))
+        os.symlink(os.path.join(self.tmp, "real", "x"), os.path.join(self.tmp, "m", K.KOKORO_PINS[0][0]))
+        self.assertEqual(K.kokoro_check(os.path.join(self.tmp, "m"))["status"], "KOKORO_UNSAFE")
+        os.mkdir(os.path.join(self.tmp, "d"))
+        os.mkdir(os.path.join(self.tmp, "d", K.KOKORO_PINS[1][0]))
+        self.assertEqual(K.kokoro_check(os.path.join(self.tmp, "d"))["status"], "KOKORO_UNSAFE")
+
+    def test_i3_duplicate_json_keys(self):
+        for b in (b'{"verdict":"HOLD","verdict":"GO"}', b'{"kokoro":{"status":"MISSING","status":"READY"}}',
+                  b'[{"a":1,"b":2,"a":3}]'):
+            with self.assertRaises(K.KitError):
+                K.strict_json_loads(b)
+        pack = self.make_pack()
+        with open(os.path.join(pack, "v56_render_qa.json"), "wb") as f:
+            f.write(b'{"verdict":"HOLD","verdict":"GO"}')
+        files = {}
+        for n in K.PACK_FILES:
+            with open(os.path.join(pack, n), "rb") as f:
+                files[n] = f.read()
+        with open(os.path.join(pack, "SHA256SUMS"), "w") as f:
+            f.write("".join("%s  %s\n" % (hashlib.sha256(b).hexdigest(), n) for n, b in sorted(files.items())))
+        rc, out, err = run_cli(["verify-kokoro-plan", "--pack-dir", pack])
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("duplicate json key", err)
+
+    def test_i4_writeup_bypasses(self):
+        for t, want in ((" \u7f51\u9875https://evil.example/track?utm_source=x .", "URL"),
+                        (" xhttps://evil.example/a .", "URL"),
+                        (" A volunteer told\nus it works.", "TESTIMONIAL"),
+                        (" A volunteer told  us it works.", "TESTIMONIAL"),
+                        (" Rated 5\nstars.", "TESTIMONIAL"),
+                        (" Used by 14\nshelters.", "SHELTER_COUNT"),
+                        (" Used by three\nrescues.", "SHELTER_COUNT"),
+                        (" Used by 14-shelters.", "SHELTER_COUNT"),
+                        (" Used by 14\u2013shelters.", "SHELTER_COUNT"),
+                        (" Call +6012\u2013345\u20136789.", "PII"),
+                        (" Mail a\u200b@b.example.org.", "PII"),
+                        (" Mail a\uff20b.example.org.", "PII"),
+                        (" First load 42,658 bytes.", "STALE_FACT"),
+                        (" First load 42,658  B.", "STALE_FACT"),
+                        (" Cache 99,999 bytes.", "UNKNOWN_BYTE_FIGURE")):
+            self.assertIn(want, self.codes(K.BASE_WRITEUP + t), repr(t))
+        self.assertIn("MISSING_FACT", self.codes(K.BASE_WRITEUP.replace("42522554dc85", "42522554dc85deadbeef")))
+        self.assertIn("MISSING_LABEL", self.codes(K.BASE_WRITEUP.replace("NOT_YET_RUN", "XNOT_YET_RUNX")))
+        self.assertIn("MISSING_FACT", self.codes(K.BASE_WRITEUP.replace("42,704 B", "142,704 B")))
+        self.assertEqual(self.codes(K.BASE_WRITEUP.replace("42522554dc85", K.ZIP_SHA256)), [])
+        self.assertEqual(K.pii_hits("Call +6012\u2013345\u20136789")["phones"], 1)
+
+    def test_i4_share_pack_cjk_url(self):
+        p = K.share_pack()
+        p["languages"]["zh"]["whatsapp"] += " \u7f51\u9875https://evil.example/track?utm_source=x"
+        self.assertTrue(any(f.startswith("URL") for f in K.share_pack_findings(p)))
+
+    def test_i5_public_api_guards(self):
+        class D(dict):
+            pass
+        cue = {"index": 1, "start_ms": 0, "end_ms": 1, "lines": ["a"]}
+        for a, b in ((None, []), ([], None), ([{}], []), ([], [{}]), ([dict(cue, index=True)], []),
+                     ([cue], [{"cue": 1, "code": 5}]), ([D(cue)], [])):
+            with self.assertRaises(K.KitError, msg=repr((a, b))):
+                K.n3_status(a, b)
+        bad_packs = (None, {}, D(K.share_pack()), dict(K.share_pack(), extra=float("nan")),
+                     dict(K.share_pack(), extra=object()), dict(K.share_pack(), languages={}))
+        for fn in (K.share_pack_md, K.share_pack_bytes):
+            for p in bad_packs:
+                with self.assertRaises(K.KitError, msg="%s %r" % (fn.__name__, type(p))):
+                    fn(p)
+        with self.assertRaises(K.KitError):
+            K.id_hits("abc", {"cs": {}, "ci": {}, "n": -5})
+        for fn in (K.pii_hits, K.writeup_body, K.id_hits):
+            with self.assertRaises(K.KitError):
+                fn("a" * (K.MAX_TEXT_BYTES + 1), *(({"cs": {}, "ci": {}, "n": 0},) if fn is K.id_hits else ()))
+
+    def test_i5_share_pack_metadata(self):
+        self.assertEqual(K.share_pack_findings(K.share_pack()), [])
+        for key, val in (("live_url", "https://evil.example/"), ("schema", "x"), ("source_commit", "0" * 12),
+                         ("zip", {"name": K.ZIP_NAME, "bytes": 999999, "sha256": K.ZIP_SHA256}),
+                         ("zip", {"name": K.ZIP_NAME, "bytes": 103183.0, "sha256": K.ZIP_SHA256}),
+                         ("page", {"first_load_bytes": True, "full_page_bytes": K.FULL_PAGE_BYTES}),
+                         ("notes", []), ("notes", "x")):
+            p = K.share_pack()
+            p[key] = val
+            self.assertTrue(any(f.startswith("META") for f in K.share_pack_findings(p)), key)
+        p = K.share_pack()
+        p["notes"] = ["A volunteer told us 14 shelters loved it in 3 seconds."]
+        codes = {f.split(":")[0] for f in K.share_pack_findings(p)}
+        self.assertTrue({"TESTIMONIAL", "SHELTER_COUNT", "TIMING_CLAIM"} <= codes, codes)
+        p = K.share_pack()
+        p["extra"] = 1
+        self.assertTrue(any(f.startswith("META") for f in K.share_pack_findings(p)))
+
+    def test_n2_exact_case_names(self):
+        os.mkdir(os.path.join(self.tmp, "case_empty"))
+        upper = os.path.join(self.tmp, "CASE_EMPTY")
+        rc, out, _ = run_cli(["emit-share-pack", "--out-dir", upper])
+        if os.path.lexists(upper) and "CASE_EMPTY" not in os.listdir(self.tmp):
+            self.assertEqual((rc, out), (2, ""))
+        pack = self.make_pack()
+        os.rename(os.path.join(pack, "v56_demo.en.srt"), os.path.join(pack, "V56_DEMO.EN.SRT"))
+        if os.path.lexists(os.path.join(pack, "v56_demo.en.srt")):
+            rc, out, err = run_cli(["verify-kokoro-plan", "--pack-dir", pack])
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("exact name", err)
+        with self.assertRaises(K.Unsafe):
+            K._exact_names(self.tmp, ("no-such-entry",), "--x")
+
+    def test_n3_rare_separators_and_number_words(self):
+        for t in ("12\u2e3aseconds", "12\u2e3bs", "12\u2043ms", "12\u1806s", "12\u058amin", "12\u3164seconds",
+                  "12\u2800s", "12\u0903 s", "12\u2236 30" .replace(" ", ""), "120:00", "three seconds",
+                  "a few ms", "Twenty-five minutes"):
+            self.assertIn("TIMING_CLAIM", self.codes(K.BASE_WRITEUP + " Ready " + t + "."), repr(t))
+        for w in ("thirteen", "seventeen", "nineteen", "forty", "sixty", "seventy", "eighty", "ninety"):
+            self.assertIn("SHELTER_COUNT", self.codes(K.BASE_WRITEUP + " Used by %s shelters." % w), w)
+        self.assertEqual(K.timing_claims("one shelter, seven volunteers, few people, seconds later"), [])
+
+
 class HygieneTests(unittest.TestCase):
     def test_ascii_lf_cols(self):
         root = os.path.dirname(HERE)
@@ -365,8 +549,8 @@ class HygieneTests(unittest.TestCase):
 
     def test_stdlib_only(self):
         import ast
-        allowed = {"__future__", "argparse", "csv", "hashlib", "io", "json", "math", "os", "re", "shutil", "stat",
-                   "sys", "tempfile", "time", "unicodedata"}
+        allowed = {"__future__", "argparse", "csv", "gc", "hashlib", "io", "itertools", "json", "math", "os", "re",
+                   "shutil", "stat", "sys", "tempfile", "time", "unicodedata"}
         with open(SCRIPT, "rb") as f:
             tree = ast.parse(f.read())
         names = set()

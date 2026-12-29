@@ -34,8 +34,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -100,6 +102,14 @@ JSON_MAX_DEPTH = 32
 JSON_MAX_NODES = 20000
 JSON_MAX_NUMBER_CHARS = 32
 REDOS_MAX_MS = 25.0
+# NFKC runs on <= 4,096-character chunks and stops as soon as the normalised output passes this cap (2x the
+# writeup body cap), so an expanding character (U+FDFA becomes 18 characters) cannot inflate a scan.
+NFKC_CHUNK = 4096
+MAX_VIEW_CHARS = 2 * MAX_WRITEUP_CHARS
+# Each scanner reports at most this many matches; a flood of claims is already a HOLD.
+MAX_MATCHES = 64
+MAX_FINDINGS_IN = 16 * MAX_SRT_CUES
+N3_CODES = ("SRT_FLASH_CUE", "SRT_ORPHAN_WORD_SPLIT")
 # Deferred Item 709 R0 finding N-3: cue 33 of the frozen SRT (aa2e6424b81c pack) shows one word for 313 ms.
 N3_CUE = {"index": 33, "start_ms": 168687, "end_ms": 169000, "text": "runs."}
 
@@ -145,44 +155,96 @@ _TIMING_RE = re.compile(r"(?<![A-Za-z0-9.,])(?:[0-9]|\.[0-9])[0-9.,]*[\s+\-]*(?=
                         r"(?![A-Za-z0-9])" % _UNITS_ALT, re.IGNORECASE)
 _SCI_RE = re.compile(r"(?<![A-Za-z0-9.,])(?:[0-9]|\.[0-9])[0-9.,]*[eE][+\-]?[0-9]+[\s+\-]*(?=[hmnsu\u03bc])"
                      r"(?:%s)(?![A-Za-z0-9])" % _UNITS_ALT, re.IGNORECASE)
-_CLOCK_RE = re.compile(r"(?<![0-9:])[0-9]{1,2}:[0-9]{2}(?![0-9])")
+_CLOCK_RE = re.compile(r"(?<![0-9:])[0-9]{1,3}:[0-9]{2}(?![0-9])")
+_WORD_NUMBERS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+                 "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+                 "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "a hundred",
+                 "a dozen", "dozen", "half a", "a few", "few", "several")
+
+
+def _word_timing_pattern():
+    """Spelled-out numbers before a time unit ('three seconds', 'a few ms'), run on casefolded text; single-letter
+    units and 'us' are left out so ordinary words never match. One branch per first letter, each opening with that
+    literal letter, so the regex engine skips every other position with a C charset scan; the lookbehind after the
+    first letter checks the character before it. Word, gap and unit classes are disjoint: the scan stays linear."""
+    by_first = {}
+    for w in sorted(_WORD_NUMBERS, key=len, reverse=True):
+        by_first.setdefault(w[0], []).append(w[1:].replace(" ", r"[\s\-]"))
+    units = "|".join(u for u in sorted(_TIME_UNITS, key=len, reverse=True) if len(u) > 1 and u != "us")
+    branches = "|".join("%s(?<![a-z0-9].)(?:%s)" % (c, "|".join(rest)) for c, rest in sorted(by_first.items()))
+    return r"(?:%s)[\s\-]*(?:%s)(?![a-z0-9])" % (branches, units)
+
+
+_WORD_TIMING_RE = re.compile(_word_timing_pattern())
 _ZW_RANGES = ((0xAD, 0xAD), (0x34F, 0x34F), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F),
               (0x890, 0x891), (0x8E2, 0x8E2), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
               (0x2060, 0x2064), (0x2066, 0x206F), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB),
               (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
               (0xE0001, 0xE0001), (0xE0020, 0xE007F), (0xE0100, 0xE01EF))
-_HYPHENS = tuple(range(0x2010, 0x2016)) + (0x2212, 0xFE58, 0xFE63, 0xFF0D)
+_HYPHENS = tuple(range(0x2010, 0x2016)) + (0x2212, 0xFE58, 0xFE63, 0xFF0D, 0x2E3A, 0x2E3B, 0x2043, 0x1806,
+                                           0x058A, 0x2E17, 0x2E1A, 0x2E40, 0x301C, 0x3030, 0x30A0, 0xFE31, 0xFE32)
+# Blank fillers that render as nothing or as a space (Hangul fillers, Braille blank).
+_FILLERS = (0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800)
+_COLONS = (0x2236, 0xA789, 0x02D0, 0x02F8, 0xFE13, 0xFE55)
 
 
 def _claim_table():
-    """One str.translate table (a single linear C pass): zero-width and format characters, every combining mark
-    (Mn, Me) and every other non-starter (combining class > 0) in planes 0-1 and U+E0000..U+E0FFF are deleted, plus
-    the halfwidth sound marks U+FF9E/U+FF9F; Unicode hyphens, dashes and minus signs become '-'. Applied before
-    NFKC (so no mark composes with a unit letter and NFKC has no run of non-starters to sort, which is quadratic on
-    CPython 3.9) and again after it."""
+    """One str.translate table (a single linear C pass): zero-width and format characters, blank fillers, every
+    combining mark (Mn, Mc, Me) and every other non-starter (combining class > 0) in planes 0-1 and
+    U+E0000..U+E0FFF are deleted, plus the halfwidth sound marks U+FF9E/U+FF9F; Unicode hyphens, dashes and minus
+    signs become '-' and ratio/modifier colons ':'. Applied before NFKC (so no mark composes with a unit letter and
+    NFKC has no run of non-starters to sort, which is quadratic on CPython 3.9) and again after it."""
     cat, ccc = unicodedata.category, unicodedata.combining
     table = {}
     for r in (range(0x20000), range(0xE0000, 0xE1000)):
         for c in r:
             ch = chr(c)
-            if cat(ch) in ("Mn", "Me") or ccc(ch) > 0:
+            if cat(ch) in ("Mn", "Mc", "Me") or ccc(ch) > 0:
                 table[c] = None
     for a, b in _ZW_RANGES:
         for c in range(a, b + 1):
             table[c] = None
-    for c in (0xFF9E, 0xFF9F):
+    for c in (0xFF9E, 0xFF9F) + _FILLERS:
         table[c] = None
     for c in _HYPHENS:
         table[c] = "-"
+    for c in _COLONS:
+        table[c] = ":"
     return table
 
 
 _CLAIM_TABLE = _claim_table()
 
 
+# A chunk boundary is moved (at most 64 characters) to a character that never composes with the one before it:
+# ASCII, CJK punctuation and ideographs, or a precomposed Hangul syllable.
+_NFKC_BOUNDARY_RE = re.compile("[\\x00-\\x7f\u3000-\u3029\u3030-\u303f\u4e00-\u9fff\uac00-\ud7a3]")
+
+
+def _nfkc_capped(pre, cap):
+    """NFKC of pre in <= NFKC_CHUNK-character chunks; KitError as soon as the output passes cap characters. A
+    chunk that finds no safe boundary in its 64-character window is split anyway: that can only leave two
+    non-ASCII letters uncomposed, never change an ASCII character."""
+    out, total, i, n = [], 0, 0, len(pre)
+    while i < n:
+        j = min(i + NFKC_CHUNK, n)
+        if j < n:
+            m = _NFKC_BOUNDARY_RE.search(pre, j, min(n, j + 64))
+            if m is not None:
+                j = m.start()
+        part = unicodedata.normalize("NFKC", pre[i:j])
+        total += len(part)
+        if total > cap:
+            raise KitError("normalised text exceeds %d characters" % cap)
+        out.append(part)
+        i = j
+    return "".join(out)
+
+
 def claim_view(text):
-    """NFKC view with zero-width/format characters and combining marks removed and Unicode dashes mapped to '-'.
-    Linear: two str.translate passes around one NFKC pass on mark-free text."""
+    """NFKC view with zero-width/format characters, fillers and combining marks removed and Unicode dashes mapped to
+    '-'. Linear: two str.translate passes around a chunked NFKC pass on mark-free text, whose output is capped at
+    MAX_VIEW_CHARS characters (KitError before any scan)."""
     _need_str(text, "text")
     if len(text) > MAX_TEXT_BYTES:
         raise KitError("text exceeds %d characters" % MAX_TEXT_BYTES)
@@ -191,19 +253,23 @@ def claim_view(text):
     pre = text.translate(_CLAIM_TABLE)
     if pre.isascii():
         return pre
-    view = unicodedata.normalize("NFKC", pre)
-    if len(view) > 4 * MAX_TEXT_BYTES:
-        raise KitError("normalised text exceeds %d characters" % (4 * MAX_TEXT_BYTES))
-    return view.translate(_CLAIM_TABLE)
+    return _nfkc_capped(pre, MAX_VIEW_CHARS).translate(_CLAIM_TABLE)
+
+
+def _first(rx, view, limit=MAX_MATCHES):
+    """At most limit match objects of rx in view (stops scanning once the limit is reached)."""
+    return list(itertools.islice(rx.finditer(view), limit))
 
 
 def timing_claims(text):
-    """Every timing claim (number + time unit, or a clock reading) in the claim view of text."""
+    """Timing claims (number or number word + time unit, or a clock reading) in the claim view of text; at most
+    MAX_MATCHES per pattern."""
     return _timing_view(claim_view(text))
 
 
 def _timing_view(view):
-    return [m.group(0) for r in (_TIMING_RE, _SCI_RE, _CLOCK_RE) for m in r.finditer(view)]
+    return [m.group(0) for r in (_TIMING_RE, _SCI_RE, _CLOCK_RE) for m in _first(r, view)] + [
+        m.group(0) for m in _first(_WORD_TIMING_RE, view.casefold())]
 
 
 # ------------------------------------------------------------------------------------------- copy scanners
@@ -218,23 +284,32 @@ _COUNT_UNITS = ("shelters", "shelter", "rescues", "rescue groups", "adoptions", 
                 "families", "pets adopted", "animals adopted", "pets rehomed", "animals rehomed", "users",
                 "downloads", "installs", "posters made", "posters printed")
 _NUMBER_WORDS = ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
-                 "twenty", "thirty", "fifty", "dozens of", "hundreds of", "thousands of", "dozens", "hundreds",
-                 "thousands")
-# Run on the casefolded claim view. The leading lookahead rejects most positions with one set test before the
-# lookbehind and the alternation run; digits, gap and unit never compete for a character.
-_COUNT_RE = re.compile(r"(?=[0-9%s])(?<![a-z0-9.,])(?:[0-9][0-9,]*\+?|(?:%s))[ \t]*(?:%s)(?![a-z0-9])" % (
+                 "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+                 "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "dozens of", "hundreds of",
+                 "thousands of", "dozens", "hundreds", "thousands")
+# Run on the casefolded, whitespace-collapsed claim view. The leading lookahead rejects most positions with one set
+# test before the lookbehind and the alternation run; digits, gap ([whitespace -]) and unit never compete for a
+# character.
+_COUNT_RE = re.compile(r"(?=[0-9%s])(?<![a-z0-9.,])(?:[0-9][0-9,]*\+?|(?:%s))[\s\-]*(?:%s)(?![a-z0-9])" % (
     "".join(sorted({w[0] for w in _NUMBER_WORDS})), "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)),
     "|".join(re.escape(u) for u in sorted(_COUNT_UNITS, key=len, reverse=True))))
 # An opening quote directly followed by a first-person word: the shape of a quoted testimonial.
 _QUOTED_FIRST_PERSON_RE = re.compile("[\"\u201c\u300c\u00ab\u2018'](?:i|we|my|our)[ \u2019']")
-# Digits and commas as one flat class; thousands grouping is validated in Python (_grouped).
-_BYTE_FIG_RE = re.compile(r"(?<![0-9,.])([0-9][0-9,]*)[ \t]?B(?![A-Za-z0-9])")
-_URL_RE = re.compile(r"(?i)\b(?:https?|ftp)://[^\s<>\"'`()\[\]\u3000-\u303f\uff00-\uffef]*")
+# Digits and commas as one flat class; thousands grouping is validated in Python (_grouped). Any whitespace run
+# (or none) may separate the figure from 'B', 'byte' or 'bytes'.
+_BYTE_FIG_RE = re.compile(r"(?<![0-9,.])([0-9][0-9,]*)\s*(?:B|[Bb][Yy][Tt][Ee][Ss]?)(?![A-Za-z0-9])")
+# The lookbehind is ASCII only, so a URL glued to CJK text ('\u7f51\u9875https://...') still matches.
+_URL_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:https?|ftp)://[^\s<>\"'`()\[\]\u3000-\u303f\uff00-\uffef]*")
 _WWW_RE = re.compile(r"(?i)(?<![A-Za-z0-9./])www\.[A-Za-z0-9-]")
 _TRACKING = ("utm_", "fbclid", "gclid", "igshid", "mc_eid", "ref=", "?s=", "&s=")
 # One local-part character, '@', a label, '.', then labels and dots as one flat class (no nested quantifier).
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]@[A-Za-z0-9\-]+\.[A-Za-z0-9][A-Za-z0-9.\-]*")
 _PHONE_RE = re.compile(r"(?<![0-9A-Za-z])\+?6?0[0-9]{1,2}[- ]?[0-9]{3,4}[- ]?[0-9]{4}(?![0-9])")
+
+
+def _low(view):
+    """Casefolded claim view with every whitespace run collapsed to one space (Markdown wraps, double spaces)."""
+    return " ".join(view.casefold().split())
 
 
 def _testimonial_low(low):
@@ -245,18 +320,24 @@ def _testimonial_low(low):
 
 
 def testimonial_hits(text):
-    """Testimonial markers in the casefolded claim view plus quoted first-person openings ('"I loved ...')."""
-    return _testimonial_low(claim_view(text).casefold())
+    """Testimonial markers in the casefolded, whitespace-collapsed claim view plus quoted first-person openings."""
+    return _testimonial_low(_low(claim_view(text)))
+
+
+def _count_low(low):
+    return [m.group(0) for m in _first(_COUNT_RE, low)]
 
 
 def shelter_count_claims(text):
-    """Unverified counts such as '14 shelters', 'three rescues', '1,200+ volunteers' (casefolded claim view)."""
-    return [m.group(0) for m in _COUNT_RE.finditer(claim_view(text).casefold())]
+    """Unverified counts such as '14 shelters', 'three rescues', '1,200+ volunteers' (casefolded, whitespace-collapsed
+    claim view; at most MAX_MATCHES)."""
+    return _count_low(_low(claim_view(text)))
 
 
 def _url_view(view, allowed):
-    bad = []
-    for m in _URL_RE.finditer(view):
+    bad, found = [], 0
+    for m in _first(_URL_RE, view):
+        found += 1
         u = m.group(0).rstrip(".,;:!?")
         if u in allowed:
             continue
@@ -267,6 +348,10 @@ def _url_view(view, allowed):
         elif any(t in u.casefold() for t in _TRACKING):
             why = "tracking parameter"
         bad.append(why)
+    # A scheme glued to a preceding ASCII letter or digit ('xhttps://...') escapes _URL_RE: every '://' must belong
+    # to a matched URL.
+    if view.count("://") > found:
+        bad.append("url glued to a word")
     if _WWW_RE.search(view):
         bad.append("bare www host")
     return bad
@@ -279,14 +364,49 @@ def url_findings(text, allowed=(LIVE_URL,)):
     return _url_view(claim_view(text), allowed)
 
 
+def _pii_view(raw, view):
+    if raw is view:
+        e, p = len(_first(_EMAIL_RE, view)), len(_first(_PHONE_RE, view))
+        return {"emails": e, "phones": p}
+    return {"emails": max(len(_first(_EMAIL_RE, raw)), len(_first(_EMAIL_RE, view))),
+            "phones": max(len(_first(_PHONE_RE, raw)), len(_first(_PHONE_RE, view)))}
+
+
 def pii_hits(text):
-    _need_str(text, "text")
-    return {"emails": len(_EMAIL_RE.findall(text)), "phones": len(_PHONE_RE.findall(text))}
+    """Email and phone counts (at most MAX_MATCHES each) in text and in its claim view (zero-width characters,
+    fullwidth '@' and Unicode dashes cannot hide them); text is capped at MAX_TEXT_BYTES characters."""
+    return _pii_view(text, claim_view(text))
 
 
 def byte_figures(text):
-    """(known, unknown, stale) byte figures such as '42,704 B'."""
+    """(known, unknown, stale) byte figures such as '42,704 B' or '42,704 bytes' (at most MAX_MATCHES)."""
     return _byte_view(claim_view(text))
+
+
+_WORDISH = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def has_token(text, token, alt=None):
+    """True when token (or the longer alt that starts with it) occurs in text as a whole token: the character before
+    is not an ASCII letter, digit, '_', '.' or ',' and the one after is not an ASCII letter, digit or '_'. So
+    '142,704 B', '42522554dc85deadbeef' and 'XNOT_YET_RUNX' do not count. Linear: str.find steps."""
+    _need_str(text, "text")
+    _need_str(token, "token")
+    if not token or (alt is not None and (not _is_str(alt) or not alt.startswith(token))):
+        raise KitError("token must be non-empty and alt must start with it")
+    i = text.find(token)
+    while i >= 0:
+        if i == 0 or (text[i - 1] not in _WORDISH and text[i - 1] not in ".,"):
+            for t in ((alt, token) if alt is not None else (token,)):
+                if text.startswith(t, i) and (i + len(t) == len(text) or text[i + len(t)] not in _WORDISH):
+                    return True
+        i = text.find(token, i + 1)
+    return False
+
+
+def _has_fact(f, text):
+    """A required fact as a whole token; the full ZIP SHA-256 also carries the 12-character fact."""
+    return has_token(text, f, ZIP_SHA256 if f == ZIP_SHA12 else None)
 
 
 def _grouped(s):
@@ -296,7 +416,7 @@ def _grouped(s):
 
 def _byte_view(view):
     known, unknown, stale = [], [], []
-    for m in _BYTE_FIG_RE.finditer(view):
+    for m in _first(_BYTE_FIG_RE, view):
         digits = m.group(1).replace(",", "")
         if len(digits) > 12 or not _grouped(m.group(1)):
             unknown.append(m.group(0))
@@ -316,6 +436,8 @@ def _byte_view(view):
 def writeup_body(text):
     """The WRITEUP-V56-DELTA block when both markers are present once and in order, else the whole text."""
     _need_str(text, "writeup")
+    if len(text) > MAX_TEXT_BYTES:
+        raise KitError("writeup exceeds %d characters" % MAX_TEXT_BYTES)
     b, e = text.count(WRITEUP_BEGIN), text.count(WRITEUP_END)
     if b == 0 and e == 0:
         return text
@@ -333,19 +455,19 @@ def check_writeup_text(text):
     words = len(body.split())
     if words > WRITEUP_WORD_LIMIT:
         findings.append("WORD_LIMIT: %d > %d" % (words, WRITEUP_WORD_LIMIT))
-    labels = {lab: (lab in body) for lab in LABELS}
+    labels = {lab: has_token(body, lab) for lab in LABELS}
     findings += ["MISSING_LABEL: %s" % lab for lab, ok in labels.items() if not ok]
     view = claim_view(body)
-    low = view.casefold()
-    facts = {f: (f in view) for f in REQUIRED_FACTS}
+    low = _low(view)
+    facts = {f: _has_fact(f, view) for f in REQUIRED_FACTS}
     findings += ["MISSING_FACT: %s" % f for f, ok in facts.items() if not ok]
     known, unknown, stale = _byte_view(view)
     findings += ["STALE_FACT: %s" % s for s in stale] + ["UNKNOWN_BYTE_FIGURE: %s" % u for u in unknown]
     findings += ["TIMING_CLAIM: %s" % c for c in _timing_view(view)]
     findings += ["TESTIMONIAL: %s" % t for t in _testimonial_low(low)]
-    findings += ["SHELTER_COUNT: %s" % m.group(0) for m in _COUNT_RE.finditer(low)]
+    findings += ["SHELTER_COUNT: %s" % c for c in _count_low(low)]
     findings += ["URL: %s" % u for u in _url_view(view, (LIVE_URL,))]
-    pii = pii_hits(body)
+    pii = _pii_view(body, view) if view is not body else _pii_view(view, view)
     findings += ["PII: %s=%d" % (k, v) for k, v in sorted(pii.items()) if v]
     return {"status": "WRITEUP_GO" if not findings else "WRITEUP_HOLD", "words": words,
             "word_limit": WRITEUP_WORD_LIMIT, "labels": labels, "facts": facts,
@@ -387,8 +509,8 @@ def parse_srt(text):
 def srt_findings(cues):
     """Cue-rule findings: index order, monotonic non-overlapping timestamps, non-empty text, <= 2 lines of <= 42
     characters, <= 20 characters per second, >= 1,000 ms, no timing claims; plus the cue anomalies used for N-3."""
-    if type(cues) is not list:
-        raise KitError("cues must be a list")
+    if type(cues) is not list or len(cues) > MAX_SRT_CUES:
+        raise KitError("cues must be a list of at most %d cues" % MAX_SRT_CUES)
     out, prev_end, prev_text = [], 0, ""
     for pos, c in enumerate(cues, 1):
         if type(c) is not dict or not _is_int(c.get("index")) or not _is_int(c.get("start_ms")) or \
@@ -416,15 +538,42 @@ def srt_findings(cues):
             out.append({"cue": i, "code": "SRT_FLASH_CUE", "duration_ms": dur})
         if text and len(text.split()) == 1 and prev_text and prev_text[-1:] not in ".!?:]" and s == prev_end:
             out.append({"cue": i, "code": "SRT_ORPHAN_WORD_SPLIT", "split_from_cue": i - 1})
-        if text and timing_claims(text):
-            out.append({"cue": i, "code": "SRT_TIMING_CLAIM"})
+        if text:
+            try:
+                claimed = bool(timing_claims(text))
+            except KitError:
+                out.append({"cue": i, "code": "SRT_TEXT_UNSCANNABLE"})
+            else:
+                if claimed:
+                    out.append({"cue": i, "code": "SRT_TIMING_CLAIM"})
         prev_end, prev_text = max(prev_end, e), text
     return out
 
 
+def _check_cues(cues):
+    if type(cues) is not list or len(cues) > MAX_SRT_CUES:
+        raise KitError("cues must be a list of at most %d cues" % MAX_SRT_CUES)
+    for c in cues:
+        if type(c) is not dict or not _is_int(c.get("index")) or not _is_int(c.get("start_ms")) or \
+                not _is_int(c.get("end_ms")) or type(c.get("lines")) is not list or \
+                not all(_is_str(x) for x in c["lines"]):
+            raise KitError("cue malformed")
+
+
+def _check_findings(findings):
+    if type(findings) is not list or len(findings) > MAX_FINDINGS_IN:
+        raise KitError("findings must be a list of at most %d findings" % MAX_FINDINGS_IN)
+    for f in findings:
+        if type(f) is not dict or not _is_int(f.get("cue")) or not _is_str(f.get("code")):
+            raise KitError("finding malformed")
+
+
 def n3_status(cues, findings):
-    """Regression check for the deferred Item 709 N-3 finding (cue 33 'runs.' shown for 313 ms)."""
-    flash = {f["cue"] for f in findings if f["code"] in ("SRT_FLASH_CUE", "SRT_ORPHAN_WORD_SPLIT")}
+    """Regression check for the deferred Item 709 N-3 finding (cue 33 'runs.' shown for 313 ms). cues: parse_srt
+    output; findings: srt_findings output (exact types, KitError otherwise)."""
+    _check_cues(cues)
+    _check_findings(findings)
+    flash = {f["cue"] for f in findings if f["code"] in N3_CODES}
     exact = [c for c in cues if c["index"] == N3_CUE["index"] and c["start_ms"] == N3_CUE["start_ms"] and
              c["end_ms"] == N3_CUE["end_ms"] and " ".join(c["lines"]).strip() == N3_CUE["text"]]
     codes = sorted({f["code"] for f in findings if f["cue"] == N3_CUE["index"]})
@@ -566,16 +715,26 @@ def _parse_constant(s):
     raise KitError("json constant %s not allowed" % s[:16])
 
 
+def _unique_pairs(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise KitError("duplicate json key")
+        obj[k] = v
+    return obj
+
+
 def strict_json_loads(data):
     """Parse bytes (<= 256 KiB, UTF-8) as strict JSON: no NaN/Infinity, numbers <= 32 characters, then an iterative
-    walk enforces depth <= 32, <= 20,000 nodes, str keys and exact builtin types."""
+    walk enforces depth <= 32, <= 20,000 nodes, str keys and exact builtin types. Duplicate keys are refused."""
     if type(data) is not bytes:
         raise KitError("json input must be bytes")
     if len(data) > MAX_TEXT_BYTES:
         raise KitError("json exceeds %d B" % MAX_TEXT_BYTES)
     try:
         text = data.decode("utf-8")
-        obj = json.loads(text, parse_int=_parse_int, parse_float=_parse_float, parse_constant=_parse_constant)
+        obj = json.loads(text, parse_int=_parse_int, parse_float=_parse_float, parse_constant=_parse_constant,
+                         object_pairs_hook=_unique_pairs)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise KitError("json is malformed or too deep") from None
     stack, nodes = [(obj, 1)], 0
@@ -642,14 +801,14 @@ def kokoro_check(model_dir, pins=KOKORO_PINS, cap=KOKORO_MAX_BYTES):
         status = KOKORO_READY
     elif states <= {"absent"}:
         status = KOKORO_MISSING
+    elif {"not_regular", "unreadable"} & states:
+        status = "KOKORO_UNSAFE"
     elif "oversized" in states:
         status = "KOKORO_OVERSIZED"
     elif "corrupt" in states:
         status = "KOKORO_CORRUPT"
-    elif "absent" in states:
-        status = KOKORO_MISSING
     else:
-        status = "KOKORO_UNSAFE"
+        status = KOKORO_MISSING
     return {"status": status, "files": files, "problems": problems,
             "plan": {"chunk_bytes": CHUNK_BYTES, "cap_bytes": cap, "max_chunks_per_file": -(-cap // CHUNK_BYTES),
                      "rss_budget_mb": 500, "download": False, "fabricate": False}}
@@ -667,9 +826,23 @@ def _sums_rows(text):
     return rows
 
 
+def _exact_names(d, names, flag):
+    """Each name must be listed in d with this exact spelling: on a case-insensitive volume (APFS) lstat also finds
+    'V56_DEMO.EN.SRT' for 'v56_demo.en.srt', the listing does not."""
+    try:
+        listed = set(os.listdir(d))
+    except OSError:
+        raise Unsafe("%s cannot be listed" % flag) from None
+    for n in names:
+        if n not in listed:
+            raise Unsafe("%s: %s is not present with this exact name" % (flag, n))
+
+
 def verify_pack(pack_dir):
     """Frozen demo pack: SHA256SUMS lists exactly PACK_FILES, each streamed hash matches; QA JSON parses strictly."""
     d = safe_dir(pack_dir, "--pack-dir")
+    _exact_names(os.path.dirname(d), (os.path.basename(d),), "--pack-dir")
+    _exact_names(d, ("SHA256SUMS",) + PACK_FILES, "--pack-dir")
     sums_path = safe_file(os.path.join(d, "SHA256SUMS"), "SHA256SUMS")
     sums_raw = read_capped(sums_path, MAX_SUMS_BYTES, "SHA256SUMS")
     try:
@@ -698,7 +871,10 @@ def verify_pack(pack_dir):
             "qa_srt_cues": srt_meta.get("cues") if type(srt_meta) is dict and _is_int(srt_meta.get("cues")) else None}
 
 
-def verify_kokoro_plan(pack_dir, kokoro_model_dir=None):
+def verify_kokoro_plan(pack_dir, kokoro_model_dir=None, pins=KOKORO_PINS):
+    """Pack, SRT, N-3 and Kokoro preflight. Verdict precedence: PACK_HASH_MISMATCH, then any Kokoro status other
+    than KOKORO_READY, then SRT_FINDINGS_HOLD (any SRT finding outside the N-3 class), then RERENDER_GO_FIX_N3 or
+    RERENDER_GO. pins exists for fixture tests; the CLI always uses KOKORO_PINS."""
     pack = verify_pack(pack_dir)
     srt_path = os.path.join(safe_dir(pack_dir, "--pack-dir"), "v56_demo.en.srt")
     srt_text = read_text(srt_path, MAX_SRT_BYTES, "v56_demo.en.srt")
@@ -708,16 +884,20 @@ def verify_kokoro_plan(pack_dir, kokoro_model_dir=None):
         raise Unsafe("v56_demo.en.srt: %s" % e) from None
     findings = srt_findings(cues)
     n3 = n3_status(cues, findings)
-    kok = kokoro_check(kokoro_model_dir)
+    # Only the N-3 class (flash cue, orphan word split) may be fixed by the re-render; anything else blocks it.
+    blocking = sorted({f["code"] for f in findings if f["code"] not in N3_CODES})
+    kok = kokoro_check(kokoro_model_dir, pins=pins)
     if not pack["hashes_ok"]:
         verdict = "PACK_HASH_MISMATCH"
     elif kok["status"] != KOKORO_READY:
         verdict = kok["status"]
+    elif blocking:
+        verdict = "SRT_FINDINGS_HOLD"
     else:
         verdict = "RERENDER_GO_FIX_N3" if n3["status"] != "N3_CLOSED" else "RERENDER_GO"
     return {"schema": SCHEMA, "command": "verify-kokoro-plan", "verdict": verdict, "pack": pack,
-            "srt": {"cues": len(cues), "findings": findings, "max_line": SRT_MAX_LINE, "max_cps": SRT_MAX_CPS,
-                    "min_cue_ms": SRT_MIN_CUE_MS},
+            "srt": {"cues": len(cues), "findings": findings, "blocking_codes": blocking, "max_line": SRT_MAX_LINE,
+                    "max_cps": SRT_MAX_CPS, "min_cue_ms": SRT_MIN_CUE_MS},
             "n3": n3, "kokoro": kok}
 
 
@@ -809,11 +989,93 @@ def share_pack():
                       "No quoted endorsements, no shelter counts, no timings: none have been measured."]}
 
 
+def _exact_eq(a, b):
+    """a == b with identical builtin types at every level (no True for 1, no 103183.0 for 103183, no subclasses)."""
+    if type(a) is not type(b):
+        return False
+    if type(a) is dict:
+        return sorted(a) == sorted(b) and all(_exact_eq(a[k], b[k]) for k in a)
+    if type(a) is list:
+        return len(a) == len(b) and all(_exact_eq(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _check_pack_shape(pack):
+    """KitError unless pack is a plain JSON-safe dict (exact builtin types, str keys, finite floats, depth <= 32,
+    <= 20,000 nodes) with a 'languages' dict holding a str-field dict for every language."""
+    if type(pack) is not dict or type(pack.get("languages")) is not dict:
+        raise KitError("share pack must be a dict with a 'languages' dict")
+    stack, nodes = [(pack, 1)], 0
+    while stack:
+        x, d = stack.pop()
+        nodes += 1
+        if d > JSON_MAX_DEPTH or nodes > JSON_MAX_NODES:
+            raise KitError("share pack deeper than %d or more than %d nodes" % (JSON_MAX_DEPTH, JSON_MAX_NODES))
+        t = type(x)
+        if t is dict:
+            if not all(type(k) is str for k in x):
+                raise KitError("share pack keys must be str")
+            stack.extend((v, d + 1) for v in x.values())
+        elif t is list:
+            stack.extend((v, d + 1) for v in x)
+        elif t is str:
+            if len(x) > MAX_TEXT_BYTES:
+                raise KitError("share pack string too long")
+        elif t is float:
+            if not math.isfinite(x):
+                raise KitError("share pack number not finite")
+        elif t not in (int, bool) and x is not None:
+            raise KitError("share pack value of unexpected type")
+    for k in SHARE_LANGS:
+        e = pack["languages"].get(k)
+        if type(e) is not dict or not all(_is_str(e.get(f)) for f in SHARE_FIELDS) or \
+                type(e.get("labels")) is not list or not all(_is_str(x) for x in e["labels"]):
+            raise KitError("share pack language %s malformed" % k)
+
+
+_PACK_META = (("schema", SCHEMA), ("kind", "share-pack"), ("source_commit", K3_COMMIT), ("live_url", LIVE_URL),
+              ("zip", {"name": ZIP_NAME, "bytes": ZIP_BYTES, "sha256": ZIP_SHA256}),
+              ("page", {"first_load_bytes": FIRST_LOAD_BYTES, "full_page_bytes": FULL_PAGE_BYTES}))
+_PACK_KEYS = ("schema", "kind", "source_commit", "live_url", "zip", "page", "languages", "notes")
+
+
+def _scan_copy(where, t):
+    out = []
+    for c in timing_claims(t):
+        out.append("TIMING_CLAIM: %s %s" % (where, c))
+    for c in testimonial_hits(t):
+        out.append("TESTIMONIAL: %s %s" % (where, c))
+    for c in shelter_count_claims(t):
+        out.append("SHELTER_COUNT: %s %s" % (where, c))
+    for c in url_findings(t):
+        out.append("URL: %s %s" % (where, c))
+    for kind, n in sorted(pii_hits(t).items()):
+        if n:
+            out.append("PII: %s %s=%d" % (where, kind, n))
+    _, unknown, stale = byte_figures(t)
+    out += ["FACT: %s unknown byte figure %s" % (where, u) for u in unknown + stale]
+    return out
+
+
 def share_pack_findings(pack):
-    """Parity and safety findings for a share pack dict (empty list = SHARE_PACK_GO)."""
+    """Parity and safety findings for a share pack dict (empty list = SHARE_PACK_GO). The top-level metadata
+    (schema, kind, source commit, live URL, ZIP, page sizes) must equal the pinned values exactly and every note
+    is scanned like the copy."""
     if type(pack) is not dict or type(pack.get("languages")) is not dict:
         raise KitError("share pack must be a dict with a 'languages' dict")
     out = []
+    if sorted(map(str, pack)) != sorted(_PACK_KEYS) or not all(type(k) is str for k in pack):
+        out.append("META: top-level keys %s != %s" % (",".join(sorted(map(str, pack)))[:200], ",".join(
+            sorted(_PACK_KEYS))))
+    for key, want in _PACK_META:
+        if not _exact_eq(pack.get(key), want):
+            out.append("META: %s differs from the pinned value" % key)
+    notes = pack.get("notes")
+    if type(notes) is not list or not notes or len(notes) > 16 or not all(_is_str(x) and x.strip() for x in notes):
+        out.append("META: notes malformed")
+    else:
+        for i, t in enumerate(notes):
+            out += _scan_copy("notes[%d]" % i, t)
     langs = pack["languages"]
     if sorted(langs) != sorted(SHARE_LANGS):
         out.append("PARITY: languages %s != %s" % (",".join(sorted(map(str, langs))), ",".join(SHARE_LANGS)))
@@ -834,7 +1096,7 @@ def share_pack_findings(pack):
         texts = {f: entry[f] for f in SHARE_FIELDS if _is_str(entry.get(f))}
         for f in ("poster_facts", "whatsapp"):
             for fact in ("103,183 B", ZIP_SHA12, ZIP_NAME):
-                if fact not in texts.get(f, ""):
+                if not _has_fact(fact, texts.get(f, "")):
                     out.append("FACT: %s.%s lacks %s" % (k, f, fact))
         for f in ("whatsapp", "instagram"):
             t = texts.get(f, "")
@@ -845,23 +1107,13 @@ def share_pack_findings(pack):
         if len(texts.get("instagram", "")) > 2200:
             out.append("LENGTH: %s.instagram > 2200" % k)
         for f, t in sorted(texts.items()):
-            for c in timing_claims(t):
-                out.append("TIMING_CLAIM: %s.%s %s" % (k, f, c))
-            for c in testimonial_hits(t):
-                out.append("TESTIMONIAL: %s.%s %s" % (k, f, c))
-            for c in shelter_count_claims(t):
-                out.append("SHELTER_COUNT: %s.%s %s" % (k, f, c))
-            for c in url_findings(t):
-                out.append("URL: %s.%s %s" % (k, f, c))
-            for kind, n in sorted(pii_hits(t).items()):
-                if n:
-                    out.append("PII: %s.%s %s=%d" % (k, f, kind, n))
-            _, unknown, stale = byte_figures(t)
-            out += ["FACT: %s.%s unknown byte figure %s" % (k, f, u) for u in unknown + stale]
+            out += _scan_copy("%s.%s" % (k, f), t)
     return out
 
 
 def share_pack_md(pack):
+    """The Markdown rendering of a share pack (KitError unless the pack has the share_pack() shape)."""
+    _check_pack_shape(pack)
     names = {"en": "English", "ms": "Bahasa Melayu (NEEDS_NATIVE_REVIEW)", "zh": "Simplified Chinese "
                                                                                "(NEEDS_NATIVE_REVIEW)"}
     lines = ["# AI Fur Good v5.6 share pack (Malaysia, EN / BM / ZH)", "",
@@ -897,6 +1149,7 @@ def prepare_out_dir(path):
     if _git_marker_above(parent):
         raise Unsafe("--out-dir must not lie inside a git checkout or worktree")
     if os.path.lexists(p):
+        _exact_names(parent, (os.path.basename(p),), "--out-dir")
         st = os.lstat(p)
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
             raise Unsafe("--out-dir exists and is not a real directory")
@@ -929,6 +1182,9 @@ def _write_new(path, data):
 
 
 def share_pack_bytes(pack):
+    """{file name: bytes} for the JSON, Markdown and SHA256SUMS files (KitError unless the pack has the share_pack()
+    shape and only JSON-safe values)."""
+    _check_pack_shape(pack)
     j = (json.dumps(pack, ensure_ascii=True, sort_keys=True, indent=1, allow_nan=False) + "\n").encode("ascii")
     m = (share_pack_md(pack) + "\n").encode("utf-8")
     sums = "".join("%s  %s\n" % (hashlib.sha256(b).hexdigest(), n) for n, b in
@@ -1002,9 +1258,13 @@ def _windows(text, by_len):
 
 
 def id_hits(text, ids):
+    """Train-ID window hits: case-sensitive, casefolded, and casefolded on the mark-free chunked NFKC view (zero-width
+    characters and combining marks deleted, output capped at MAX_VIEW_CHARS). text is capped at MAX_TEXT_BYTES."""
     _need_str(text, "text")
+    if len(text) > MAX_TEXT_BYTES:
+        raise KitError("text exceeds %d characters" % MAX_TEXT_BYTES)
     if type(ids) is not dict or type(ids.get("cs")) is not dict or type(ids.get("ci")) is not dict or \
-            not _is_int(ids.get("n")):
+            not _is_int(ids.get("n")) or ids["n"] < 0:
         raise KitError("train-ID table malformed")
     for k in ("cs", "ci"):
         for ln, group in ids[k].items():
@@ -1012,7 +1272,7 @@ def id_hits(text, ids):
                     not all(_is_str(i) and len(i) == ln for i in group):
                 raise KitError("train-ID table malformed")
     return {"cs": _windows(text, ids["cs"]), "ci": _windows(text.casefold(), ids["ci"]),
-            "nfkc": _windows(unicodedata.normalize("NFKC", text).casefold(), ids["ci"])}
+            "nfkc": _windows(_nfkc_capped(text.translate(_CLAIM_TABLE), MAX_VIEW_CHARS).casefold(), ids["ci"])}
 
 
 # ------------------------------------------------------------------------------------------- matrix
@@ -1048,6 +1308,14 @@ def _srt_case(cues):
 
 def _tmp_base():
     return "/private/tmp" if os.path.isdir("/private/tmp") else tempfile.gettempdir()
+
+
+def _refused(fn, arg):
+    try:
+        fn(arg)
+    except KitError:
+        return True
+    return False
 
 
 def simulate_kit_matrix():
@@ -1097,6 +1365,10 @@ def simulate_kit_matrix():
         add("kokoro", "fixture_pins_ready", kokoro_check(fix, pins=tuple(pins))["status"], KOKORO_READY)
         add("kokoro", "small_cap_oversized", kokoro_check(fix, pins=tuple(pins), cap=8)["status"],
             "KOKORO_OVERSIZED")
+        mixed = os.path.join(work, "symlink_and_absent")
+        os.mkdir(mixed)
+        os.symlink(os.path.join(bad, KOKORO_PINS[0][0]), os.path.join(mixed, KOKORO_PINS[0][0]))
+        add("kokoro", "symlink_plus_absent", kokoro_check(mixed)["status"], "KOKORO_UNSAFE")
     finally:
         shutil.rmtree(work)
 
@@ -1146,6 +1418,35 @@ def simulate_kit_matrix():
                            "See https://example.org/kit .")):
         add("writeup", "url_%02d" % i, wcodes(BASE_WRITEUP + " " + t), ["PII", "URL"] if "@" in t else ["URL"])
     add("writeup", "email_pii", wcodes(BASE_WRITEUP + " Mail a.b@c.example.org."), ["PII"])
+    # Delta-1 (R0 I-4, N-3): scanner bypasses found by the blind review.
+    for i, (t, want) in enumerate((
+            (" \u7f51\u9875https://evil.example/track?utm_source=x .", ["URL"]),
+            (" xhttps://evil.example/a .", ["URL"]),
+            (" A volunteer told\nus it works.", ["TESTIMONIAL"]),
+            (" A volunteer told  us it works.", ["TESTIMONIAL"]),
+            (" Rated 5\nstars.", ["TESTIMONIAL"]),
+            (" Used by 14\nshelters.", ["SHELTER_COUNT"]),
+            (" Used by three\nrescues.", ["SHELTER_COUNT"]),
+            (" Used by 14\u2013shelters.", ["SHELTER_COUNT"]),
+            (" Used by seventeen shelters.", ["SHELTER_COUNT"]),
+            (" Call +6012\u2013345\u20136789.", ["PII"]),
+            (" Mail a\u200b@b.example.org.", ["PII"]),
+            (" Mail a\uff20b.example.org.", ["PII"]),
+            (" First load 42,658 bytes.", ["STALE_FACT"]),
+            (" First load 42,658  B.", ["STALE_FACT"]),
+            (" Cache 99,999 bytes.", ["UNKNOWN_BYTE_FIGURE"]),
+            (" Ready in three seconds.", ["TIMING_CLAIM"]),
+            (" Ready in 12\u2e3bs.", ["TIMING_CLAIM"]),
+            (" Ready in 12\u3164seconds.", ["TIMING_CLAIM"]),
+            (" Ready in 12\u0903 s.", ["TIMING_CLAIM"]),
+            (" At 120\u223600.", ["TIMING_CLAIM"]))):
+        add("writeup", "delta1_bypass_%02d" % i, wcodes(BASE_WRITEUP + t), want)
+    add("writeup", "delta1_sha_suffix", wcodes(BASE_WRITEUP.replace(ZIP_SHA12, ZIP_SHA12 + "deadbeef")),
+        ["MISSING_FACT"])
+    add("writeup", "delta1_label_affix", wcodes(BASE_WRITEUP.replace("NOT_YET_RUN", "XNOT_YET_RUNX")),
+        ["MISSING_LABEL"])
+    add("writeup", "delta1_fdfa_expansion", _refused(check_writeup_text, "\ufdfa" * 58000), True)
+    add("json", "delta1_duplicate_key", _refused(strict_json_loads, b'{"verdict":"HOLD","verdict":"GO"}'), True)
 
     pack = share_pack()
     add("share", "parity_go", share_pack_findings(pack), [])
@@ -1167,6 +1468,17 @@ def simulate_kit_matrix():
     p = share_pack()
     p["languages"]["en"]["poster_body"] += " Ready in 30 seconds."
     add("share", "timing_claim", sorted({f.split(":")[0] for f in share_pack_findings(p)}), ["TIMING_CLAIM"])
+    p = share_pack()
+    p["languages"]["zh"]["whatsapp"] += " \u7f51\u9875https://evil.example/x"
+    add("share", "zh_cjk_glued_url", sorted({f.split(":")[0] for f in share_pack_findings(p)}), ["URL"])
+    for key, val in (("live_url", "https://evil.example/"), ("zip", {"name": ZIP_NAME, "bytes": 999999,
+                                                                      "sha256": ZIP_SHA256}),
+                     ("notes", ["A volunteer told us 14 shelters loved it in 3 seconds."])):
+        p = share_pack()
+        p[key] = val
+        add("share", "meta_%s" % key, sorted({f.split(":")[0] for f in share_pack_findings(p)}),
+            ["META"] if key != "notes" else ["SHELTER_COUNT", "TESTIMONIAL", "TIMING_CLAIM"])
+    add("share", "md_refuses_subclass", _refused(share_pack_md, type("D", (dict,), {})(share_pack())), True)
     keys = [sorted(share_pack()["languages"][k]) for k in SHARE_LANGS]
     add("share", "key_parity", keys[0] == keys[1] == keys[2], True)
     blobs = share_pack_bytes(share_pack())
@@ -1224,10 +1536,40 @@ def _bench_probes():
         ("json_digit_flood_256k", strict_json_loads, b"1" * (255 * k)),
         ("json_exponent_flood_256k", strict_json_loads, b"1e" + b"9" * (255 * k)),
         ("json_wide_list_64k", strict_json_loads, b"[" + b"0," * (30 * k) + b"0]"),
+        # Delta-1 (R0 I-1): NFKC expansion (U+FDFA is 18 characters after NFKC) and dense ASCII claims.
+        ("nfkc_fdfa_expand_58k", check_writeup_text, "\ufdfa" * 58000),
+        ("claim_view_fdfa_255k", claim_view, "\ufdfa" * 261120),
+        ("timing_ascii_dense_255k", timing_claims, "1 s " * 64512),
+        ("srt_nfkc_fdfa_21500", lambda t: srt_findings(parse_srt(t)),
+         "1\n00:00:00,000 --> 00:00:09,000\n" + "\ufdfa" * 21500 + "\n"),
+        ("writeup_255k_outer_63k_inner", check_writeup_text,
+         "x " * (96 * k) + WRITEUP_BEGIN + BASE_WRITEUP + " " + "\ufdfa" * (63 * k - len(BASE_WRITEUP) - 1) +
+         WRITEUP_END),
+        ("writeup_255k_outer_63k_inner_ascii", check_writeup_text,
+         "x " * (96 * k) + WRITEUP_BEGIN + BASE_WRITEUP + " 1 s" * ((63 * k - len(BASE_WRITEUP)) // 4) +
+         WRITEUP_END),
+        ("nfkc_fdfa_63k", check_writeup_text, "\ufdfa" * (63 * k)),
+        ("nfkc_2493_12dot_63k", check_writeup_text, "\u2493" * (63 * k)),
+        ("nfkc_fb03_ligature_63k", check_writeup_text, "\ufb03" * (63 * k)),
+        ("nfkc_2493_33b3_timing_63k", check_writeup_text, "\u2493\u33b3" * (31 * k)),
+        ("dense_byte_figures_63k", check_writeup_text, "1,000 B " * (8 * k - 8)),
+        ("dense_timing_63k", check_writeup_text, "1 s " * (16 * k - 16)),
+        ("dense_word_timing_63k", check_writeup_text, "three seconds " * 4600),
+        ("dense_counts_63k", check_writeup_text, "14\nshelters " * 5400),
+        ("dense_urls_63k", check_writeup_text, "\u7f51https://e.x/a " * 3900),
+        ("dense_pii_63k", check_writeup_text, "a\u200b@b.example.org " * 3300),
+        ("json_duplicate_key_last_64k", strict_json_loads,
+         b"{" + b",".join(b"\"k%05d\":0" % i for i in range(7000)) + b",\"k00000\":1}"),
+        ("share_pack_findings", share_pack_findings, None),
     )
 
 
-def _time_once(fn, arg):
+def _time_once(fn, arg, gc_on):
+    was = gc.isenabled()
+    if gc_on:
+        gc.enable()
+    else:
+        gc.disable()
     t0 = time.perf_counter()
     try:
         if arg is None:
@@ -1237,17 +1579,27 @@ def _time_once(fn, arg):
         outcome = "ok"
     except KitError:
         outcome = "rejected"
+    finally:
+        if was:
+            gc.enable()
+        else:
+            gc.disable()
     return (time.perf_counter() - t0) * 1000.0, outcome
 
 
 def redos_bench():
+    """Every probe runs 3 times with the garbage collector enabled and 3 times with it disabled; the pass rule is
+    the larger of the two medians (dual-GC median) <= REDOS_MAX_MS."""
     rows = []
     for name, fn, arg in _bench_probes():
-        runs = [_time_once(fn, arg) for _ in range(3)]
-        ms = sorted(r[0] for r in runs)
+        on = [_time_once(fn, arg, True) for _ in range(3)]
+        off = [_time_once(fn, arg, False) for _ in range(3)]
+        m_on, m_off = sorted(r[0] for r in on), sorted(r[0] for r in off)
+        med = max(m_on[1], m_off[1])
         size = 0 if arg is None else len(arg)
-        rows.append({"probe": name, "chars": size, "median_ms": round(ms[1], 3), "max_ms": round(ms[2], 3),
-                     "outcome": runs[0][1], "ok": ms[1] <= REDOS_MAX_MS})
+        rows.append({"probe": name, "chars": size, "median_ms": round(med, 3), "median_gc_on_ms": round(m_on[1], 3),
+                     "median_gc_off_ms": round(m_off[1], 3), "max_ms": round(max(m_on[2], m_off[2]), 3),
+                     "outcome": on[0][1], "ok": med <= REDOS_MAX_MS})
     worst = max(r["median_ms"] for r in rows)
     return {"schema": SCHEMA, "command": "redos-bench", "probes": len(rows), "limit_ms": REDOS_MAX_MS,
             "worst_median_ms": worst, "over_limit": [r["probe"] for r in rows if not r["ok"]],
