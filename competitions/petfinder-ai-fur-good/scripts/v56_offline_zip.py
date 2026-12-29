@@ -11,6 +11,10 @@ README_SHELTER.txt and a generated SHA256SUMS that seals every other entry. Entr
 <= 393,216 B (Item 673 K3 cap). It is written only to an explicit absolute path outside any git work tree
 (no "..", no symlink on any segment, inode-based repository check that also catches case variants on a
 case-insensitive volume, O_CREAT | O_EXCL | O_NOFOLLOW, the partial file is removed on a write error).
+verify accepts only that exact container shape: <= 393,216 B, local headers contiguous from byte 0 to the
+central directory, no comment or extra field anywhere, flags 0, deflate, the fixed date, sorted order, local
+header == central record, and each raw deflate stream inflated (bounded) to exactly its declared size and CRC-32
+with nothing after the end of the stream.
 
 Usage:
     python3.12 -I -B scripts/v56_offline_zip.py build --train-csv P --out /abs/path/name.zip
@@ -68,6 +72,12 @@ MODEL_SLICE_SHA12 = "bf84f90a4bc8"
 GATE_COUNT = 14
 LIMIT_MS = 25.0
 EOCD_SIG = b"PK\x05\x06"
+CD_SIG = b"PK\x01\x02"
+LFH_SIG = b"PK\x03\x04"
+CD_REC = struct.Struct("<4sBBBBHHHHIIIHHHHHII")  # 46 B central directory record (zipfile structCentralDir)
+LFH_REC = struct.Struct("<4sBBHHHHIIIHH")  # 30 B local file header (zipfile structFileHeader)
+DOS_TIME = 0  # 00:00:00
+DOS_DATE = (0 << 9) | (1 << 5) | 1  # 1980-01-01
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SUMS_LINE_RE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9_.]{1,64})")
 
@@ -374,8 +384,12 @@ def id_sets(cased):
 
 
 def id_hits(text, cased, lower, lengths):
-    """(case-insensitive, case-sensitive) training-ID hits of text, using the frozen scanners."""
-    return W.M.id_hits(text, lower, lengths), W.V.cased_id_hits(text, cased, lengths)
+    """(case-insensitive, case-sensitive) training-ID hits of text, using the frozen scanners on every NFKC view
+    (W.V.nfkc_views: NUL and default-ignorables such as U+200B removed, as in v56_verify G12). ASCII NUL-free
+    text has one view and skips the normalizer."""
+    views = [text] if text.isascii() and "\x00" not in text else W.V.nfkc_views(text)
+    return (sum(W.M.id_hits(v, lower, lengths) for v in views),
+            sum(W.V.cased_id_hits(v, cased, lengths) for v in views))
 
 
 def parse_sums(b):
@@ -419,7 +433,58 @@ def _check_eocd(data):
         raise Refuse("zip holds more than %d entries" % MAX_ENTRIES)
     if cd_off + cd_size != len(data) - 22:
         raise Refuse("zip central directory not adjacent to end record")
-    return n_total
+    return n_total, cd_size, cd_off
+
+
+def _parse_cd(data, n_total, cd_size, cd_off):
+    """The n_total raw central directory records as tuples (CD_REC fields + filename bytes). Every record is
+    exactly 46 B + filename (no extra field, no comment, disk 0, internal attributes 0) and the records fill
+    [cd_off, cd_off + cd_size) exactly."""
+    recs, pos, end = [], cd_off, cd_off + cd_size
+    for _ in range(n_total):
+        if pos + CD_REC.size > end:
+            raise Refuse("zip central directory record truncated")
+        r = CD_REC.unpack_from(data, pos)
+        if r[0] != CD_SIG:
+            raise Refuse("zip central directory record signature")
+        fn_len, x_len, c_len, disk, iattr = r[12], r[13], r[14], r[15], r[16]
+        if x_len or c_len:
+            raise Refuse("entry comment or extra field (central directory)")
+        if disk or iattr:
+            raise Refuse("entry disk number or internal attributes not 0")
+        fn = data[pos + CD_REC.size:pos + CD_REC.size + fn_len]
+        if len(fn) != fn_len:
+            raise Refuse("zip central directory record truncated")
+        recs.append(r + (fn,))
+        pos += CD_REC.size + fn_len
+    if pos != end:
+        raise Refuse("zip central directory size mismatch")
+    return recs
+
+
+def _check_header(flags, method, dos_time, dos_date, where):
+    if flags != 0:
+        raise Refuse("entry general purpose flags not 0 (%s)" % where)
+    if method != zipfile.ZIP_DEFLATED:
+        raise Refuse("entry compression method (%s)" % where)
+    if (dos_time, dos_date) != (DOS_TIME, DOS_DATE):
+        raise Refuse("entry date is not 1980-01-01 00:00:00 (%s)" % where)
+
+
+def _inflate_exact(comp, size, crc, cap_left):
+    """The raw deflate stream comp inflated to exactly size bytes, or Refuse. Output is bounded by size + 1 and
+    by the remaining total cap + 1; the stream must end exactly at the end of comp (eof, no unconsumed tail,
+    no unused data, nothing left to flush) and the CRC-32 must match."""
+    d = zlib.decompressobj(-15)
+    b = d.decompress(comp, min(size + 1, cap_left + 1))
+    if len(b) > cap_left:
+        raise Refuse("total uncompressed size over cap (zip bomb)")
+    if len(b) != size or d.eof is not True or d.unconsumed_tail != b"" or d.unused_data != b"" or \
+            d.flush(1) != b"":
+        raise Refuse("entry deflate stream not exact (trailing, truncated or oversize data)")
+    if (zlib.crc32(b) & 0xFFFFFFFF) != crc:
+        raise Refuse("entry CRC mismatch")
+    return b
 
 
 def _check_name(name, seen):
@@ -444,13 +509,19 @@ def _check_name(name, seen):
 
 
 def inspect_zip(data, web, cased, lower=None, lengths=None):
-    """Summary dict of a kit ZIP, or Refuse. Order: size, end record, names and modes, declared sizes, the
-    entry set, bounded reads (CRC checked), SHA256SUMS, frozen web bytes, training IDs, README."""
+    """Summary dict of a kit ZIP, or Refuse. Order: size (K3 cap), end record, raw central directory (exact
+    span, no comment or extra, flags 0, deflate, 1980 date), names and modes, declared sizes, the entry set,
+    sorted order, then per entry in order: contiguous layout from byte 0, local header equal to the central
+    record, exact bounded raw-deflate inflation (eof, no trailing data, CRC-32); finally the last entry must end
+    at the central directory, then SHA256SUMS, frozen web bytes, training IDs (NFKC views), README."""
     if type(data) is not bytes:
         raise Refuse("zip is not bytes")
-    if len(data) > RAW_CAP:
-        raise Refuse("zip larger than %d B" % RAW_CAP)
-    n_total = _check_eocd(data)
+    if len(data) > BUILD_CAP:
+        raise Refuse("zip larger than the %d B K3 cap" % BUILD_CAP)
+    n_total, cd_size, cd_off = _check_eocd(data)
+    recs = _parse_cd(data, n_total, cd_size, cd_off)
+    for r in recs:
+        _check_header(r[5], r[6], r[7], r[8], "central directory")
     if lower is None or lengths is None:
         lower, lengths = id_sets(cased)
     try:
@@ -462,12 +533,19 @@ def inspect_zip(data, web, cased, lower=None, lengths=None):
             if len(infos) != n_total:
                 raise Refuse("zip entry count mismatch")
             seen, by, declared = set(), {}, 0
-            for info in infos:
+            for info, r in zip(infos, recs):
                 rel = _check_name(info.orig_filename, seen)
-                if info.flag_bits & 0x1 or info.flag_bits & 0x800:
-                    raise Refuse("entry encrypted or non-ASCII flagged")
-                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                if info.flag_bits != 0:
+                    raise Refuse("entry general purpose flags not 0")
+                if info.compress_type != zipfile.ZIP_DEFLATED:
                     raise Refuse("entry compression method")
+                if info.date_time != DATE_TIME:
+                    raise Refuse("entry date is not 1980-01-01 00:00:00")
+                if info.comment != b"" or info.extra != b"":
+                    raise Refuse("entry comment or extra field")
+                if (r[19], r[9], r[10], r[11], r[18]) != (info.orig_filename.encode("ascii"), info.CRC,
+                                                          info.compress_size, info.file_size, info.header_offset):
+                    raise Refuse("zip central directory parse mismatch")
                 mode = info.external_attr >> 16
                 if stat.S_ISLNK(mode):
                     raise Refuse("symlink entry")
@@ -486,14 +564,34 @@ def inspect_zip(data, web, cased, lower=None, lengths=None):
                 raise Refuse("extra entry")
             if missing:
                 raise Refuse("missing entry")
-            files = {}
+            if [i.orig_filename for i in infos] != [PREFIX + n for n in ENTRY_NAMES]:
+                raise Refuse("central directory not in sorted entry order")
+            files, running, total = {}, 0, 0
             for rel in ENTRY_NAMES:
                 info = by[rel]
-                with zf.open(info) as fh:
-                    b = fh.read(info.file_size + 1)
-                if len(b) != info.file_size:
-                    raise Refuse("entry size mismatch")
+                fn = (PREFIX + rel).encode("ascii")
+                if info.header_offset != running or running + LFH_REC.size > cd_off:
+                    raise Refuse("entry not contiguous (prepended, gap or overlap bytes)")
+                h = LFH_REC.unpack_from(data, running)
+                if h[0] != LFH_SIG:
+                    raise Refuse("local header signature")
+                _check_header(h[3], h[4], h[5], h[6], "local header")
+                if h[11] != 0:
+                    raise Refuse("entry comment or extra field (local header)")
+                start = running + LFH_REC.size + h[10]
+                if h[10] != len(fn) or data[running + LFH_REC.size:start] != fn:
+                    raise Refuse("local header name differs from central directory")
+                if (h[7], h[8], h[9]) != (info.CRC, info.compress_size, info.file_size):
+                    raise Refuse("local header CRC or sizes differ from central directory")
+                end = start + info.compress_size
+                if end > cd_off:
+                    raise Refuse("entry data overlaps the central directory")
+                b = _inflate_exact(data[start:end], info.file_size, info.CRC, UNCOMPRESSED_CAP - total)
+                total += len(b)
                 files[rel] = b
+                running = end
+            if running != cd_off:
+                raise Refuse("entry not contiguous (prepended, gap or overlap bytes)")
     except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, EOFError, zlib.error, struct.error,
             ValueError, RuntimeError, OSError, UserWarning):
         raise Refuse("zip unreadable or corrupt")
@@ -606,6 +704,55 @@ def _raw_zip(entries, mode=MODE, create_system=3):
     return buf.getvalue()
 
 
+def _deflate(b):
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return c.compress(b) + c.flush()
+
+
+def _craft_zip(entries, prepend=b"", order=None):
+    """Raw ZIP bytes built field by field (test and bench fixture for container attacks). entries: list of dicts
+    with name (str) and data (bytes) and optional overrides: comp (raw compressed bytes), method, flags,
+    lfh_flags, dos_time, dos_date, crc, usize, lfh_extra, cd_extra, comment, gap (bytes before this local
+    header). order: central directory order as entry indexes. With no override the bytes equal make_zip."""
+    body, recs, off = [prepend], [], len(prepend)
+    for e in entries:
+        gap = e.get("gap", b"")
+        body.append(gap)
+        off += len(gap)
+        method = e.get("method", zipfile.ZIP_DEFLATED)
+        comp = e["comp"] if "comp" in e else (_deflate(e["data"]) if method == zipfile.ZIP_DEFLATED else e["data"])
+        fn = e["name"].encode("ascii")
+        crc = e.get("crc", zlib.crc32(e["data"]) & 0xFFFFFFFF)
+        usize = e.get("usize", len(e["data"]))
+        flags = e.get("flags", 0)
+        tm, dt = e.get("dos_time", DOS_TIME), e.get("dos_date", DOS_DATE)
+        lx, cx, cm = e.get("lfh_extra", b""), e.get("cd_extra", b""), e.get("comment", b"")
+        lfh = LFH_REC.pack(LFH_SIG, 20, 0, e.get("lfh_flags", flags), method, tm, dt, crc, len(comp), usize,
+                           len(fn), len(lx)) + fn + lx
+        recs.append(CD_REC.pack(CD_SIG, 20, 3, 20, 0, flags, method, tm, dt, crc, len(comp), usize, len(fn),
+                                len(cx), len(cm), 0, 0, MODE << 16, off) + fn + cx + cm)
+        body += [lfh, comp]
+        off += len(lfh) + len(comp)
+    cd = b"".join(recs[i] for i in (range(len(recs)) if order is None else order))
+    eocd = struct.pack("<4sHHHHIIH", EOCD_SIG, 0, 0, len(recs), len(recs), len(cd), off, 0)
+    return b"".join(body) + cd + eocd
+
+
+def kit_entries(files):
+    """_craft_zip entries of the kit files in sorted order."""
+    return [{"name": PREFIX + n, "data": files[n]} for n in sorted(files)]
+
+
+def trailing_deflate_zip(files, marker, bomb=16 << 20):
+    """B-1 attack fixture: README_SHELTER.txt's raw deflate stream also carries marker and bomb zero bytes
+    past the real text, while the local and central headers declare the real text's size and CRC-32."""
+    ents = kit_entries(files)
+    for e in ents:
+        if e["name"] == PREFIX + README_NAME:
+            e["comp"] = _deflate(e["data"] + b"\nSMUGGLED " + marker + b"\n" + b"\x00" * bomb)
+    return _craft_zip(ents)
+
+
 def synthetic_ids():
     """20,588 synthetic IDs ('qz' prefix, never hex): 15,000 PetID-like and 5,588 RescuerID-like."""
     return {"qz%07d" % i for i in range(15000)} | {"qzR%029d" % i for i in range(5588)}
@@ -667,7 +814,9 @@ def bench_cases(web=None):
         "tampered_byte": (ins, kit_with(change={"model_v51.js": bytes(tampered)})),
         "extra_file": (ins, kit_with(add=[(PREFIX + "extra.txt", pad)])),
         "missing_file": (ins, kit_with(drop="triage.js")),
-        "sums_parser_64k": (lambda b: _try(parse_sums_body, b), (("0" * 64 + "  a\n") * 1000).encode("ascii")),
+        "sums_parser_64k": (lambda b: _try(parse_sums_body, b),
+                            "".join("%s  f%04d\n" % ("0" * 64, i) for i in range(1000)).encode("ascii")),
+        "trailing_deflate_16mib_forged": (ins, trailing_deflate_zip(files, b"qz0000007")),
         "id_scan_prefix_flood_64k": (lambda s: id_hits(s, cased, lower, lengths), "qz0" * (64 * 1024 // 3 + 1)),
         "id_scan_alnum_run_64k": (lambda s: id_hits(s, cased, lower, lengths),
                                   ("qzR" + "0" * 28 + "z") * (64 * 1024 // 32)),

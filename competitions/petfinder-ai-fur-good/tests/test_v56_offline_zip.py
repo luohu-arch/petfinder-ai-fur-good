@@ -18,6 +18,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -78,7 +79,7 @@ def resealed(change):
 
 
 class Shared:
-    built = None
+    pass
 
 
 def setUpModule():
@@ -332,11 +333,134 @@ class CliRefusalTests(unittest.TestCase):
             self.assertFalse(os.path.exists(p))
 
 
+MARK = b"qz0000007"  # synthetic ID in SYN (never a real training ID)
+
+
+def ents(**over):
+    """Kit entries for Z._craft_zip; over maps an entry name to a dict of field overrides."""
+    out = Z.kit_entries(FILES)
+    for e in out:
+        e.update(over.get(e["name"][len(P):], {}))
+    return out
+
+
+def tagged_extra(payload):
+    return b"\xfe\xca" + len(payload).to_bytes(2, "little") + payload
+
+
+class Delta1Tests(unittest.TestCase):
+    """Item 697 R0 findings B-1, I-1 (B1..B5), I-2 and N-1."""
+
+    def refused(self, data, needle):
+        with self.assertRaises(Z.Refuse) as cm:
+            Z.inspect_zip(data, WEB, SYN)
+        self.assertIn(needle, str(cm.exception))
+
+    def test_craft_fixture_matches_build(self):
+        self.assertEqual(Z._craft_zip(ents()), Z.make_zip(FILES))
+        self.assertEqual(Z.inspect_zip(Z._craft_zip(ents()), WEB, SYN)["entries"], 9)
+
+    def test_b1_trailing_deflate_bomb_forged_headers(self):
+        data = Z.trailing_deflate_zip(FILES, MARK)
+        self.assertLessEqual(len(data), Z.BUILD_CAP)
+        self.refused(data, "deflate stream not exact")
+
+    def test_b1_trailing_deflate_small_marker(self):
+        self.refused(Z.trailing_deflate_zip(FILES, MARK, bomb=0), "deflate stream not exact")
+
+    def test_b1_unused_data_after_stream(self):
+        comp = Z._deflate(FILES["index.html"]) + b"SMUGGLED " + MARK
+        self.refused(Z._craft_zip(ents(**{"index.html": {"comp": comp}})), "deflate stream not exact")
+
+    def test_b1_truncated_stream(self):
+        comp = Z._deflate(FILES["index.html"])[:-4]
+        self.refused(Z._craft_zip(ents(**{"index.html": {"comp": comp}})), "deflate stream not exact")
+
+    def test_b1_crc_mismatch(self):
+        crc = (zlib.crc32(FILES["app.css"]) ^ 1) & 0xFFFFFFFF
+        self.refused(Z._craft_zip(ents(**{"app.css": {"crc": crc}})), "CRC mismatch")
+
+    def test_i1_b1_cd_comment(self):
+        self.refused(Z._craft_zip(ents(**{"index.html": {"comment": b"SMUGGLED " + MARK}})), "comment or extra")
+
+    def test_i1_b2_entry_comments_over_cap(self):
+        over = {n: {"comment": b"c" * 60000} for n in Z.ENTRY_NAMES[:5]}
+        data = Z._craft_zip(ents(**over))
+        self.assertGreater(len(data), Z.BUILD_CAP)
+        self.refused(data, "K3 cap")
+
+    def test_i1_b3_cd_and_lfh_extra(self):
+        x = tagged_extra(b"SMUGGLED " + MARK)
+        self.refused(Z._craft_zip(ents(**{"index.html": {"cd_extra": x, "lfh_extra": x}})), "comment or extra")
+
+    def test_i1_b3b_lfh_only_extra(self):
+        x = tagged_extra(b"SMUGGLED " + MARK)
+        self.refused(Z._craft_zip(ents(**{"index.html": {"lfh_extra": x}})), "comment or extra field (local")
+
+    def test_i1_b4_prepended_polyglot(self):
+        head = b"#!/bin/sh\n# SMUGGLED " + MARK + b"\nexit 0\n"
+        big = Z._craft_zip(ents(), prepend=head + b"#" * 300000)
+        self.assertGreater(len(big), Z.BUILD_CAP)
+        self.refused(big, "K3 cap")
+        self.refused(Z._craft_zip(ents(), prepend=head), "not contiguous")
+
+    def test_i1_b5_inter_entry_gap(self):
+        second = Z.ENTRY_NAMES[1]
+        self.refused(Z._craft_zip(ents(**{second: {"gap": b"SMUGGLED " + MARK}})), "not contiguous")
+
+    def test_i1_cd_span_and_trailing(self):
+        data = Z._craft_zip(ents())
+        self.refused(data + b"\x00", "end record")
+        eocd = bytearray(data[-22:])
+        size = int.from_bytes(eocd[12:16], "little")
+        eocd[12:16] = (size + 4).to_bytes(4, "little")
+        eocd[16:20] = (int.from_bytes(eocd[16:20], "little") - 4).to_bytes(4, "little")
+        self.refused(data[:-22] + bytes(eocd), "central directory")
+
+    def test_i2_flags(self):
+        for flags in (0x8, 0x2000, 0x2, 0x4):
+            self.refused(Z._craft_zip(ents(**{"app.css": {"flags": flags}})), "flags not 0")
+        self.refused(Z._craft_zip(ents(**{"app.css": {"lfh_flags": 0x8}})), "flags not 0 (local header)")
+
+    def test_i2_stored(self):
+        self.refused(Z._craft_zip(ents(**{"app.css": {"method": zipfile.ZIP_STORED}})), "compression method")
+
+    def test_i2_date_time(self):
+        late = ((2026 - 1980) << 9) | (12 << 5) | 29
+        self.refused(Z._craft_zip(ents(**{"app.css": {"dos_date": late}})), "1980-01-01")
+        self.refused(Z._craft_zip(ents(**{"app.css": {"dos_time": (12 << 11) | (34 << 5) | 28}})), "1980-01-01")
+
+    def test_i2_unsorted_central_directory(self):
+        n = len(Z.ENTRY_NAMES)
+        self.refused(Z._craft_zip(ents(), order=list(range(n))[::-1]), "sorted entry order")
+        self.refused(Z._craft_zip(ents(), order=[1, 0] + list(range(2, n))), "sorted entry order")
+
+    def test_n1_zero_width_split_id(self):
+        lower, lengths = Z.id_sets(SYN)
+        text = "pet qz000\u200b0007 here"
+        ci, cs = Z.id_hits(text, SYN, lower, lengths)
+        self.assertGreater(ci, 0)
+        self.assertGreater(cs, 0)
+        self.assertEqual(Z.id_hits("pet \u00e9 only", SYN, lower, lengths), (0, 0))
+        readme = FILES[Z.README_NAME] + "pet qz000\u200b0007\n".encode("utf-8")
+        self.refused(Z.make_zip(resealed({Z.README_NAME: readme})), "training ID leak")
+
+    def test_cli_refuses_delta1_vectors(self):
+        cli = CliRefusalTests("check_refused")
+        for data in (Z.trailing_deflate_zip(FILES, MARK),
+                     Z._craft_zip(ents(**{"index.html": {"lfh_extra": tagged_extra(MARK)}})),
+                     Z._craft_zip(ents(), prepend=b"#!/bin/sh\n"),
+                     Z._craft_zip(ents(**{"app.css": {"flags": 0x8}}))):
+            cli.verify_bytes(data)
+
+
 class BenchAndHygieneTests(unittest.TestCase):
     def test_bench_go(self):
         ok, doc = Z.run_bench(WEB)
         self.assertTrue(ok, doc)
-        self.assertGreaterEqual(doc["probes"], 16)
+        self.assertGreaterEqual(doc["probes"], 21)
+        self.assertEqual(doc["cases"]["sums_parser_64k"]["result"], "accepted")
+        self.assertIn("deflate stream not exact", doc["cases"]["trailing_deflate_16mib_forged"]["result"])
         for row in doc["cases"].values():
             self.assertTrue(64 * 1024 <= row["input_bytes"] <= 256 * 1024)
             self.assertLessEqual(row["cpu_ms"], 25.0)
