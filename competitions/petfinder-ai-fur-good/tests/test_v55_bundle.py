@@ -1657,5 +1657,201 @@ class Delta7Tests(unittest.TestCase):
         self.assertLessEqual(min(V.timed(V.timer_sink_hits, nest)[0] for _ in range(3)), V.LIMIT_S)
 
 
+class Delta8Tests(unittest.TestCase):
+    """Regression tests for the Delta-8 fixes (D7-I-1, D7-I-2, D7-N-4) of the Delta-7 blind review. Every probe
+    string is built by concatenation so that this file stays clean under the gate's own scans."""
+
+    maxDiff = None
+    CAN = Delta4Tests.CAN
+    HND = Delta4Tests.HND
+    CON = Delta4Tests.CON
+    MK = Delta6Tests.MK
+    CAT = ("'a' + 'b'", "'c' + 'd'")
+    ST = "set" + "Time" + "out"
+
+    def _dense(self, run, n, ins, ends):
+        head, tail = "<b>" + ends[0] + " ", " " + ends[1] + "</b>"
+        return head + _splice_n(run[:V.KIB72 - len(head) - len(tail) - n * len(ins)], ins, n) + tail
+
+    def _runs(self):
+        dash = "-".join("%06x" % i for i in range(11000))
+        pair = " ".join("%06x-%06x" % (i, i + 1) for i in range(5500))
+        return dash, pair
+
+    def _reference(self):
+        """deny_hits with every shortcut off: no delta read, no subsumption, no glue-point pruning."""
+        return _patched(V, _delta_compounds=lambda base, v, skip=None, regions=None: V._compounds(v),
+                        _subsumed=lambda m, v, got, deep: (), _glue_points=lambda s, rx: [])
+
+    def test_d7_i1_dense_probes_registered(self):
+        """D7-I-1 (G8): the 1,024-edit space-pair markup probe and the 1,500 / 1,800-edit single-separator tag
+        probes (gaps 46 / 38) of the review are registered, required, exactly 72 KiB and byte-exact, read 0 and
+        stay under 25 ms (best of 3, GC on); an entry injected next to an edit, between edits or at an end is
+        found."""
+        dash, pair = self._runs()
+        want = {"ADV_1024_pair_mk": self._dense(pair, 1024, self.MK, self.CAT),
+                "ADV_1500_tag3_dash": self._dense(dash, 1500, "<b>", self.CAT),
+                "ADV_1500_36gap_tag3_dash": self._dense(dash, 1800, "<b>", self.CAT)}
+        gaps = {"ADV_1500_tag3_dash": 46, "ADV_1500_36gap_tag3_dash": 38}
+        cases = V.bench_cases()
+        self.assertGreaterEqual(len(cases), V.BENCH_MIN_CASES)
+        c = self.CAN + self.HND
+        for name, arg in sorted(want.items()):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertEqual(cases[name][1], arg, name)
+            self.assertEqual(len(arg), V.KIB72, name)
+            if name in gaps:
+                mid = arg.find("<b>", len(arg) // 2)
+                self.assertEqual(arg.find("<b>", mid + 3) - mid - 3, gaps[name], name)
+            self.assertEqual(cases[name][0](arg), 0, name)
+            best = min(V.timed(cases[name][0], arg)[0] for _ in range(3))
+            self.assertLessEqual(best, V.LIMIT_S, (name, best))
+            ins0 = self.MK if name == "ADV_1024_pair_mk" else "<b>"
+            at0 = arg.find(ins0, len(arg) // 2)
+            for at in (40, at0, at0 + len(ins0), at0 + 20, len(arg) - 40):
+                for ins in (" " + c + " ", "-" + c + "-", " my" + self.CON + "-x ", CMT + "q*/" + c):
+                    self.assertGreaterEqual(V.deny_hits(arg[:at] + ins + arg[at:], True), 1, (name, at, ins))
+
+    def test_d7_i1_review_variants_under_limit(self):
+        """D7-I-1: the other dense variants of the review (768 markup, 1,500 / 1,024 tag and 1,024 comment edits
+        of the space-pair run, and the 257-edit probe) read 0 in <= 25 ms (best of 3, GC on)."""
+        dash, pair = self._runs()
+        for args in ((pair, 768, self.MK), (pair, 1500, "<b>"), (pair, 1024, "<b>"), (pair, 1024, " " + CMT
+                     + "m*/ "), (pair, 257, self.MK), (dash, 1024, self.MK)):
+            s = self._dense(*args, ends=self.CAT)
+            self.assertEqual(len(s), V.KIB72)
+            self.assertEqual(V.deny_hits(s, True), 0, args[1:])
+            best = min(V.timed(lambda t: V.deny_hits(t, True), s)[0] for _ in range(3))
+            self.assertLessEqual(best, V.LIMIT_S, (args[1:], best))
+
+    def test_d7_i1_dense_streams_equal_reference(self):
+        """D7-I-1: with subsumption, glue points and the full read of densely glued views, deny_hits equals a
+        scan with every shortcut off on dense (up to 1,800-edit) tag, markup and comment streams, with entries
+        spliced anywhere, also inside a tag or a comment."""
+        rnd = random.Random(7641)
+        c = self.CAN + self.HND
+        pieces = (c, "-" + c + "-", " " + c, "zzv55<b>canary" + self.HND, "my" + self.CON + "-x", "<i " + c + ">",
+                  CMT + c + "*/", self.MK, "<b>", "-", " ", "'+'", "\n")
+        fills = (lambda n: "-".join("%06x" % i for i in range(n // 7 + 1))[:n],
+                 lambda n: " ".join("%06x-%06x" % (i, i + 1) for i in range(n // 14 + 1))[:n],
+                 lambda n: "-".join("abcdefghij"[i % 10] for i in range(n // 2 + 1))[:n])
+        hits = 0
+        for trial in range(36):
+            s = rnd.choice(fills)(rnd.choice((8000, 20000)))
+            s = _splice_n(s, rnd.choice((self.MK, "<b>", " " + CMT + "m*/ ")), rnd.choice((200, 600, 1800)))
+            for _ in range(rnd.choice((0, 1, 3))):
+                k = rnd.randrange(len(s) + 1)
+                s = s[:k] + rnd.choice(pieces) + s[k:]
+            if trial % 2:
+                s = "<b>" + self.CAT[0] + " " + s + " " + self.CAT[1] + "</b>"
+            for web in (False, True):
+                got = V.deny_hits(s, web)
+                with self._reference():
+                    want = V.deny_hits(s, web)
+                self.assertEqual(got, want, (trial, web))
+                hits += got > 0
+        self.assertGreater(hits, 10)
+
+    def test_d7_i1_glue_points_and_helpers(self):
+        """D7-I-1: _glue_points keeps only deletion points where a compound run can be glued or cut (a subset of
+        _deleted_at, mapped into the deleted view); _deletion_of needs the text before the first deletion to
+        match; _cat_sub equals the regex on long whitespace runs."""
+        rnd = random.Random(7642)
+        for _ in range(3000):
+            s = "".join(rnd.choice(("ab", "-", " ", "<b>", "</i>", "<", ">", "x", "\n", CMT, "*/"))
+                        for _ in range(rnd.choice((1, 5, 20, 60))))
+            for rx in (V._TAG_RE, P._NAIVE_COMMENT_RE):
+                pts = V._glue_points(s, rx)
+                self.assertTrue(set(pts) <= set(V._deleted_at(s, rx)), (s, pts))
+                t = rx.sub("", s)
+                self.assertTrue(all(0 <= p <= len(t) for p in pts), (s, pts))
+        self.assertIsNone(V._deletion_of(P, "<b>a</b>x", "y<b>a</b>"))
+        self.assertIs(V._deletion_of(P, "q<b>a</b>", "qa"), V._TAG_RE)
+        for ws in (" " * 3, " " * (V._CAT_FAST + 5), "\n" * (V._CAT_FAST * 3)):
+            s = "'a'" + ws + "+" + ws + "'b' x+y '" + ws + "+'"
+            self.assertEqual(V._cat_sub(s, V._JS_CAT_RE, V._CAT_WS), V._JS_CAT_RE.sub("", s), repr(s))
+
+    def test_d7_n4_delta_compounds_superset(self):
+        """D7-N-4: _delta_compounds is a superset of the exact difference: on one-character compounds every
+        entry 1..40 characters from an edit is kept in a read piece and found (0 false negatives); deny_hits reads
+        at least what a scan with every shortcut off reads."""
+        letters = "-".join("bcdfghjklmnpqrstvwxz"[i % 20] for i in range(3000))
+        word = self.CAN + self.HND
+        doc = V._delta_compounds.__doc__
+        self.assertIn("superset", doc)
+        self.assertIn("0 false negatives", doc)
+        for gap in range(1, 41):
+            for side in (-1, 1):
+                edit = 3000
+                v = letters[:edit] + self.MK + letters[edit:]
+                k = edit - gap if side < 0 else edit + len(self.MK) + gap
+                k -= k % 2
+                ins = "-" + word + "-"
+                v = v[:k] + ins + v[k:]
+                lo, hi = (k, edit + len(ins) + len(self.MK)) if side < 0 else (edit, k + len(ins))
+                got = V._delta_compounds(letters, v, None, [(lo, hi)])
+                self.assertTrue(any(word in g.replace("-", "") or word in g for g in got), (gap, side))
+                with self._reference():
+                    want = V.deny_hits(v, True)
+                self.assertGreaterEqual(want, 1, (gap, side))
+                self.assertGreaterEqual(V.deny_hits(v, True), want, (gap, side))
+
+    def _d7_pocs(self):
+        st, q, bt = self.ST, '"', "`"
+        a, r1 = q + "alert(1)" + q, "/[{]/"
+        head, end = "[function () { x(); " + st + "(function () { ", " }, 1];"
+        tpl = bt + "${" + bt + "{" + bt + "}" + bt
+        return [head + r1 + "; return " + a + "; }(), 0);" + end,
+                "f(function () { x(); " + st + "(function () { " + r1 + "; return " + a + "; }(), 0); });",
+                head + "/{/ ; return " + a + "; }(), 0);" + end,
+                head + "/'/; return " + a + "; }(), 0); /'/;" + end,
+                head + "/" + q + "/; return 'alert(1)'; }(), 0); /" + q + "/;" + end,
+                head + "/" + bt + "/; return " + a + "; }(), 0); /" + bt + "/;" + end,
+                head + tpl + "; return " + a + "; }(), 0);" + end,
+                "f(function () { x(); " + st + "(function () { " + tpl + "; return " + a + "; }(), 0); });",
+                head + r1 + "; return " + a + "; }.call(null), 0);" + end,
+                head + r1 + "; return " + a + "; }.apply(null, []), 0);" + end,
+                head + r1 + "; return " + a + "; }.bind(null)(), 0);" + end,
+                head + r1 + "; } && " + a + ", 0);" + end,
+                head + r1 + "; } ? " + a + " : " + q + q + ", 0);" + end,
+                head + r1 + "; } + " + q + q + ", 0);" + end]
+
+    def test_d7_i2_regex_and_template_timer_sinks(self):
+        """D7-I-2 (G3/G4): the 14 regex-literal / template-interpolation setTimeout PoCs of the review are sinks
+        (a "/" in a function body fails closed; a template literal ends only at a backtick outside ${...}); the
+        4 web files and the 5 clean controls of Delta-7 read 0."""
+        pocs = self._d7_pocs()
+        self.assertEqual(len(pocs), 14)
+        for t in pocs:
+            self.assertGreaterEqual(V.timer_sink_hits(t), 1, t)
+            self.assertGreaterEqual(_web_total(t) + V.timer_sink_hits(t), 1, t)
+        st, q = self.ST, '"'
+        clean = (st + "(function () { x(); }, 1000);", st + " ( function ( ) { x(); } , 1);",
+                 st + "(function (a, b) { var s = '}'; f(" + q + "{" + q + ", `}`); }, 5);",
+                 st + "(function () { if (a) { b(); } else { c('\\''); } });", "clearTimeout(t);")
+        for t in clean:
+            self.assertEqual(V.timer_sink_hits(t), 0, t)
+        self.assertEqual(len(V.WEB), 4)
+        for rel in sorted(V.WEB):
+            self.assertEqual(V.timer_sink_hits(_text(rel)), 0, rel)
+        self.assertEqual(V._TIMER_STR["`"].match("`a${b}c`"), None)
+        self.assertIsNotNone(V._TIMER_STR["`"].match("`a$b\\`c`"))
+
+    def test_d7_i2_flood_probes_registered(self):
+        """D7-I-2 (G8): the 72 KiB slash and template-interpolation timer floods are registered, required,
+        exactly 72 KiB, fail closed and read in <= 25 ms (best of 3, GC on)."""
+        cases = V.bench_cases()
+        k = V.KIB72
+        want = {"slash_flood": ((V._TIMEOUT + "(function () {/") * k)[:k],
+                "tpl_interp_flood": ((V._TIMEOUT + "(function () {`${") * k)[:k]}
+        for name, arg in sorted(want.items()):
+            self.assertIn(name, V.BENCH_REQUIRED)
+            self.assertEqual(cases[name][1], arg, name)
+            self.assertEqual(len(arg), k, name)
+            self.assertGreaterEqual(cases[name][0](arg), 1, name)
+            best = min(V.timed(cases[name][0], arg)[0] for _ in range(3))
+            self.assertLessEqual(best, V.LIMIT_S, (name, best))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
