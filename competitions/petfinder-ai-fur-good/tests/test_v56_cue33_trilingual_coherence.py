@@ -4,9 +4,14 @@ import io
 import json
 import os
 import shutil
+import signal
+import struct
 import sys
 import tempfile
+import time
+import tracemalloc
 import unittest
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -297,9 +302,301 @@ class CliTests(unittest.TestCase):
 
     def test_redos_probe_count(self):
         probes = m.redos_probes()
-        self.assertGreaterEqual(len(probes), 30)
-        self.assertTrue(all(64 * 1024 <= len(a) <= 256 * 1024 + 64 for n, _, a in probes
-                            if not n.startswith("srt_valid")))
+        self.assertGreaterEqual(len(probes), 45)
+        graphs = ("srt_valid", "dag_", "chain_", "zip_forged", "md_writeup_zwsp")
+        self.assertTrue(all(64 * 1024 - 3 <= m.probe_bytes(a) <= 3 * 256 * 1024 for n, _, a in probes
+                            if not n.startswith(graphs)))
+        self.assertEqual([n for n, _, a in probes if n.startswith(("dag_", "chain_")) and m.probe_bytes(a)], [])
+
+
+def _forged_bomb(unpacked, claimed=10):
+    """Local copy of the forged-header DEFLATE bomb (so the test does not depend on the module helper)."""
+    co = zlib.compressobj(9, zlib.DEFLATED, -15)
+    piece = bytes(65536)
+    data = b"".join([co.compress(piece) for _ in range(unpacked // 65536)] + [co.flush()])
+    name = (m.ZIP_PREFIX + "index.html").encode("ascii")
+    crc = zlib.crc32(bytes(claimed))
+    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 8, 0, 0x21, crc, len(data), claimed, len(name), 0) + name
+    central = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 8, 0, 0x21, crc, len(data), claimed,
+                          len(name), 0, 0, 0, 0, 0, 0) + name
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local) + len(data), 0)
+    return local + data + central + eocd
+
+
+def _dag(depth):
+    x = {}
+    for _ in range(depth):
+        x = {"a": x, "b": x}
+    return x
+
+
+class _Alarm(Exception):
+    pass
+
+
+class Delta1Tests(unittest.TestCase):
+    """R0 blind review findings B-1, I-1..I-5 and N-1..N-3 (Item 744 Delta-1)."""
+
+    def setUp(self):
+        self.d = tmpdir()
+        self.ids = m.syn_ids(300)
+        self.index = m.IdIndex(self.ids)
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    # ---- B-1
+    def test_b1_fifo_refused_without_hang(self):
+        p = self.d + "/fifo"
+        os.mkfifo(p)
+
+        def boom(signum, frame):
+            raise _Alarm()
+
+        old = signal.signal(signal.SIGALRM, boom)
+        signal.setitimer(signal.ITIMER_REAL, 2.0)
+        try:
+            with self.assertRaises(m.Refused):
+                m.read_file(p, 1024, "--x")
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+
+    def test_b1_hard_link_refused(self):
+        m.write_new(self.d + "/a", b"abc")
+        self.assertEqual(m.read_file(self.d + "/a", 1024, "--x"), b"abc")
+        os.link(self.d + "/a", self.d + "/b")
+        for p in (self.d + "/a", self.d + "/b"):
+            with self.assertRaises(m.Refused):
+                m.read_file(p, 1024, "--x")
+
+    # ---- I-1
+    def test_i1_strict_json_overflow_and_surrogates(self):
+        for bad in (b"[-1e1000]", b"[1e1000]", b'{"a": 1E400}', b'{"a": "\\ud800"}', b'{"\\udc00": 1}',
+                    b'["x\\uDBFFy"]', b'[["\\udfff"]]'):
+            with self.assertRaises(m.Malformed):
+                m.strict_json(bad)
+        self.assertEqual(m.strict_json(b'["\\ud83d\\ude00", 1.5]'), ["\U0001F600", 1.5])
+
+    def test_i1_qa_shapes_are_hold_findings(self):
+        def setq(key, value):
+            return lambda q: q.__setitem__(key, value)
+
+        for edit, code in ((setq("checks", 123), "QA_MP4_HOLD"), (setq("checks", None), "QA_MP4_HOLD"),
+                           (setq("honesty_labels", 123), "QA_LABELS"),
+                           (setq("honesty_labels", dict.fromkeys(m.LABELS, 1)), "QA_LABELS"),
+                           (lambda q: q["srt"].__setitem__("cues", 35.0), "QA_CUE_COUNT"),
+                           (setq("duration_planned_s", True), "QA_DURATION")):
+            blobs = m.syn_pack(qa_edit=edit)
+            findings, _, _ = m.cue33_run(blobs, m.sha256(blobs[m.SUMS_NAME]))
+            self.assertIn(code, m._codes(findings))
+        qa = m.syn_qa(b"x", b"y")
+        self.assertIsInstance(m.qa_findings(qa, {}, []), list)
+        self.assertEqual(m._codes(m.qa_findings([1], {}, None)), ["QA_SCHEMA"])
+
+    def test_i1_cli_overflow_is_hold_not_traceback(self):
+        pack = self.d + "/pack"
+        os.mkdir(pack)
+        blobs = m.syn_pack()
+        blobs[m.QA_NAME] = blobs[m.QA_NAME].replace(b"174.5", b"-1e1000")
+        blobs[m.SUMS_NAME] = m.sums_bytes({n: b for n, b in blobs.items() if n != m.SUMS_NAME})
+        for n, b in blobs.items():
+            m.write_new(pack + "/" + n, b)
+        rc, so, se = cli(["verify-cue33-plan", "--pack-dir", pack])
+        self.assertEqual((rc, se), (1, ""))
+        self.assertIn("QA_MALFORMED", so)
+
+    def test_i1_run_cli_catches_arithmetic_errors(self):
+        m.COMMANDS["zz-div"] = lambda args: 1 // 0
+        try:
+            rc, so, se = cli(["zz-div"])
+        finally:
+            del m.COMMANDS["zz-div"]
+        self.assertEqual((rc, so), (2, ""))
+        self.assertTrue(se.startswith("error: ") and se.count("\n") == 1)
+
+    def test_i1_manifest_exact_types(self):
+        web = m.syn_web()
+        zb = m.syn_zip(web)
+        n = len(self.ids)
+        cases = ((lambda x: x["train_id_firewall"].__setitem__("hits", False), "MANIFEST_FIREWALL"),
+                 (lambda x: x["train_id_firewall"].__setitem__("hits", 0.0), "MANIFEST_FIREWALL"),
+                 (lambda x: x["video"]["n3"].__setitem__("cue", 33.0), "MANIFEST_N3"),
+                 (lambda x: x["shelter_zip"].__setitem__("bytes", float(len(zb))), "MANIFEST_ZIP"),
+                 (lambda x: x["live_page"]["files"].extend(["junk", 123, None]), "MANIFEST_WEB"),
+                 (lambda x: x["live_page"]["files"][0].__setitem__("bytes", True), "MANIFEST_WEB"))
+        for edit, code in cases:
+            wu = m.syn_writeup(web, zb, n, manifest_edit=edit)
+            f, _ = m.trilingual_run(web, zb, wu, self.index, n, m.syn_pins(web, zb, wu))
+            self.assertIn(code, m._codes(f))
+
+    def test_i1_api_exact_types(self):
+        with self.assertRaises(m.Malformed):
+            m.fmt_ts(True)
+        f, info = m.i18n_findings({"en": 1, "ms": 2, "zh": 3})
+        self.assertEqual(m._codes(f), ["I18N_PARSE"])
+        with self.assertRaises(m.Malformed):
+            m.parse_sums("0" * 64 + "  x\n")
+        self.assertEqual(m._codes(m.seal_findings("str", {}, "Z")), ["Z_SUMS_FORMAT"])
+
+    # ---- I-2
+    def test_i2_forged_zip_bomb_is_bounded(self):
+        bomb = _forged_bomb(16 * 1024 * 1024)
+        self.assertLessEqual(len(bomb), m.ZIP_CAP)
+        tracemalloc.start()
+        try:
+            f, entries, _ = m.zip_facts(bomb, (len(bomb), m.sha256(bomb)))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 4 * 1024 * 1024)
+        self.assertTrue(m._codes(f))
+        self.assertLessEqual(sum(len(b) for b in entries.values()), m.ZIP_TOTAL_CAP)
+
+    def test_i2_dag_and_chain_rejected_fast(self):
+        for obj in (_dag(17), m.list_chain(2000) if hasattr(m, "list_chain") else None):
+            if obj is None:
+                obj = []
+                for _ in range(2000):
+                    obj = [obj]
+            t0 = time.perf_counter()
+            with self.assertRaises(m.Malformed):
+                m.dumps(obj)
+            self.assertLess(time.perf_counter() - t0, 0.05)
+        self.assertIn("PLAN_MALFORMED", m._codes(m.plan_doc_findings(_dag(17))))
+        cyc = []
+        cyc.append(cyc)
+        for bad in (cyc, {"a": float("nan")}, {1: 2}, {"a": (1, 2)}, ["\ud800"], {"\udfff": 1}):
+            with self.assertRaises(m.Malformed):
+                m.dumps(bad)
+        self.assertEqual(m.dumps({"a": [1, 2.5, None, True, "x"]}),
+                         '{\n "a": [\n  1,\n  2.5,\n  null,\n  true,\n  "x"\n ]\n}\n')
+
+    def test_i2_depth_boundary_and_speed(self):
+        def wave(depth, size):
+            unit = b"[" * (depth - 1) + b"]" * (depth - 1)
+            return b"[" + b",".join([unit] * ((size - 2) // (len(unit) + 1))) + b"]"
+
+        ok = wave(64, 256 * 1024)
+        self.assertIsInstance(m.strict_json(ok), list)
+        with self.assertRaises(m.Malformed):
+            m.strict_json(wave(65, 256 * 1024))
+        w50 = wave(50, 256 * 1024)
+        times = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            m.strict_json(w50)
+            times.append(time.perf_counter() - t0)
+        self.assertLess(sorted(times)[1], 0.025)
+
+    def test_i2_nfkc_expansion_is_capped_and_fast(self):
+        t = "\ufdfa" * (128 * 1024 // 3)
+        times = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            v = m.norm_view(t)
+            times.append(time.perf_counter() - t0)
+        self.assertLess(sorted(times)[1], 0.025)
+        self.assertLessEqual(len(v), m.NFKC_OUT_CAP + 2)
+        f, _ = m.writeup_findings({m.WRITEUP_FILE: (m.BEGIN + t[:8000] + m.END).encode("utf-8")}, (), None)
+        self.assertIn("WRITEUP_NFKC_EXPANSION", m._codes(f))
+
+    # ---- I-3
+    def test_i3_short_ids_every_alignment(self):
+        for length in range(5, 10):
+            ids = ["zq" + m.sha256(b"s%d-%d" % (length, i))[:length - 2] for i in range(50)]
+            idx = m.IdIndex(ids)
+            for x in ids[:5]:
+                for pad in range(10):
+                    self.assertEqual(idx.hits("-" * pad + x + "-"), [x], (length, pad))
+
+    def test_i3_casefolded_table(self):
+        idx = m.IdIndex(["ABC123DEF"])
+        self.assertTrue(m.id_findings(idx, [("x", "ref abc123def")]))
+        self.assertTrue(m.id_findings(idx, [("x", "ref ABC123DEF")]))
+
+    def test_i3_zip_web_entry_scanned(self):
+        web = m.syn_web()
+        leak = self.ids[7]
+        zb = m.syn_zip(web, override={"index.html": web["index.html"] + leak.encode("ascii")})
+        wu = m.syn_writeup(web, zb, len(self.ids))
+        f, facts = m.trilingual_run(web, zb, wu, self.index, len(self.ids), m.syn_pins(web, zb, wu))
+        self.assertIn("TRAIN_ID", m._codes(f))
+        self.assertNotIn(leak, json.dumps(f))
+
+    # ---- I-4
+    def test_i4_d5_testimonial_video_smuggling(self):
+        web = m.syn_web()
+        zb = m.syn_zip(web)
+        n = len(self.ids)
+        cases = (("no ti\u200bmers", "WRITEUP_D5"), ("no t\u00adimers", "WRITEUP_D5"),
+                 ("no ti\u2060mers", "WRITEUP_D5"),
+                 ("no\u30fbtimers", "WRITEUP_D5"), ("no\u2063timers", "WRITEUP_D5"), ("no\u2e3atimers", "WRITEUP_D5"),
+                 ("no\u034ftimers", "WRITEUP_D5"), ("no\u200btimers", "WRITEUP_D5"),
+                 ("A *volunteer* said", "WRITEUP_TESTIMONIAL"), ("A volunteer\u200b said", "WRITEUP_TESTIMONIAL"),
+                 ("They told\u200bus", "WRITEUP_TESTIMONIAL"), ("a game\u2011changer", "WRITEUP_TESTIMONIAL"),
+                 ("a game\u2013changer", "WRITEUP_TESTIMONIAL"), ("see the video-link", "WRITEUP_MP4_LINK"),
+                 ("see the video\u2011link", "WRITEUP_MP4_LINK"), ("watch the *video*", "WRITEUP_MP4_LINK"),
+                 ("see demo.mp4", "WRITEUP_MP4_LINK"), ("on youtu.be/x", "WRITEUP_MP4_LINK"))
+        for text, code in cases:
+            wu = m.syn_writeup(web, zb, n, body_edit=lambda b, t=text: b + "\n" + t + ".\n")
+            f, _ = m.trilingual_run(web, zb, wu, self.index, n, m.syn_pins(web, zb, wu))
+            self.assertIn(code, m._codes(f), text)
+        wu = m.syn_writeup(web, zb, n)
+        f, _ = m.trilingual_run(web, zb, wu, self.index, n, m.syn_pins(web, zb, wu))
+        self.assertEqual(f, [])
+
+    def test_i4_unique_markers(self):
+        body = m.BEGIN + " a b " + m.END + " c " * 2000 + m.END
+        self.assertIsNone(m.delta_body(body))
+        self.assertIsNone(m.delta_body(m.BEGIN + m.BEGIN + "x" + m.END))
+        self.assertEqual(m.delta_body(m.BEGIN + "x" + m.END), "x")
+
+    # ---- I-5
+    def test_i5_srt_control_bytes(self):
+        good = m.format_srt(m.syn_cues())
+        for ch in (b"\x00", b"\x0b", b"\x0c", b"\x1b", b"\x7f", b"\x01"):
+            with self.assertRaises(m.Malformed):
+                m.parse_srt(good.replace(b"runs.", b"ru" + ch + b"ns."))
+
+    def test_i5_min_words(self):
+        cues = m.syn_cues()
+        cues[31] = (32, cues[31][1], cues[31][2], ("Two words",))
+        with self.assertRaises(m.Malformed) as cm:
+            m.build_plan(cues, (163500, 171500))
+        self.assertEqual(str(cm.exception), "PLAN_INFEASIBLE")
+        before = m.syn_cues()
+        after = list(before)
+        after[31] = (32, 163500, 168000, before[31][3])
+        after[32] = (33, 168000, 169000, ("runs.",))
+        self.assertIn("PATCH_ORPHAN", m._codes(m.patch_findings(before, after, (163500, 171500))))
+
+    # ---- N-1..N-3
+    def test_n1_train_csv_checked_up_front(self):
+        pack = self.d + "/pack"
+        out = self.d + "/out"
+        os.mkdir(pack)
+        os.mkdir(out)
+        rc, so, se = cli(["emit-cue33-patch", "--pack-dir", pack, "--out-dir", out, "--train-csv", "rel/x.csv"])
+        self.assertEqual((rc, so), (2, ""))
+        self.assertIn("--train-csv", se)
+
+    def test_n2_decimals_and_malformed_placeholders(self):
+        self.assertNotEqual(m.numbers("AUC 0.85"), m.numbers("AUC 85.0"))
+        self.assertEqual(m.numbers("v 1,000. and 0.5."), ["0.5", "1,000"])
+        t = json.loads(json.dumps(m.SYN_I18N))
+        for loc in m.LOCALES:
+            t[loc]["title"] = "{"
+        f, _ = m.i18n_findings(t)
+        self.assertIn("I18N_PLACEHOLDER", m._codes(f))
+
+    def test_n3_exact_str_path(self):
+        class StrSub(str):
+            pass
+
+        with self.assertRaises(m.Refused):
+            m.check_path(StrSub(self.d), "--x")
+        self.assertEqual(m.check_path(self.d, "--x"), self.d)
 
 
 if __name__ == "__main__":

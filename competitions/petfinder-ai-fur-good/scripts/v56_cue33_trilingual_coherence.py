@@ -20,14 +20,19 @@ import csv
 import gc
 import hashlib
 import io
+import itertools
 import json
+import math
+import operator
 import os
 import stat
 import string
+import struct
 import sys
 import time
 import unicodedata
 import zipfile
+import zlib
 
 SCHEMA = "petfinder-v56-cue33-trilingual-coherence/1"
 ITEM = 744
@@ -112,12 +117,16 @@ PNG_CAP = 1024 * 1024
 WEB_CAP = 512 * 1024
 ZIP_CAP = 256 * 1024
 ZIP_ENTRY_CAP = 512 * 1024
+ZIP_TOTAL_CAP = 1024 * 1024
 TRAIN_CAP = 16 * 1024 * 1024
 SUMS_CAP = 4096
 SCAN_CAP = 512 * 1024
 MAX_HITS = 64
 MAX_DEPTH = 64
 MAX_INT_DIGITS = 64
+MAX_NODES = 16384
+NFKC_CHUNK = 4096
+NFKC_OUT_CAP = 131072
 REDOS_MAX_MS = 25.0
 PATH_MAX = 1024
 
@@ -144,7 +153,92 @@ def _finding(code, detail):
     return {"code": code, "detail": detail}
 
 
+def _str_ok(s):
+    """False for a str that cannot be encoded as UTF-8 (a lone UTF-16 surrogate)."""
+    if s.isascii():
+        return True
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _leaf_check(x):
+    t = type(x)
+    if t is str:
+        if not _str_ok(x):
+            raise Malformed("lone surrogate")
+    elif t is float:
+        if not math.isfinite(x):
+            raise Malformed("non-finite float")
+    elif not (t is int or t is bool or x is None):
+        raise Malformed("non-JSON type " + t.__name__)
+
+
+def json_tree_check(obj, max_nodes=MAX_NODES):
+    """Iterative post-order pre-validator for an object about to be serialised; returns the expanded node count.
+
+    Exact JSON types only (dict with exact str keys, list, str, int, float, bool, None), finite floats, no lone
+    surrogates, no cycles (active set), depth <= MAX_DEPTH and at most max_nodes nodes once shared containers are
+    expanded. Sizes and heights are memoised per container, so a shared-node DAG is rejected in time linear in
+    its distinct nodes and no recursion is used. Raises Malformed.
+    """
+    t = type(obj)
+    if t is not dict and t is not list:
+        _leaf_check(obj)
+        return 1
+    memo = {}  # id -> (expanded nodes, height)
+    active = set()
+    stack = [(obj, 1, False)]
+    while stack:
+        node, depth, done = stack.pop()
+        nid = id(node)
+        children = node.values() if type(node) is dict else node
+        if done:
+            total = 1
+            height = 1
+            for c in children:
+                ct = type(c)
+                if ct is dict or ct is list:
+                    n, h = memo[id(c)]
+                    total += n
+                    if h + 1 > height:
+                        height = h + 1
+                else:
+                    total += 1
+            if total > max_nodes:
+                raise Malformed("too many nodes")
+            memo[nid] = (total, height)
+            active.discard(nid)
+            continue
+        if nid in memo:
+            if depth + memo[nid][1] - 1 > MAX_DEPTH:
+                raise Malformed("too deep")
+            continue
+        if nid in active:
+            raise Malformed("cycle")
+        if depth > MAX_DEPTH:
+            raise Malformed("too deep")
+        active.add(nid)
+        stack.append((node, depth, True))
+        if type(node) is dict:
+            for k in node:
+                if type(k) is not str or not _str_ok(k):
+                    raise Malformed("bad key")
+        for c in children:
+            ct = type(c)
+            if ct is dict or ct is list:
+                if id(c) in active:
+                    raise Malformed("cycle")
+                stack.append((c, depth + 1, False))
+            else:
+                _leaf_check(c)
+    return memo[id(obj)][0]
+
+
 def dumps(obj):
+    json_tree_check(obj)
     return json.dumps(obj, sort_keys=True, indent=1, ensure_ascii=True, allow_nan=False) + "\n"
 
 
@@ -167,52 +261,54 @@ def _int(s):
     return int(s)
 
 
-def _depth_ok(text):
-    """Bracket depth outside strings. Linear: each of the 5 next-position cursors only moves forward."""
-    depth = 0
-    i = 0
-    n = len(text)
-    find = text.find
-    nxt_pos = {ch: -2 for ch in '"[{]}'}
-    while i < n:
-        nxt = n
-        for ch in '"[{]}':
-            j = nxt_pos[ch]
-            if j != -1 and j < i:
-                j = find(ch, i)
-                nxt_pos[ch] = j
-            if -1 < j < nxt:
-                nxt = j
-        if nxt == n:
-            return True
-        c = text[nxt]
-        if c == '"':
-            k = nxt + 1
-            while True:
-                k = find('"', k)
-                if k < 0:
-                    return True  # unterminated: json will reject it
-                b = k - 1
-                while text[b] == "\\":
-                    b -= 1
-                if (k - 1 - b) % 2 == 0:
-                    break
-                k += 1
-            i = k + 1
-            continue
-        if c in "[{":
-            depth += 1
-            if depth > MAX_DEPTH:
-                return False
-        else:
-            depth -= 1
-        i = nxt + 1
-    return True
+def _float(s):
+    v = float(s)
+    if not math.isfinite(v):
+        raise Malformed("non-finite number")
+    return v
+
+
+_NON_BRACKETS = bytes(c for c in range(256) if c not in b"[]{}")
+_BRACKET_FOLD = bytes.maketrans(b"{}", b"[]")
+
+
+def _depth_ok(raw):
+    """Bracket depth outside strings, at C speed (no per-byte Python loop, no regular expression).
+
+    Escaped backslashes, then escaped quotes, are dropped; splitting on the remaining quotes leaves the text
+    outside strings in the even slices; every non-bracket byte is deleted and braces fold onto brackets. Each
+    piece of split("]") is the run of openers before the next closer, so the depth after piece i is the running
+    sum of run lengths minus i; the maximum is taken with C-level map/accumulate/count/max.
+    """
+    b = bytes(raw).replace(b"\\\\", b"").replace(b'\\"', b"")
+    s = b"".join(b.split(b'"')[::2]).translate(_BRACKET_FOLD, _NON_BRACKETS)
+    if s.count(b"[") <= MAX_DEPTH:
+        return True
+    runs = map(len, s.split(b"]"))
+    return max(map(operator.sub, itertools.accumulate(runs), itertools.count())) <= MAX_DEPTH
+
+
+def _no_surrogates(obj):
+    stack = [obj]
+    while stack:
+        x = stack.pop()
+        t = type(x)
+        if t is str:
+            if not _str_ok(x):
+                raise Malformed("lone surrogate")
+        elif t is dict:
+            for k, v in x.items():
+                if not _str_ok(k):
+                    raise Malformed("lone surrogate")
+                stack.append(v)
+        elif t is list:
+            stack.extend(x)
 
 
 def strict_json(data):
-    """bytes -> object; duplicate keys, NaN/Infinity, deep nesting and long integers are Malformed."""
-    if not isinstance(data, (bytes, bytearray)):
+    """bytes -> object; duplicate keys, NaN/Infinity, float overflow, lone surrogates, deep nesting and long
+    integers are Malformed."""
+    if type(data) is not bytes and type(data) is not bytearray:
         raise Malformed("not bytes")
     if len(data) > SCAN_CAP:
         raise Malformed("oversize")
@@ -220,14 +316,18 @@ def strict_json(data):
         text = bytes(data).decode("utf-8")
     except UnicodeDecodeError:
         raise Malformed("not utf-8")
-    if not _depth_ok(text):
+    if not _depth_ok(data):
         raise Malformed("too deep")
     try:
-        return json.loads(text, object_pairs_hook=_no_dup, parse_constant=_no_const, parse_int=_int)
+        obj = json.loads(text, object_pairs_hook=_no_dup, parse_constant=_no_const, parse_int=_int,
+                         parse_float=_float)
     except Malformed:
         raise
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, ArithmeticError):
         raise Malformed("invalid json")
+    if "\\ud" in text or "\\uD" in text:
+        _no_surrogates(obj)
+    return obj
 
 
 # ---------------------------------------------------------------------------------------------- path rules
@@ -238,8 +338,8 @@ def _components(path):
 
 def check_path(path, what):
     """Absolute, normalised, no control characters, every component exact-case and not a symlink."""
-    if not isinstance(path, str) or not path:
-        raise Refused(what + ": empty path")
+    if type(path) is not str or not path:
+        raise Refused(what + ": empty path or not an exact str")
     if len(path) > PATH_MAX:
         raise Refused(what + ": path too long")
     if any(ord(c) < 32 or ord(c) == 127 for c in path):
@@ -286,7 +386,8 @@ def inside_git(path):
 
 
 def read_file(path, cap, what):
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # O_NONBLOCK: opening a FIFO never waits for a writer; fstat then refuses it (and devices, directories)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
@@ -295,6 +396,8 @@ def read_file(path, cap, what):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise Refused(what + ": not a regular file")
+        if st.st_nlink != 1:
+            raise Refused(what + ": hard-linked file")
         if st.st_size > cap:
             raise Refused(what + ": oversize")
         chunks = []
@@ -359,6 +462,8 @@ def write_new(path, data):
 # -------------------------------------------------------------------------------------------------- SHA256SUMS
 
 def parse_sums(data):
+    if type(data) is not bytes:
+        raise Malformed("SHA256SUMS not bytes")
     if len(data) > SUMS_CAP:
         raise Malformed("SHA256SUMS oversize")
     try:
@@ -412,12 +517,15 @@ def _ts(s):
 
 
 def fmt_ts(ms):
-    if not isinstance(ms, int) or ms < 0 or ms >= 100 * 3600 * 1000:
+    if type(ms) is not int or ms < 0 or ms >= 100 * 3600 * 1000:
         raise Malformed("timestamp out of range")
     h, r = divmod(ms, 3600000)
     m, r = divmod(r, 60000)
     s, r = divmod(r, 1000)
     return "%02d:%02d:%02d,%03d" % (h, m, s, r)
+
+
+_SRT_TEXT_BYTES = bytes([10] + list(range(32, 127)))
 
 
 def parse_srt(data):
@@ -431,6 +539,8 @@ def parse_srt(data):
     text = bytes(data).decode("ascii")
     if "\r" in text or "\t" in text:
         raise Malformed("SRT CR or TAB")
+    if bytes(data).translate(None, _SRT_TEXT_BYTES):
+        raise Malformed("SRT control byte")
     if not text.endswith("\n") or text.endswith("\n\n") or text.startswith("\n"):
         raise Malformed("SRT framing")
     blocks = text[:-1].split("\n\n")
@@ -538,7 +648,7 @@ def check_pack_blobs(blobs, sums_pin=PACK_SUMS_SHA256):
     if QA_NAME in blobs:
         try:
             qa = strict_json(blobs[QA_NAME])
-            if not isinstance(qa, dict):
+            if type(qa) is not dict:
                 raise Malformed("QA not an object")
         except Malformed as e:
             out.append(_finding("QA_MALFORMED", str(e)))
@@ -560,7 +670,15 @@ def _get(d, *keys):
     return d
 
 
+def _num(x):
+    """Exact int or finite float (never bool)."""
+    return type(x) is int or (type(x) is float and math.isfinite(x))
+
+
 def qa_findings(qa, blobs, cues):
+    """QA JSON checks; every malformed shape is a HOLD finding, never an exception."""
+    if type(qa) is not dict:
+        return [_finding("QA_SCHEMA", "QA not an object")]
     out = []
     if qa.get("schema") != "petfinder-v56-demo-render-qa/1" or qa.get("track") != TRACK:
         out.append(_finding("QA_SCHEMA", "schema or track"))
@@ -570,20 +688,24 @@ def qa_findings(qa, blobs, cues):
     png = blobs.get(PNG_NAME, b"")
     if _get(qa, "artifacts", PNG_NAME, "sha256") != sha256(png):
         out.append(_finding("QA_PNG_SHA", "QA does not describe the contact sheet"))
-    if cues is not None and _get(qa, "srt", "cues") != len(cues):
-        out.append(_finding("QA_CUE_COUNT", "QA cues %r vs SRT %d" % (_get(qa, "srt", "cues"), len(cues))))
+    n_cues = _get(qa, "srt", "cues")
+    if cues is not None and (type(n_cues) is not int or n_cues != len(cues)):
+        out.append(_finding("QA_CUE_COUNT", "QA cues %s vs SRT %d" % (type(n_cues).__name__, len(cues))))
     cap = qa.get("hard_cap_s")
     planned = qa.get("duration_planned_s")
-    if cap != 175.0 or not isinstance(planned, (int, float)) or isinstance(planned, bool) or planned > cap:
-        out.append(_finding("QA_DURATION", "planned %r cap %r" % (planned, cap)))
-    elif cues is not None and int(round(planned * 1000)) != cues[-1][2]:
+    if not _num(cap) or cap != 175.0 or not _num(planned) or not 0 <= planned <= cap:
+        out.append(_finding("QA_DURATION", "planned or cap not a finite number within the cap"))
+    elif cues and int(round(planned * 1000)) != cues[-1][2]:
         out.append(_finding("QA_DURATION", "planned %r s vs SRT end %d ms" % (planned, cues[-1][2])))
-    mp4_check = [c for c in qa.get("checks", []) if isinstance(c, dict) and c.get("check") == "mp4"]
+    checks = qa.get("checks")
+    mp4_check = [c for c in checks if type(c) is dict and c.get("check") == "mp4"] if type(checks) is list else []
     if (qa.get("verdict") != QA_VERDICT or qa.get("mp4") is not None or qa.get("render") is not None
             or _get(qa, "kokoro", "status") != KOKORO_STATUS
             or len(mp4_check) != 1 or mp4_check[0].get("status") != "not_run"):
         out.append(_finding("QA_MP4_HOLD", "the pack must stay " + QA_VERDICT + " with no MP4"))
-    if list(qa.get("honesty_labels") or []) != list(LABELS):
+    labels = qa.get("honesty_labels")
+    if type(labels) is not list or len(labels) != len(LABELS) or not all(
+            type(a) is str and a == b for a, b in zip(labels, LABELS)):
         out.append(_finding("QA_LABELS", "honesty labels"))
     if shot_window(qa) is None:
         out.append(_finding("QA_SHOTS", "shot " + SHOT + " missing or malformed"))
@@ -591,10 +713,10 @@ def qa_findings(qa, blobs, cues):
 
 
 def shot_window(qa):
-    shots = qa.get("shots") if isinstance(qa, dict) else None
-    if not isinstance(shots, list):
+    shots = qa.get("shots") if type(qa) is dict else None
+    if type(shots) is not list:
         return None
-    hit = [s for s in shots if isinstance(s, dict) and s.get("id") == SHOT]
+    hit = [s for s in shots if type(s) is dict and s.get("id") == SHOT]
     if len(hit) != 1:
         return None
     a, b = hit[0].get("start_ms"), hit[0].get("end_ms")
@@ -636,6 +758,8 @@ def build_plan(cues, window):
     while len(tw) < MIN_WORDS and len(dw) > 1:
         tw.insert(0, dw.pop())
         moved += 1
+    if len(tw) < MIN_WORDS:
+        raise Malformed("PLAN_INFEASIBLE")
     dbody, tbody = wrap(dw), wrap(tw)
     if dbody is None or tbody is None:
         raise Malformed("PLAN_WRAP")
@@ -671,6 +795,8 @@ def patch_findings(before, after, window):
     if len(after) >= CUE:
         t = after[CUE - 1]
         d = after[CUE - 2]
+        if len(" ".join(t[3]).split()) < MIN_WORDS:
+            out.append(_finding("PATCH_ORPHAN", "cue 33 has fewer than %d words" % MIN_WORDS))
         if t[2] - t[1] < MIN_MARGIN_MS:
             out.append(_finding("PATCH_MARGIN", "cue 33 shows %d ms < %d ms" % (t[2] - t[1], MIN_MARGIN_MS)))
         if t[2] != before[CUE - 1][2] or d[1] != before[CUE - 2][1]:
@@ -721,10 +847,14 @@ def plan_document(blobs, cues, patched, info, window):
 
 def plan_doc_findings(doc):
     out = []
-    v = doc.get("video") if isinstance(doc, dict) else None
-    if not isinstance(v, dict) or v.get("status") != HOLD_STATUS or v.get("video_link") is not None:
+    v = doc.get("video") if type(doc) is dict else None
+    if type(v) is not dict or v.get("status") != HOLD_STATUS or v.get("video_link") is not None:
         out.append(_finding("PLAN_MP4_HOLD", "plan must keep " + HOLD_STATUS))
-    low = dumps(doc).lower()
+    try:
+        low = dumps(doc).lower()
+    except (Malformed, ValueError, TypeError) as e:
+        out.append(_finding("PLAN_MALFORMED", str(e)))
+        return out
     if any(m in low for m in VIDEO_MARKERS):
         out.append(_finding("PLAN_MP4_HOLD", "video marker in plan"))
     return out
@@ -750,23 +880,37 @@ def cue33_run(blobs, sums_pin=PACK_SUMS_SHA256):
 # ------------------------------------------------------------------------------------------ train-ID scan
 
 class IdIndex(object):
-    """Sampled 5-gram index: an ID of length >= 5 at position p covers a position j = 0 (mod 5) in [p, p+4]."""
+    """Sampled k-gram index with a guaranteed hit for every ID length in the table (5..64 characters).
+
+    k = min(5, L) and step = L - k + 1 for the shortest form length L. An occurrence of any form (length >= L)
+    at position p spans the window starts p .. p + L - k, i.e. exactly `step` consecutive positions, so exactly
+    one scanned position j = 0 (mod step) falls inside it at gram offset j - p in [0, step - 1]; those offsets
+    are the ones indexed. Casefolded forms are indexed next to the raw IDs, so an upper-case table still matches
+    the casefolded and NFKC views.
+    """
 
     def __init__(self, ids):
-        self.ids = ids if isinstance(ids, (set, frozenset)) else frozenset(ids)
-        self.lengths = tuple(sorted(set(len(i) for i in self.ids)))
-        if not self.ids or self.lengths[0] < 5:
+        if type(ids) not in (set, frozenset, list, tuple) or not all(type(i) is str for i in ids):
             raise Malformed("ID table")
+        forms = set(ids)
+        forms.update([i.casefold() for i in ids])
+        self.ids = frozenset(forms)
+        self.lengths = tuple(sorted(set(len(i) for i in self.ids)))
+        if not self.ids or self.lengths[0] < 5 or self.lengths[-1] > 64:
+            raise Malformed("ID table")
+        k = min(5, self.lengths[0])
+        step = max(1, self.lengths[0] - k + 1)
+        self.k, self.step = k, step
         grams = {}
         for x in self.ids:
-            for o in range(5):
-                g = x[o:o + 5]
+            for o in range(step):
+                g = x[o:o + k]
                 grams[g] = grams.get(g, 0) | (2 ** o)
         self.grams = grams
         offs = {}
         for g, mask in grams.items():
             if mask not in offs:
-                offs[mask] = tuple(o for o in range(5) if (mask // (2 ** o)) % 2)
+                offs[mask] = tuple(o for o in range(step) if (mask // (2 ** o)) % 2)
         self.offs = offs
 
     def hits(self, view):
@@ -775,9 +919,10 @@ class IdIndex(object):
         ids = self.ids
         lengths = self.lengths
         offs = self.offs
+        k, step = self.k, self.step
         n = len(view)
-        for j in range(0, n - 4, 5):
-            mask = get(view[j:j + 5])
+        for j in range(0, n - k + 1, step):
+            mask = get(view[j:j + k])
             if mask:
                 for o in offs[mask]:
                     p = j - o
@@ -800,8 +945,8 @@ def id_views(text):
     if low != text:
         views.append(("ci", low))
     if not text.isascii():
-        nf = unicodedata.normalize("NFKC", text)
-        if len(nf) > SCAN_CAP:
+        nf, cut = nfkc_capped(text, SCAN_CAP)
+        if cut:
             raise Malformed("scan view oversize")
         nf = nf.casefold()
         if nf != low:
@@ -864,21 +1009,21 @@ def split_i18n(core_text):
     if a < 0 or b < 0 or b < a or core_text.count(I18N_BEGIN) != 1 or core_text.count(I18N_END) != 1:
         raise Malformed("I18N markers")
     d = strict_json(core_text[a + len(I18N_BEGIN):b].encode("utf-8"))
-    if not isinstance(d, dict):
+    if type(d) is not dict:
         raise Malformed("I18N not an object")
-    for loc, table in d.items():
-        if not isinstance(table, dict) or not all(isinstance(v, str) for v in table.values()):
-            raise Malformed("I18N table " + str(loc))
+    if not _i18n_shape_ok(d):
+        raise Malformed("I18N tables")
     return d
 
 
-_NUM_TABLE = bytes(c if (48 <= c <= 57 or c == 44) else 32 for c in range(256))
+_NUM_TABLE = bytes(c if (48 <= c <= 57 or c == 44 or c == 46) else 32 for c in range(256))
 
 
 def numbers(s):
-    """ASCII digit runs with thousands commas, e.g. '1,000' or '1080'; order-free multiset (C-speed passes)."""
+    """ASCII digit runs with thousands commas and decimal dots, e.g. '1,000', '1080' or '0.85' (a dot or comma
+    only counts between digits, so '0.85' != '85.0'); order-free multiset (C-speed passes)."""
     b = s.encode("ascii", "replace").translate(_NUM_TABLE)
-    return sorted(t for t in (x.strip(b",").decode("ascii") for x in b.split()) if t)
+    return sorted(t for t in (x.strip(b",.").decode("ascii") for x in b.split()) if t)
 
 
 def placeholders(s):
@@ -888,8 +1033,16 @@ def placeholders(s):
         return ["<malformed>"]
 
 
+def _i18n_shape_ok(d):
+    return type(d) is dict and all(
+        type(loc) is str and type(t) is dict and all(type(k) is str and type(v) is str for k, v in t.items())
+        for loc, t in d.items())
+
+
 def i18n_findings(d):
     out = []
+    if not _i18n_shape_ok(d):
+        return [_finding("I18N_PARSE", "locale tables must be objects of strings")], {}
     if sorted(d) != sorted(LOCALES):
         return [_finding("I18N_LOCALES", ",".join(sorted(str(k) for k in d)))], {}
     en = d["en"]
@@ -905,7 +1058,8 @@ def i18n_findings(d):
             continue
         if not (numbers(vals[0]) == numbers(vals[1]) == numbers(vals[2])):
             out.append(_finding("I18N_METRIC_DRIFT", key))
-        if not (placeholders(vals[0]) == placeholders(vals[1]) == placeholders(vals[2])):
+        phs = [placeholders(v) for v in vals]
+        if not (phs[0] == phs[1] == phs[2]) or any("<malformed>" in p for p in phs):
             out.append(_finding("I18N_PLACEHOLDER", key))
         en_tag = "[simulated]" in vals[0]
         for loc, v in zip(LOCALES[1:], vals[1:]):
@@ -929,7 +1083,12 @@ def i18n_findings(d):
 
 
 def zip_facts(zip_bytes, zip_pin):
-    """-> (findings, {name: bytes} of entries without the prefix, facts)."""
+    """-> (findings, {name: bytes} of entries without the prefix, facts).
+
+    Entries are never read with zf.read(): each is streamed through zf.open() and read with a hard cap of
+    ZIP_ENTRY_CAP + 1 bytes, must equal its declared size, and the unpacked total is capped at ZIP_TOTAL_CAP,
+    so a forged-header DEFLATE bomb costs at most one bounded buffer.
+    """
     out = []
     if (len(zip_bytes), sha256(zip_bytes)) != zip_pin:
         out.append(_finding("ZIP_PIN", "%d B sha12 %s" % (len(zip_bytes), sha12(zip_bytes))))
@@ -947,13 +1106,19 @@ def zip_facts(zip_bytes, zip_pin):
             for i in infos:
                 if i.file_size > ZIP_ENTRY_CAP or not i.filename.startswith(ZIP_PREFIX):
                     raise Malformed("entry size or name")
-                b = zf.read(i)
-                if len(b) != i.file_size:
+            if sum(i.file_size for i in infos) > ZIP_TOTAL_CAP:
+                raise Malformed("unpacked total")
+            for i in infos:
+                with zf.open(i) as fp:
+                    b = fp.read(ZIP_ENTRY_CAP + 1)
+                if len(b) > ZIP_ENTRY_CAP or len(b) != i.file_size:
                     raise Malformed("entry size")
                 total += len(b)
+                if total > ZIP_TOTAL_CAP:
+                    raise Malformed("unpacked total")
                 entries[i.filename[len(ZIP_PREFIX):]] = b
     except (zipfile.BadZipFile, zipfile.LargeZipFile, Malformed, ValueError, EOFError, OSError,
-            NotImplementedError, RuntimeError) as e:
+            NotImplementedError, RuntimeError, zlib.error) as e:
         out.append(_finding("ZIP_MALFORMED", type(e).__name__))
         return out, {}, {"bytes": len(zip_bytes), "sha12": sha12(zip_bytes), "unpacked": 0}
     inner = entries.get("SHA256SUMS")
@@ -969,8 +1134,11 @@ def word_count(text):
 
 
 def delta_body(text):
+    """Text between the unique BEGIN and END markers; None unless each marker occurs exactly once, in order."""
+    if text.count(BEGIN) != 1 or text.count(END) != 1:
+        return None
     a, b = text.find(BEGIN), text.find(END)
-    return None if a < 0 or b < a else text[a + len(BEGIN):b]
+    return None if b < a else text[a + len(BEGIN):b]
 
 
 def delta_words(text):
@@ -978,17 +1146,97 @@ def delta_words(text):
     return word_count(text if body is None else body)
 
 
-_SPACE_CODES = ([c for c in range(0x80) if not chr(c).isalnum()]
-                + [0x00A0, 0x00AB, 0x00B7, 0x00BB, 0x2022, 0x2044, 0x2212, 0x2215, 0x3000, 0x3001, 0x3002]
-                + list(range(0x2010, 0x2016)) + list(range(0x2018, 0x2020)) + list(range(0x200B, 0x200E))
-                + [0x00AD, 0x2060, 0xFEFF])
-_SPACE_TABLE = {c: " " for c in _SPACE_CODES}
+_ASCII_FOLD = {c: " " for c in range(0x80) if not chr(c).isalnum()}
+_INVISIBLE_EXTRA = (0x034F,)  # COMBINING GRAPHEME JOINER: category Mn, but renders as nothing
+
+
+def nfkc_capped(text, cap=NFKC_OUT_CAP):
+    """One chunked NFKC pass with an output cap -> (normalised text, truncated?).
+
+    ASCII text is returned as is (NFKC is the identity on ASCII). Otherwise the text is normalised in
+    NFKC_CHUNK-character chunks (a chunk boundary never falls before a combining mark) and the output stops at
+    NFKC_OUT_CAP characters, so a short run of high-expansion characters (U+FDFA expands 18x) cannot make the
+    later scans quadratic or slow.
+    """
+    if text.isascii():
+        return text, False
+    parts = []
+    total = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        j = min(n, i + NFKC_CHUNK)
+        while j < n and unicodedata.combining(text[j]):
+            j += 1
+        chunk = unicodedata.normalize("NFKC", text[i:j])
+        if total + len(chunk) > cap:
+            parts.append(chunk[:cap - total])
+            return "".join(parts), True
+        total += len(chunk)
+        parts.append(chunk)
+        i = j
+    return "".join(parts), False
+
+
+def _fold_table(t):
+    """Translate table for one text: ASCII non-alphanumerics and every Unicode P*/S*/Z*/C* character become a
+    space, format/invisible characters (category Cf, plus U+034F) are deleted."""
+    if t.isascii():
+        return _ASCII_FOLD
+    table = dict(_ASCII_FOLD)
+    for c in set(t):
+        o = ord(c)
+        if o < 0x80:
+            continue
+        cat = unicodedata.category(c)
+        if cat == "Cf" or o in _INVISIBLE_EXTRA:
+            table[o] = ""
+        elif cat[0] in "PSZC":
+            table[o] = " "
+    return table
+
+
+def text_views(text, words=True):
+    """-> (normalised views, word views, raw dot-preserving views, NFKC truncated?) from ONE capped NFKC pass.
+
+    The normalised view is NFKC, casefolded, invisible characters deleted, punctuation, symbols and whitespace
+    folded to single spaces, padded with one space at each end. The word view is the same but keeps '_' inside
+    words, so identifiers such as the JSON key video_link stay one token while 'video-link' or 'video *link*'
+    become two words. The raw view is NFKC, casefolded, invisible characters deleted and whitespace collapsed,
+    keeping dots and dashes (for '.mp4', 'youtu.be', ...). When the text holds invisible characters each view
+    comes twice: once with them deleted (joins 'ti<ZWSP>mers') and once with them as spaces (splits
+    'told<ZWSP>us'). words=False skips the word and raw views.
+    """
+    t, cut = nfkc_capped(text)
+    t = t.casefold()
+    table = _fold_table(t)
+    invisible = [o for o, v in table.items() if v == ""]
+    tables = [table]
+    if invisible:
+        spaced = dict(table)
+        spaced.update(dict.fromkeys(invisible, " "))
+        tables.append(spaced)
+    nvs = tuple(" " + " ".join(t.translate(tb).split()) + " " for tb in tables)
+    if not words:
+        return nvs, (), (), cut
+    raws = tuple(" ".join(t.translate({o: tb[o] for o in invisible}).split()) if invisible else " ".join(t.split())
+                 for tb in tables)
+    wvs = []
+    for tb in tables:
+        tw = dict(tb)
+        del tw[95]
+        wvs.append(" " + " ".join(t.translate(tw).split()) + " ")
+    return nvs, tuple(wvs), raws, cut
+
 
 
 def norm_view(text):
-    """NFKC, casefold, ASCII punctuation and common typographic marks as spaces, runs collapsed."""
-    t = unicodedata.normalize("NFKC", text).casefold().translate(_SPACE_TABLE)
-    return " " + " ".join(t.split()) + " "
+    """NFKC (capped), casefold, invisible characters deleted, punctuation/symbols/whitespace as single spaces."""
+    return text_views(text, False)[0][0]
+
+
+_TESTIMONIAL_NV = tuple((m, None if m.endswith(":") else norm_view(m)) for m in TESTIMONIAL_MARKERS)
+_VIDEO_NV = tuple((m, None if m.startswith(".") or m == "youtu.be" else norm_view(m)) for m in VIDEO_MARKERS)
 
 
 def writeup_findings(blobs, expect_tokens, pins):
@@ -1004,13 +1252,13 @@ def writeup_findings(blobs, expect_tokens, pins):
     for n in (WRITEUP_FILE, MANIFEST_JSON, MANIFEST_MD):
         try:
             texts[n] = blobs[n].decode("utf-8")
-        except (KeyError, UnicodeDecodeError):
+        except (KeyError, UnicodeDecodeError, AttributeError):
             out.append(_finding("WRITEUP_FILE", n))
     w = texts.get(WRITEUP_FILE)
     if w is not None:
         body = delta_body(w)
         if body is None:
-            out.append(_finding("WRITEUP_MARKERS", "delta markers"))
+            out.append(_finding("WRITEUP_MARKERS", "delta markers missing, repeated or out of order"))
             body = w
         words = word_count(body)
         if words > WORD_LIMIT:
@@ -1024,52 +1272,61 @@ def writeup_findings(blobs, expect_tokens, pins):
         if " ".join(D5_FIX.split()) not in " ".join(body.split()):
             out.append(_finding("WRITEUP_D5", "opt-in stopwatch wording missing"))
     for n, t in sorted(texts.items()):
-        nv = norm_view(t)
-        bare = nv.count(" " + D5_BARE + " ")
+        nvs, wvs, raws, cut = text_views(t)
+        if cut:
+            out.append(_finding("WRITEUP_NFKC_EXPANSION", "%s: NFKC output over %d characters" % (n, NFKC_OUT_CAP)))
+        bare = max(nv.count(" " + D5_BARE + " ") for nv in nvs)
         if bare:
             out.append(_finding("WRITEUP_D5", "%s: bare phrase x%d" % (n, bare)))
-        low = " ".join(unicodedata.normalize("NFKC", t).casefold().split())
-        for m in TESTIMONIAL_MARKERS:
-            if m in low:
+        for m, mv in _TESTIMONIAL_NV:
+            if any(m in r for r in raws) or (mv is not None and any(mv in w for w in wvs)):
                 out.append(_finding("WRITEUP_TESTIMONIAL", "%s: %s" % (n, m)))
-        for m in VIDEO_MARKERS:
-            if m in low:
+        for m, mv in _VIDEO_NV:
+            if any(m in r for r in raws) or (mv is not None and any(mv in w for w in wvs)):
                 out.append(_finding("WRITEUP_MP4_LINK", "%s: %s" % (n, m)))
     return out[:MAX_HITS], texts
 
 
+def _ints(d, keys):
+    return type(d) is dict and all(type(d.get(k)) is int for k in keys)
+
+
 def manifest_findings(text, web_facts, zfacts):
+    """Judge manifest JSON checks with exact types (bool and float never pass as int)."""
     out = []
     try:
         m = strict_json(text.encode("utf-8"))
-        if not isinstance(m, dict):
+        if type(m) is not dict:
             raise Malformed("not an object")
-    except Malformed as e:
-        return [_finding("MANIFEST_MALFORMED", str(e))]
+    except (Malformed, UnicodeEncodeError) as e:
+        return [_finding("MANIFEST_MALFORMED", str(e) if isinstance(e, Malformed) else "not utf-8")]
     v = m.get("video")
-    if not isinstance(v, dict) or v.get("status") != HOLD_STATUS or v.get("video_link", 0) is not None:
+    if type(v) is not dict or v.get("status") != HOLD_STATUS or v.get("video_link", 0) is not None:
         out.append(_finding("MANIFEST_MP4_HOLD", "video status/link"))
     n3 = _get(m, "video", "n3")
-    if (not isinstance(n3, dict) or n3.get("cue") != CUE or (n3.get("start_ms"), n3.get("end_ms")) != CUE_BEFORE
-            or n3.get("status") != "N3_OPEN_DEFERRED"):
+    if (not _ints(n3, ("cue", "start_ms", "end_ms")) or n3["cue"] != CUE
+            or (n3["start_ms"], n3["end_ms"]) != CUE_BEFORE or n3.get("status") != "N3_OPEN_DEFERRED"):
         out.append(_finding("MANIFEST_N3", "cue 33 record"))
     z = m.get("shelter_zip")
-    if (not isinstance(z, dict) or z.get("bytes") != zfacts.get("bytes") or z.get("sha12") != zfacts.get("sha12")
-            or z.get("unpacked_bytes") != zfacts.get("unpacked")):
+    if (not _ints(z, ("bytes", "unpacked_bytes")) or type(z.get("sha12")) is not str
+            or z["bytes"] != zfacts.get("bytes") or z["sha12"] != zfacts.get("sha12")
+            or z["unpacked_bytes"] != zfacts.get("unpacked")):
         out.append(_finding("MANIFEST_ZIP", "shelter ZIP facts"))
     lp = m.get("live_page")
-    if not isinstance(lp, dict):
+    if type(lp) is not dict:
         out.append(_finding("MANIFEST_WEB", "live page"))
     else:
         files = lp.get("files")
-        got = [(f.get("name"), f.get("bytes"), f.get("sha12")) for f in files if isinstance(f, dict)] \
-            if isinstance(files, list) else []
-        if got != web_facts["files"]:
+        if (type(files) is not list or not all(
+                type(f) is dict and type(f.get("name")) is str and type(f.get("bytes")) is int
+                and type(f.get("sha12")) is str for f in files)
+                or [(f["name"], f["bytes"], f["sha12"]) for f in files] != web_facts["files"]):
             out.append(_finding("MANIFEST_WEB", "file list"))
-        if lp.get("first_load_bytes") != web_facts["first_load"] or lp.get("full_page_bytes") != web_facts["full"]:
+        if (not _ints(lp, ("first_load_bytes", "full_page_bytes"))
+                or lp["first_load_bytes"] != web_facts["first_load"] or lp["full_page_bytes"] != web_facts["full"]):
             out.append(_finding("MANIFEST_WEB", "first-load or full-page bytes"))
     tf = m.get("train_id_firewall")
-    if not isinstance(tf, dict) or tf.get("hits") != 0:
+    if not _ints(tf, ("hits",)) or tf["hits"] != 0:
         out.append(_finding("MANIFEST_FIREWALL", "train-ID firewall record"))
     return out
 
@@ -1114,9 +1371,8 @@ def trilingual_run(web, zip_bytes, writeup, ids_index, n_ids, pins=None):
     surfaces = []
     for n in sorted(web):
         surfaces.append(("web/" + n, web[n].decode("utf-8", "replace")))
-    for n in ZIP_EXTRA:
-        if n in entries:
-            surfaces.append(("zip/" + n, entries[n].decode("utf-8", "replace")))
+    for n in sorted(entries):  # every ZIP entry, not only the README and checksums
+        surfaces.append(("zip/" + n, entries[n].decode("utf-8", "replace")))
     for n in sorted(texts):
         surfaces.append(("writeup/" + n, texts[n]))
     out.extend(id_findings(ids_index, surfaces))
@@ -1173,6 +1429,8 @@ def emit_blobs(doc, srt_bytes):
 def cmd_emit_cue33_patch(args):
     opts = parse_opts(args, ("--pack-dir", "--out-dir"), ("--train-csv",))
     out_dir = opts["--out-dir"]
+    if "--train-csv" in opts:
+        check_path(opts["--train-csv"], "--train-csv")
     blobs, fs = load_pack(opts["--pack-dir"])
     empty_out_dir(out_dir, "--out-dir")
     findings, doc, srt_bytes = cue33_run(blobs)
@@ -1294,7 +1552,8 @@ def run_cli(argv, out=None, err=None):
     except Refused as e:
         err.write(_ascii_line(e))
         return 2
-    except (Malformed, OSError, MemoryError, RecursionError, ValueError, TypeError, KeyError) as e:
+    except (Malformed, OSError, MemoryError, RecursionError, ArithmeticError, ValueError, TypeError,
+            KeyError) as e:
         err.write(_ascii_line("refused: " + type(e).__name__))
         return 2
     out.write(text)
@@ -1547,6 +1806,22 @@ def run_matrix(fs_dir=None):
         t[QA_NAME] = qab
         t[SUMS_NAME] = sums_bytes({n: b for n, b in t.items() if n != SUMS_NAME})
         pack_case(name, "QA_MALFORMED", t)
+    for name, old, new in (("qa_float_overflow", b"174.5", b"-1e1000"), ("qa_lone_surrogate", b'"honesty"',
+                                                                         b'"\\ud800"')):
+        t = dict(base)
+        t[QA_NAME] = t[QA_NAME].replace(old, new)
+        t[SUMS_NAME] = sums_bytes({n: b for n, b in t.items() if n != SUMS_NAME})
+        pack_case(name, "QA_MALFORMED", t)
+    pack_case("qa_checks_not_list", "QA_MP4_HOLD", syn_pack(qa_edit=qa_set(("checks",), 123)))
+    pack_case("qa_checks_null", "QA_MP4_HOLD", syn_pack(qa_edit=qa_set(("checks",), None)))
+    pack_case("qa_labels_dict", "QA_LABELS", syn_pack(qa_edit=qa_set(("honesty_labels",), dict.fromkeys(LABELS, 1))))
+    pack_case("qa_labels_int", "QA_LABELS", syn_pack(qa_edit=qa_set(("honesty_labels",), 123)))
+    pack_case("qa_cue_count_float", "QA_CUE_COUNT", syn_pack(qa_edit=qa_set(("srt", "cues"), 35.0)))
+    pack_case("srt_control_byte", "SRT_FORMAT", syn_pack(srt_bytes=srt.replace(b"runs.", b"ru\x1bns.")))
+    pack_case("srt_nul_byte", "SRT_FORMAT", syn_pack(srt_bytes=srt.replace(b"runs.", b"ru\x00ns.")))
+    c = syn_cues()
+    c[31] = (32, c[31][1], c[31][2], ("Two words",))
+    pack_case("plan_min_words_infeasible", "PLAN_INFEASIBLE", syn_pack(cues=c))
 
     # ---- patch validation on the synthetic plan
     cues = syn_cues()
@@ -1592,6 +1867,10 @@ def run_matrix(fs_dir=None):
     except Malformed as e:
         add("plan_not_contiguous", "PLAN_NOT_CONTIGUOUS", [str(e)])
     add("patch_roundtrip_go", "GO", [] if parse_srt(format_srt(patched)) == patched else ["PATCH_ROUNDTRIP"])
+    p = list(cues)
+    p[31] = (32, 163500, 168000, cues[31][3])
+    p[32] = (33, 168000, 169000, cues[32][3])
+    add("patch_orphan_one_word", "PATCH_ORPHAN", _codes(patch_findings(cues, p, window)))
     f, doc, srt_b = cue33_run(base, pin)
     files1 = emit_blobs(doc, srt_b)
     files2 = emit_blobs(cue33_run(base, pin)[1], cue33_run(base, pin)[2])
@@ -1649,6 +1928,16 @@ def run_matrix(fs_dir=None):
             ("i18n_stopwatch_dropped", "I18N_KEYS", popv("ms", "timer_stop")),
             ("i18n_locale_missing", "I18N_LOCALES", lambda t: t.pop("zh"))):
         tri(name, expect, *i18n_edit(fn))
+
+    def all3(key, en, ms, zh):
+        def edit(t):
+            t["en"][key], t["ms"][key], t["zh"][key] = en, ms, zh
+        return edit
+
+    for name, expect, fn in (
+            ("i18n_decimal_order", "I18N_METRIC_DRIFT", all3("title", "AUC 0.85", "AUC 85.0", "AUC 0.85")),
+            ("i18n_placeholder_malformed_all", "I18N_PLACEHOLDER", all3("title", "{", "{", "{"))):
+        tri(name, expect, *i18n_edit(fn))
     w2 = dict(web)
     w2["core.js"] = w2["core.js"].replace(I18N_END.encode("ascii"), b"")
     z2 = syn_zip(w2)
@@ -1664,6 +1953,9 @@ def run_matrix(fs_dir=None):
     z2 = syn_zip(web, extra={"README_SHELTER.txt": b"changed after sealing\n"})
     tri("zip_inner_sums_mismatch", "ZIP_SUMS_MISMATCH", web, z2, syn_writeup(web, z2, n_ids))
     tri("zip_garbage", "ZIP_MALFORMED", web, b"PK\x03\x04garbage" * 10, None)
+    tri("zip_forged_bomb", "ZIP_ENTRIES", web, forged_zip_bomb(1024 * 1024), None)
+    z2 = syn_zip(web, override={"index.html": web["index.html"] + leak.encode("ascii") + b"\n"})
+    tri("train_id_leak_zip_index", "TRAIN_ID", web, z2, syn_writeup(web, z2, n_ids))
     first = sum(len(web[n]) for n in FIRST_LOAD)
 
     def wcase(name, expect, body_edit=None, manifest_edit=None, blobs_edit=None):
@@ -1698,6 +1990,25 @@ def run_matrix(fs_dir=None):
           manifest_edit=lambda m: m["live_page"].__setitem__("first_load_bytes", 1))
     wcase("manifest_firewall_hits", "MANIFEST_FIREWALL",
           manifest_edit=lambda m: m["train_id_firewall"].__setitem__("hits", 1))
+    wcase("manifest_firewall_bool", "MANIFEST_FIREWALL",
+          manifest_edit=lambda m: m["train_id_firewall"].__setitem__("hits", False))
+    wcase("manifest_firewall_float", "MANIFEST_FIREWALL",
+          manifest_edit=lambda m: m["train_id_firewall"].__setitem__("hits", 0.0))
+    wcase("manifest_n3_float_cue", "MANIFEST_N3", manifest_edit=lambda m: m["video"]["n3"].__setitem__("cue", 33.0))
+    wcase("manifest_zip_float_bytes", "MANIFEST_ZIP",
+          manifest_edit=lambda m: m["shelter_zip"].__setitem__("bytes", float(m["shelter_zip"]["bytes"])))
+    wcase("manifest_files_junk", "MANIFEST_WEB", manifest_edit=lambda m: m["live_page"]["files"].append("junk"))
+    wcase("writeup_d5_zwsp", "WRITEUP_D5", lambda b: b + "\nAlso no ti\u200bmers here.\n")
+    wcase("writeup_d5_soft_hyphen", "WRITEUP_D5", lambda b: b + "\nAlso no t\u00adimers here.\n")
+    wcase("writeup_d5_katakana_dot", "WRITEUP_D5", lambda b: b + "\nAlso no\u30fbtimers here.\n")
+    wcase("writeup_d5_cgj", "WRITEUP_D5", lambda b: b + "\nAlso no\u034f timers here.\n")
+    wcase("writeup_testimonial_markdown", "WRITEUP_TESTIMONIAL", lambda b: b + "\nA *volunteer* said so.\n")
+    wcase("writeup_testimonial_zwsp", "WRITEUP_TESTIMONIAL", lambda b: b + "\nThey told\u200bus.\n")
+    wcase("writeup_testimonial_nb_hyphen", "WRITEUP_TESTIMONIAL", lambda b: b + "\nA game\u2011changer.\n")
+    wcase("writeup_video_link_dashed", "WRITEUP_MP4_LINK", lambda b: b + "\nSee the video\u2011link.\n")
+    wcase("writeup_video_markdown", "WRITEUP_MP4_LINK", lambda b: b + "\nPlease watch the *video*.\n")
+    wcase("writeup_double_end_marker", "WRITEUP_MARKERS", lambda b: b + END + "\n" + "word " * 2000 + "\n")
+    wcase("writeup_nfkc_expansion", "WRITEUP_NFKC_EXPANSION", lambda b: b + "\ufdfa" * 8000 + "\n")
 
     def reseal_break(u):
         u[MANIFEST_MD] = u[MANIFEST_MD] + b"extra\n"
@@ -1798,6 +2109,19 @@ def fs_matrix(fs_dir):
             add("fs_read_dir_as_file", refused(lambda: read_file(sub + "/d", FILE_CAP, "--x")))
         finally:
             os.rmdir(sub + "/d")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(sub + "/fifo")
+            try:
+                add("fs_fifo_no_hang", refused(lambda: read_file(sub + "/fifo", FILE_CAP, "--x")))
+            finally:
+                os.unlink(sub + "/fifo")
+        write_new(sub + "/one", b"x")
+        os.link(sub + "/one", sub + "/two")
+        try:
+            add("fs_hard_link", refused(lambda: read_file(sub + "/one", FILE_CAP, "--x")))
+        finally:
+            os.unlink(sub + "/two")
+            os.unlink(sub + "/one")
     finally:
         os.rmdir(sub)
     return rows
@@ -1859,6 +2183,43 @@ def _full_cap_srt(size):
     return data
 
 
+def forged_zip_bomb(unpacked=16 * 1024 * 1024, claimed=10):
+    """A small single-entry ZIP whose headers claim `claimed` bytes (CRC of `claimed` zero bytes) while its raw
+    DEFLATE stream inflates to `unpacked` zero bytes; built in 64 KiB pieces."""
+    co = zlib.compressobj(9, zlib.DEFLATED, -15)
+    piece = bytes(65536)
+    parts = [co.compress(piece) for _ in range(unpacked // 65536)]
+    parts.append(co.flush())
+    data = b"".join(parts)
+    name = (ZIP_PREFIX + "index.html").encode("ascii")
+    crc = zlib.crc32(bytes(claimed))
+    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 8, 0, 0x21, crc, len(data), claimed, len(name), 0) + name
+    central = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 8, 0, 0x21, crc, len(data), claimed,
+                          len(name), 0, 0, 0, 0, 0, 0) + name
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(central), len(local) + len(data), 0)
+    return local + data + central + eocd
+
+
+def binary_dag(depth, kind):
+    """depth levels of {"a": x, "b": x} (or [x, x]) sharing one child: 2**depth nodes once expanded."""
+    x = {} if kind == "dict" else []
+    for _ in range(depth):
+        x = {"a": x, "b": x} if kind == "dict" else [x, x]
+    return x
+
+
+def list_chain(depth):
+    x = []
+    for _ in range(depth):
+        x = [x]
+    return x
+
+
+def json_wave(depth, size):
+    unit = b"[" * (depth - 1) + b"]" * (depth - 1)
+    return b"[" + b",".join([unit] * ((size - 2) // (len(unit) + 1))) + b"]"
+
+
 def redos_probes():
     ids = syn_ids()
     index = IdIndex(ids)
@@ -1905,8 +2266,34 @@ def redos_probes():
         ("i18n_split_256k", split_i18n, I18N_BEGIN + "{" + '"en":{"a":"b"},' * 0 + '"x":"' + "y" * k256 + '"}'
          + I18N_END),
         ("i18n_missing_end_256k", split_i18n, I18N_BEGIN + "z" * k256),
+        # Delta-1 probes (R0 I-2): forged ZIP bomb, shared-node DAGs, deep chain, depth-50/64 JSON waves, U+FDFA
+        ("zip_forged_bomb_16m", lambda z: zip_facts(z, (0, "")), forged_zip_bomb()),
+        ("dag_dict_d17_dumps", dumps, binary_dag(17, "dict")),
+        ("dag_list_d25_dumps", dumps, binary_dag(25, "list")),
+        ("dag_dict_d25_plan_doc", plan_doc_findings, binary_dag(25, "dict")),
+        ("chain_list_d2000_dumps", dumps, list_chain(2000)),
+        ("json_depth50_wave_256k", strict_json, json_wave(50, k256)),
+        ("json_depth64_wave_256k", strict_json, json_wave(64, k256)),
+        ("nfkc_fdfa_normview_64k", norm_view, "\ufdfa" * (k64 // 3)),
+        ("nfkc_fdfa_normview_128k", norm_view, "\ufdfa" * (k128 // 3)),
+        ("nfkc_fdfa_writeup_64k", lambda t: writeup_findings({WRITEUP_FILE: t.encode("utf-8")}, CAP_TOKENS, None),
+         "\ufdfa" * (k64 // 3)),
+        ("nfkc_fdfa_idviews_64k", lambda t: id_findings(index, [("x", t)]), "\ufdfa" * (k64 // 3)),
+        ("nfkc_fdfa_idviews_128k", lambda t: id_findings(index, [("x", t)]), "\ufdfa" * (k128 // 3)),
+        ("nfkc_distinct_cjk_128k", norm_view, "".join(chr(0x4E00 + i % 0x5200) for i in range(k128 // 3))),
+        ("md_writeup_zwsp_64k", lambda t: writeup_findings({WRITEUP_FILE: t.encode("utf-8")}, CAP_TOKENS, None),
+         "no ti\u200bmers " * (k64 // 16)),
     ]
     return probes
+
+
+def probe_bytes(arg):
+    """Input size of a probe: bytes length, UTF-8 length of a str, 0 for an object graph (DAG or chain)."""
+    if type(arg) is str:
+        return len(arg.encode("utf-8"))
+    if type(arg) is bytes:
+        return len(arg)
+    return 0
 
 
 def run_redos():
@@ -1916,7 +2303,7 @@ def run_redos():
         run()  # warm-up
         a = _median_ms(run, True)
         b = _median_ms(run, False)
-        rows.append({"name": name, "bytes": len(arg), "ms": round(max(a, b), 3)})
+        rows.append({"name": name, "bytes": probe_bytes(arg), "ms": round(max(a, b), 3)})
     return rows
 
 
