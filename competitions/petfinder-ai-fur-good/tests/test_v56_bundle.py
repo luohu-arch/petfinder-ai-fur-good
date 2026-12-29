@@ -5,7 +5,8 @@ gate is exercised on the real tree and on in-memory mutations: timer injection, 
 model slice tamper, overflow-x: hidden, a 360px width, a missing i18n key, allowlist drift and a train-ID leak.
 Delta1Tests replays every proof of concept of the Round-0 blind review (I-1..I-4, N-2, N-3); Delta2Tests replays
 every proof of concept of the Delta-1 blind review (D1-I-1..D1-I-4, D1-N-1, D1-N-2); Delta3Tests replays every
-proof of concept of the Delta-2 blind review (D2-I-1..D2-I-4, D2-N-1, D2-N-2).
+proof of concept of the Delta-2 blind review (D2-I-1..D2-I-4, D2-N-1, D2-N-2); Delta4Tests and Delta5Tests replay
+those of the Delta-3 and Delta-4 blind reviews (D3-I-1..D3-I-3, D3-N-1/2; D4-I-1..D4-I-3, D4-N-2).
 Train IDs are synthetic ('qz' prefix, never hex), so no real ID appears here. Temporary files go under the real
 path of the system temporary directory and are removed by the tests.
 """
@@ -1001,6 +1002,170 @@ class Delta4Tests(unittest.TestCase):
         cases = W.bench_cases()
         for name in ("v56_ident_this", "v56_ident_self_exact", "v56_global_delete", "v56_head_title",
                      "v56_css_value_bound", "v56_css_px_over_units4"):
+            with self.subTest(case=name):
+                self.assertIn(name, cases)
+                self.assertGreaterEqual(len(cases[name][1]), V.KIB72)
+
+
+MINMAX_POCS = ("grid-template-columns: minmax(336px, calc(0px - 336px)) 336px;",
+               "grid-template-columns: minmax(100%, calc(0% - 100%)) 100%;",
+               "grid-template-columns: minmax(calc(0px - 336px), 336px) 336px;",
+               "grid-template-columns: minmax(336px, calc(0px - 336px)) minmax(336px, calc(0px - 336px)) 336px;",
+               "grid-template-columns: minmax(336px, calc(-336px)) 336px;",
+               "grid-template-columns: minmax(100%, calc(-100%)) 100%;",
+               "grid-template-columns: repeat(auto-fit, minmax(336px, calc(0px - 336px))) 336px;",
+               "grid-template-columns: repeat(auto-fit, calc(0px - 336px) 336px 336px);")
+# D4-I-2: one i18n "this <word>" string loses its this, and a this/*\n*/<word> (ASI: "this;" then "<word>;")
+# keeps the stripped-view counts.
+THIS_ASI_POCS = (("Photo loaded on this device.", "Photo loaded on the device.", "device"),
+                 ("through this page.", "through the page.", "page"),
+                 ("in this browser.", "in the browser.", "browser"))
+GLOBAL_WRITE_POCS = ("for (Object.freeze of [function () {}]) {}", "for (Object.freeze in { a: 1 }) {}",
+                     "for (Array.isArray of [function () {}]) {}", "Object.freeze.x = 1;")
+
+
+def this_asi(old, new, word):
+    """core.js with one prose this removed from the I18N block and a this/*newline*/word statement added."""
+    d = js_with("core.js", old, new)
+    extra = "var " + word + " = 1;\n  var _g = this/*\n*/" + word + ";\n  " + ALIAS_TAIL[2:]
+    d["core.js"] = d["core.js"].replace(ANCHOR["core.js"], extra + "\n  " + ANCHOR["core.js"], 1)
+    return d
+
+
+class Delta5Tests(unittest.TestCase):
+    """Regressions for every Delta-4 blind review proof of concept (D4-I-1..I-3) and the nit D4-N-2."""
+
+    # D4-I-1: a subtraction inside minmax()/repeat() cancelled a later track.
+    def test_d5_i1_minmax_repeat_cancellation(self):
+        for d in MINMAX_POCS:
+            with self.subTest(decl=d):
+                errs, wide = W.check_css(TXT["app.css"] + ".x {\n  " + d + "\n}\n")
+                self.assertIn("width_over_limit", errs)
+                self.assertTrue(wide)
+                self.assertIn("negative_bound_arg", W.css_value_errors("grid-template-columns", d.split(": ")[1]))
+
+    def test_d5_i1_bound_funcs_and_clean_values(self):
+        for f in ("minmax", "repeat", "fit-content"):
+            with self.subTest(func=f):
+                self.assertIn(f, W.CSS_BOUND_FUNCS)
+        self.assertIn("negative_bound_arg", W.css_value_errors("width", "fit-content(calc(0px - 9px))"))
+        for prop, d in (("width", "calc(100% - 10px)"),
+                        ("grid-template-columns", "repeat(auto-fit, minmax(min(100%, 300px), 1fr))"),
+                        ("grid-template-columns", "minmax(0, 1fr)"),
+                        ("grid-template-columns", "repeat(auto-fill, 1fr)")):
+            with self.subTest(value=d):
+                self.assertEqual(W.css_value_errors(prop, d), [])
+        self.assertEqual(W.check_css(TXT["app.css"] + ".x {\n  width: calc(100% - 10px);\n}\n")[0], [])
+
+    def test_d5_i1_full_gate_no_go(self):
+        for d in MINMAX_POCS:
+            with self.subTest(decl=d):
+                ok, out = evaluate(new=web_mutated("app.css", "body {", "body {\n  " + d))
+                self.assertFalse(ok)
+                self.assertFalse(out["gates"]["G6_css_360px_44px"])
+                self.assertTrue(out["gates"]["G3_manifest"])
+
+    # D4-I-2: this/*\n*/word (an ASI statement break that a stripped comment hides) and this outside I18N.
+    def test_d5_i2_this_comment_asi(self):
+        for old, new, word in THIS_ASI_POCS:
+            with self.subTest(word=word):
+                d = this_asi(old, new, word)
+                for v in W.case_code_views(d["core.js"]):
+                    self.assertEqual(W.this_uses(v), (W.THIS_USES["core.js"], 0))
+                self.assertNotEqual(W.this_uses(d["core.js"]), (W.THIS_USES["core.js"], 0))
+                self.assertIn("this_core.js", W.check_lazy(d))
+
+    def test_d5_i2_this_outside_i18n_comment_escape(self):
+        old = "Photo loaded on this device."
+        for extra in ('var s = "on this device";', "/" + "/ on this device", "/* on this device */"):
+            with self.subTest(extra=extra):
+                d = js_with("core.js", old, "Photo loaded on the device.")
+                d["core.js"] = d["core.js"].replace(ANCHOR["core.js"], extra + "\n  " + ANCHOR["core.js"], 1)
+                self.assertFalse(W.this_in_i18n("core.js", d["core.js"]))
+                self.assertIn("this_core.js", W.check_lazy(d))
+        d = js_with("core.js", old, "Photo loaded on \\u0074his device.")
+        self.assertFalse(W.this_in_i18n("core.js", d["core.js"]))
+        self.assertIn("this_core.js", W.check_lazy(d))
+        for bad in (JS["core.js"].replace("/*I18N-END*/", "", 1),
+                    JS["core.js"].replace("/*I18N-BEGIN*/", "/*I18N-BEGIN*//*I18N-BEGIN*/", 1),
+                    "/*I18N-END*/" + JS["core.js"].replace("/*I18N-BEGIN*/", "", 1).replace("/*I18N-END*/", "", 1)
+                    + "/*I18N-BEGIN*/"):
+            with self.subTest(marker=bad[:40]):
+                self.assertFalse(W.this_in_i18n("core.js", bad))
+
+    def test_d5_i2_full_gate_no_go(self):
+        for old, new, word in THIS_ASI_POCS:
+            with self.subTest(word=word):
+                d = this_asi(old, new, word)
+                ok, out = evaluate(new=web_mutated("core.js", JS["core.js"], d["core.js"]))
+                self.assertFalse(ok)
+                self.assertFalse(out["gates"]["G8_lazy_loader"])
+                self.assertTrue(out["gates"]["G3_manifest"])
+
+    # D4-I-3: for-of / for-in targets and chained writes on Object.x / Array.x, comment-split members.
+    def test_d5_i3_global_member_writes(self):
+        for name in W.JS_SCANNED:
+            for extra in GLOBAL_WRITE_POCS:
+                with self.subTest(name=name, extra=extra):
+                    self.assertIn("global_shadow_" + name, W.check_lazy(js_insert(name, extra)))
+        for extra in ("Object.a.b += 1;", "Array.from.x++;", "Object.keys &&= 1;", "for (Object.x.y of z) {}"):
+            with self.subTest(extra=extra):
+                self.assertIsNotNone(W._GLOBAL_WRITE_RE.search(extra))
+                self.assertIn("global_shadow_core.js", W.check_lazy(js_insert("core.js", extra)))
+        for ok_text in ("Object.freeze(LAZY);", "Object.prototype.hasOwnProperty.call(obj, key)",
+                        "!Array.isArray(m.trees) || x", "Object.offset(1)", "Array.index(1)"):
+            with self.subTest(ok_text=ok_text):
+                self.assertIsNone(W._GLOBAL_WRITE_RE.search(ok_text))
+
+    def test_d5_i3_comment_split_and_extra_use(self):
+        d = js_with("core.js", "Object.freeze(LAZY);", "Object/* x */.freeze(LAZY);")
+        self.assertIn("global_shadow_core.js", W.check_lazy(d))
+        d = js_with("triage.js", "Array.isArray(m.features)", "Array\\u002eisArray(m.features)")
+        self.assertIn("global_shadow_triage.js", W.check_lazy(d))
+        for name, extra in (("core.js", "Array.isArray(m.x);"), ("extras.js", "Object.keys(x);"),
+                            ("triage.js", "Object.freeze(LAZY);"), ("core.js", "Object.freeze(LAZY);")):
+            with self.subTest(name=name, extra=extra):
+                self.assertIn("global_shadow_" + name, W.check_lazy(js_insert(name, extra)))
+
+    def test_d5_i3_full_gate_no_go(self):
+        for name in W.JS_SCANNED:
+            for extra in GLOBAL_WRITE_POCS:
+                with self.subTest(name=name, extra=extra):
+                    ok, out = evaluate(new=web_mutated(name, ANCHOR[name], extra + "\n  " + ANCHOR[name]))
+                    self.assertFalse(ok)
+                    self.assertFalse(out["gates"]["G8_lazy_loader"])
+                    self.assertTrue(out["gates"]["G3_manifest"])
+
+    # D4-N-2: a white-space padded stray </script > before the CSP.
+    def test_d5_n2_padded_script_end(self):
+        for tag in ("</script >", "</script\n>", "</script\t>", "</SCRIPT  >"):
+            with self.subTest(tag=tag):
+                html = TXT["index.html"].replace(CSP_LINE, tag + "\n" + CSP_LINE, 1)
+                self.assertIn("head_script", W.head_errors(html, CSP_LINE[:-1]))
+        ok, out = evaluate(new=web_mutated("index.html", CSP_LINE, "</script >\n" + CSP_LINE))
+        self.assertFalse(ok)
+        self.assertFalse(out["gates"]["G5_html_csp"])
+
+    def test_d5_real_pins_clean(self):
+        for n in W.JS_SCANNED:
+            views = [JS[n], M.decoded_view(JS[n])] + W.case_code_views(JS[n])
+            with self.subTest(name=n):
+                self.assertTrue(W.this_in_i18n(n, JS[n]))
+                for v in views:
+                    self.assertEqual(W.this_uses(v), (W.THIS_USES[n], 0))
+                    self.assertEqual(W.ident_uses(v, W._OBJECT_ID_RE, tuple(W.OBJECT_USES[n])),
+                                     (W.OBJECT_USES[n], 0))
+                    self.assertEqual(W.ident_uses(v, W._ARRAY_ID_RE, tuple(W.ARRAY_USES[n])), (W.ARRAY_USES[n], 0))
+                    self.assertIsNone(W._GLOBAL_WRITE_RE.search(v))
+        self.assertEqual([sum(W.OBJECT_USES[n].values()) + sum(W.ARRAY_USES[n].values()) for n in W.JS_SCANNED],
+                         [2, 4, 0])
+        self.assertEqual(W.check_lazy(JS), [])
+        self.assertEqual(W.head_errors(TXT["index.html"], CSP_LINE[:-1]), [])
+
+    def test_d5_bench_registry(self):
+        cases = W.bench_cases()
+        for name in ("v56_css_value_minmax", "v56_global_write_chain", "v56_ident_object_array", "v56_this_i18n",
+                     "v56_head_script_end"):
             with self.subTest(case=name):
                 self.assertIn(name, cases)
                 self.assertGreaterEqual(len(cases[name][1]), V.KIB72)

@@ -19,17 +19,18 @@ the v5.6 gates only (contract: docs/v56_ux_contract.md, from the frozen Item 673
   core.js load on first load; noscript block; the 14 contract element IDs; allowed tags only; no inline
   handler, style or comment; <html>, <head>, </head>, <body>, </body>, </html> once each (any case), in the order
   <html> < <head> < CSP < style sheet < script < </head> < <body> < </body> < </html>, only meta, title, link
-  and script tags and no stray text inside the head, no "<" in the title body (RCDATA) and one </script>.
+  and script tags and no stray text inside the head, no "<" in the title body (RCDATA) and one </script (any
+  white space or text before its ">").
 - G6 CSS (no CSS comment at all; every check on the comment-stripped sheet): 44 px touch targets that no later
   min-width/min-height (other than .panel min-width 0), zoom, transform, scale or all overrides; min(100%,
   300px) grid, <= 400 px single column, max-width/box-sizing and overflow-wrap rules; width-like properties use
   px <= 336, % <= 100, fr or 0 only (min/max/clamp/calc allowed); no other horizontal length over 336 px in any
   unit; no custom property or var(); no overflow(-x|-inline): hidden or clip. Width values: no "+" or "/", no
   double negation ("--", "-(" or "-" before a function), no negative or subtracted number anywhere inside
-  min/max/clamp, balanced parentheses, at most one min()/clamp() call and no counted length beside it, fixed
-  px sum <= 336 and percent sum <= 100 outside min()/clamp() (each top-level track clamped at 0); other values:
-  no math function, no overlong digit/exponent run, sum of lengths <= 336 px (vh/dvh/cq*, sv*/lv*/dv*, r* font
-  units and % included); no display: inline, contents, run-in or ruby*.
+  min/max/clamp/minmax/repeat/fit-content, balanced parentheses, at most one min()/clamp() call and no counted
+  length beside it, fixed px sum <= 336 and percent sum <= 100 outside min()/clamp() (each top-level track
+  clamped at 0); other values: no math function, no overlong digit/exponent run, sum of lengths <= 336 px
+  (vh/dvh/cq*, sv*/lv*/dv*, r* font units and % included); no display: inline, contents, run-in or ruby*.
 - G7 network, sinks and timers: 0 external URLs, hosts, network/storage APIs, banned APIs, DOM/eval sinks
   and ABSOLUTE ZERO timer names (setTimeout, setInterval, requestIdleCallback, setImmediate,
   requestAnimationFrame) on every view of index.html, app.css, core.js, triage.js and extras.js; model_v51.js
@@ -40,8 +41,10 @@ the v5.6 gates only (contract: docs/v56_ux_contract.md, from the frozen Item 673
   comment-stripped): no other src assignment, no "src" key or setAttribute, no aliased or bracket createElement
   in core.js; triage.js and extras.js hold no "script", no "src" and only literal, allowlisted element tags.
   Every use of document and of self continues with a pinned text (exact counts per file; no method on self),
-  this occurs only in three core.js prose strings, parent and top never occur, Object/Array are read-only
-  (Object.x and Array.x only called or read further, never deleted), extras.js cell is its declaration plus
+  this occurs only in three core.js prose strings inside the I18N block (raw, decoded and comment-stripped
+  views alike), parent and top never occur, every Object and Array use continues with a pinned text (exact
+  counts per file on the raw, decoded and comment-stripped views; never deleted, assigned, chained into a write
+  or used as a for-of/for-in target), extras.js cell is its declaration plus
   literal-tag calls, and join/defineProperty/prototype writes and global aliases are refused.
 - G9 hand-off (wiring checked on comment-stripped code): STEPS lists <= 4 required actions (3), each wired to
   a real control; the 12 synthetic listings SIM-0001..SIM-0012 (typed fields, plus TYPED-1), the in-memory
@@ -175,7 +178,9 @@ CSS_SHORTHAND_X2 = frozenset(("margin", "padding", "margin-inline", "padding-inl
 CSS_DISPLAY_BAD = frozenset(("inline", "contents", "run-in", "ruby", "ruby-base", "ruby-text"))
 CSS_SUM_EXCLUDED = frozenset(("min", "clamp"))
 CSS_MATH_FUNCS = frozenset(("calc", "max"))
-CSS_BOUND_FUNCS = frozenset(("min", "max", "clamp"))
+# No negative or subtracted number anywhere inside these (a minmax(336px, calc(0px - 336px)) track is a fixed
+# 336 px column per CSS Grid 7.2.1, and a subtraction inside repeat() would cancel a later track).
+CSS_BOUND_FUNCS = frozenset(("min", "max", "clamp", "minmax", "repeat", "fit-content"))
 CSS_MAX_VALUE = 160
 MIN_TOUCH_PX = 44
 _CSS_BRACE_RE = re.compile(r"[{}]")
@@ -245,7 +250,18 @@ _GLOBAL_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])(?:Object|Array)(?![A-Za-z0-9_$])
 # used as a destructuring target; no ++/-- before Object/Array either.
 _GLOBAL_WRITE_RE = re.compile(r"(?<![A-Za-z0-9_$])(?:Object|Array)\s*\.\s*[A-Za-z_$][A-Za-z0-9_$]*\s*"
                               r"(?![\s(.A-Za-z0-9_$])|(?:\+\+|--)\s*(?:Object|Array)(?![A-Za-z0-9_$])"
-                              r"|(?<![A-Za-z0-9_$])delete\s+(?:Object|Array)(?![A-Za-z0-9_$])")
+                              r"|(?<![A-Za-z0-9_$])delete\s+(?:Object|Array)(?![A-Za-z0-9_$])"
+                              r"|(?<![A-Za-z0-9_$])(?:Object|Array)(?:\s{0,8}\.\s{0,8}[A-Za-z_$][A-Za-z0-9_$]{0,63}"
+                              r"(?![A-Za-z0-9_$])){1,8}\s{0,8}(?:(?:of|in)(?![A-Za-z0-9_$])|=(?!=)|[-+*/%&|^]="
+                              r"|\*\*=|<<=|>>>?=|&&=|\|\|=|\?\?=|\+\+|--)")
+# ... and on top of that every use of Object / Array (raw, decoded and comment-stripped views) continues with
+# one of these pinned texts (squeezed), exactly this many times per file: a for-of / for-in target, a chained
+# write (Object.freeze.x = 1), delete, a comment between the name and its member or any new syntax fails.
+_OBJECT_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])Object(?![A-Za-z0-9_$])")
+_ARRAY_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])Array(?![A-Za-z0-9_$])")
+OBJECT_USES = {"core.js": {".freeze(LAZY);": 1, ".prototype.hasOwnProperty.call(obj,key)": 1},
+               "triage.js": {".prototype.hasOwnProperty.call(obj,key)": 1}, "extras.js": {}}
+ARRAY_USES = {"core.js": {}, "triage.js": {".isArray(m.": 3}, "extras.js": {}}
 # Every use of the global self must continue with one of these, exactly this many times per file (squeezed, as
 # DOC_USES): no other V56_ name, no method defined on self (a call self.f() would bind this to the global
 # object); parent and top never occur.
@@ -260,7 +276,11 @@ SELF_USES = {"core.js": {".V56_TRIAGE;": 1, ".V56_TRIAGE&&": 1, ".V56_TRIAGE.ren
 # page" and "this browser" (one space, raw text, so no ASI line break), exactly this many times; 0 elsewhere.
 _THIS_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])this(?![A-Za-z0-9_$])")
 _THIS_PROSE_RE = re.compile(r" (device|page|browser)(?![A-Za-z0-9_$])")
+# Checked on the raw and decoded text too (a stripped /*\n*/ comment between this and the word would end the
+# statement by ASI), and in core.js every match lies inside the strict-JSON /*I18N-BEGIN*/../*I18N-END*/ block,
+# inside its string literals (the raw count there equals the count over its parsed strings).
 THIS_USES = {"core.js": {"device": 5, "page": 2, "browser": 1}, "triage.js": {}, "extras.js": {}}
+I18N_MARKS = ("/*I18N-BEGIN*/", "/*I18N-END*/")
 _PARENT_TOP_RE = re.compile(r"(?<![A-Za-z0-9_$])(?:parent|top)(?![A-Za-z0-9_$])")
 # extras.js: the identifier cell is its declaration plus direct literal-tag calls only (no alias, no .call).
 _CELL_ID_RE = re.compile(r"(?<![A-Za-z0-9_$])cell(?![A-Za-z0-9_$])")
@@ -459,7 +479,7 @@ def css_value_errors(prop, value):
     # Signed sums of the fixed px lengths and of the percentages outside min()/clamp(); a "-" operator only
     # subtracts inside calc()/max() (anywhere else a length counts with its absolute value). A bare "(" frame
     # takes the name of the function around it. math_depth / excl_depth count the open calc|max and min|clamp
-    # frames, so no per-number scan of the stack is needed. bound_depth counts the open min|max|clamp frames: no
+    # frames, so no per-number scan of the stack is needed. bound_depth counts the open CSS_BOUND_FUNCS frames: no
     # negative or subtracted number anywhere inside them (also inside a nested calc). Each top-level track (a
     # number, or a function call up to its closing ")") adds its px and percent parts clamped at 0, so a negative
     # track cannot cancel another one; saw_unbounded records any counted px/percent length beside min()/clamp().
@@ -726,7 +746,7 @@ def head_errors(html, csp_line):
             or not (h0 < html.index(csp_line) < html.index(LINK_TAG) < html.index(SCRIPT_TAG) < h1 < b0 < b1):
         return ["head_order"]
     errs = []
-    if low.count("</script>") != 1:
+    if low.count("</script") != 1:
         errs.append("head_script")
     if any(mm.group(2).lower() not in HEAD_TAGS for mm in M._TAG_RE.finditer(html[:h1])) or \
             any(mm.group(2).lower() not in HEAD_INNER_TAGS for mm in M._TAG_RE.finditer(html, h0 + len("<head>"), h1)):
@@ -867,6 +887,44 @@ def this_uses(v):
     return counts, bad
 
 
+def _json_strings(d, out):
+    """Every string key and value of the parsed JSON d, appended to out (iterative, no recursion limit)."""
+    todo = [d]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, str):
+            out.append(x)
+        elif isinstance(x, dict):
+            out.extend(k for k in x if isinstance(k, str))
+            todo.extend(x.values())
+        elif isinstance(x, list):
+            todo.extend(x)
+    return out
+
+
+def this_in_i18n(n, text):
+    """core.js: unique I18N markers (begin before end), no keyword this outside that slice, the slice is strict
+    JSON and its raw this count equals the count over its parsed strings (so every this sits inside a string
+    literal and none is escaped). Other files hold no this at all (checked by this_uses)."""
+    if n != "core.js":
+        return True
+    b, e = I18N_MARKS
+    if text.count(b) != 1 or text.count(e) != 1:
+        return False
+    i, j = text.index(b) + len(b), text.index(e)
+    if j <= i:
+        return False
+    inner = text[i:j]
+    total = len(_THIS_ID_RE.findall(text))
+    raw_in = len(_THIS_ID_RE.findall(inner))
+    try:
+        d = M.strict_json(inner)
+    except (ValueError, RecursionError):
+        return False
+    strs = _json_strings(d, [])
+    return total == raw_in == sum(len(_THIS_ID_RE.findall(s)) for s in strs)
+
+
 def cell_uses_ok(v):
     """extras.js: the identifier cell is exactly its declaration plus direct calls with a safe literal tag."""
     calls = _CELL_CALL_RE.findall(v)
@@ -876,7 +934,8 @@ def cell_uses_ok(v):
 
 def js_use_errors(n, text):
     """Errors for the identifier pins of one JS file on its case-preserving comment-stripped and decoded views
-    (document continuations, Object/Array read-only, self reads only V56_ names or adds the pagehide listener, no
+    (document continuations, Object/Array read-only with pinned continuations and this in the core.js I18N
+    strings, both also on the raw and decoded text, self reads only V56_ names or adds the pagehide listener, no
     parent/top, extras.js cell) and on its lowercase compacted views (the
     single allowed prototype use; the code-only forbidden words on the comment-stripped views)."""
     errs = []
@@ -884,13 +943,17 @@ def js_use_errors(n, text):
     want = DOC_USES[n]
     if not ccv or any(ident_uses(v, _DOC_ID_RE, tuple(want)) != (want, 0) for v in ccv):
         errs.append("document_" + n)
-    if not ccv or any(ident_uses(v, _GLOBAL_ID_RE, (".",))[1] or _GLOBAL_WRITE_RE.search(v) for v in ccv):
+    rdv = [text, M.decoded_view(text)]
+    want_obj, want_arr = OBJECT_USES[n], ARRAY_USES[n]
+    if not ccv or any(ident_uses(v, _GLOBAL_ID_RE, (".",))[1] or _GLOBAL_WRITE_RE.search(v) or
+                      ident_uses(v, _OBJECT_ID_RE, tuple(want_obj)) != (want_obj, 0) or
+                      ident_uses(v, _ARRAY_ID_RE, tuple(want_arr)) != (want_arr, 0) for v in rdv + ccv):
         errs.append("global_shadow_" + n)
     want_self = SELF_USES[n]
     if not ccv or any(ident_uses(v, _SELF_ID_RE, tuple(want_self)) != (want_self, 0) or _PARENT_TOP_RE.search(v)
                       for v in ccv):
         errs.append("global_alias_" + n)
-    if not ccv or any(this_uses(v) != (THIS_USES[n], 0) for v in ccv):
+    if not ccv or any(this_uses(v) != (THIS_USES[n], 0) for v in rdv + ccv) or not this_in_i18n(n, text):
         errs.append("this_" + n)
     if n == "extras.js" and (not ccv or not all(cell_uses_ok(v) for v in ccv)):
         errs.append("cell_alias")
@@ -1261,6 +1324,21 @@ def bench_cases():
                                     _fill72("max(336px,calc(0px - 336px)) calc(0% - 9%) 9px ((1px) "))
     cases["v56_css_px_over_units4"] = (lambda s: css_px_over(s, "padding"),
                                        _fill72("1svmin2dvmax3rcap4rch5rex6ric7svi8dvb9lvmin0lvi"))
+    # Delta-5 scanners: minmax/repeat/fit-content bound frames, the widened Object/Array write pattern (chained
+    # writes, for-of/for-in), the exact Object/Array continuations, the I18N this slice and the </script count.
+    cases["v56_css_value_minmax"] = (lambda s: [css_value_errors("grid-template-columns", s[i:i + CSS_MAX_VALUE])
+                                                for i in range(0, len(s), CSS_MAX_VALUE)],
+                                     _fill72("minmax(336px,calc(0px - 336px)) repeat(auto-fit,calc(-9%) 1fr) "))
+    cases["v56_global_write_chain"] = (lambda s: len(_GLOBAL_WRITE_RE.findall(s)),
+                                       _fill72("Object.a.b.c.d.e.f.g.h.i Object . x  of Array.y.z in Object."))
+    cases["v56_ident_object_array"] = (lambda s: (ident_uses(s, _OBJECT_ID_RE, tuple(OBJECT_USES["core.js"])),
+                                                  ident_uses(s, _ARRAY_ID_RE, tuple(ARRAY_USES["triage.js"]))),
+                                       _fill72("Object.freeze(LAZY) Array.isArray(m Object/**/.prototype "))
+    cases["v56_this_i18n"] = (lambda s: this_in_i18n("core.js", I18N_MARKS[0] + json.dumps([s]) + I18N_MARKS[1]),
+                              _fill72("this device this page xthis \\u0074his "))
+    cases["v56_head_script_end"] = (lambda s: head_errors("<html><head><meta c>" + LINK_TAG + SCRIPT_TAG + s +
+                                                          "</head><body></body></html>", "<meta c>"),
+                                    _fill72("</scrip </SCRIPT\t></scriptx "))
     return cases
 
 
