@@ -1,0 +1,420 @@
+"""Offline tests for scripts/v56_render_demo_video.py (stdlib unittest only, 0 network, 0 subprocess).
+
+Sockets and process spawning are blocked for the whole module, so only the pure parts run: the 13-shot plan and its
+storyboard pins, honesty labels, timing-claim scan, captions, frame timeline, train-ID and leak scans, ffmpeg filter
+guards, path guards, Kokoro preflight, probe checks, the ReDoS bench and the command line refusals. Nothing is
+written into the checkout; scratch files live in a private temp dir removed after each test.
+"""
+
+import ast
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+
+COMP = Path(__file__).resolve().parent.parent
+SCRIPT = COMP / "scripts" / "v56_render_demo_video.py"
+RUNBOOK = COMP / "docs" / "v56_demo_video_runbook.md"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("v56_render_demo_video_ut", str(SCRIPT))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+M = _load()
+R = M.R
+_PATCHES = []
+
+
+def _blocked(*a, **kw):
+    raise RuntimeError("network and subprocess are blocked in these tests")
+
+
+def setUpModule():
+    for target in ("socket.socket", "socket.create_connection", "subprocess.run", "subprocess.Popen"):
+        p = mock.patch(target, _blocked)
+        p.start()
+        _PATCHES.append(p)
+
+
+def tearDownModule():
+    for p in _PATCHES:
+        p.stop()
+
+
+def run_cli(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = M.main(argv)
+    return rc, out.getvalue(), err.getvalue()
+
+
+class TmpCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="i709.ut.", dir=M.tmp_root()))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        self.plan = M.build_plan()
+
+    def test_plan_is_sound(self):
+        self.assertEqual(M.validate_plan(self.plan), [])
+        self.assertEqual(len(self.plan["slots"]), 13)
+        self.assertEqual(self.plan["slots"][-1]["end_ms"], M.TOTAL_MS)
+        self.assertLessEqual(M.TOTAL_MS, M.HARD_CAP_MS)
+        self.assertEqual(M.HARD_CAP_MS, 175000)
+
+    def test_storyboard_pins(self):
+        text = M.script_text(self.plan)
+        for pin in ("v5.1 -> v5.6", "First load 42,704 B / cap 65,536 B", "connect-src 'none'",
+                    "petfinder-v56-offline.zip", "103,183 B, 9 entries", "sha256sum -c SHA256SUMS", "8/8 OK",
+                    "42522554dc85", "[recorded demo; real-phone check NOT_YET_RUN]", "bf84f90a4bc8",
+                    "SIM-0001..SIM-0012 [simulated]", "Make poster", "Prefilled from SIM-0003 [simulated]",
+                    "Photo stays on the device", "Download poster (PNG)", "3 required actions", "EN | BM | ZH",
+                    "BM/ZH: NEEDS_NATIVE_REVIEW", "UNMEASURED_PENDING_PILOT", M.LIVE_URL,
+                    "Kokoro-82M, Apache-2.0"):
+            self.assertIn(pin, text)
+        self.assertEqual([s["id"] for s in self.plan["slots"]], ["S%02d" % i for i in range(1, 14)])
+
+    def test_labels_on_every_surface(self):
+        for surface in (M.script_text(self.plan), M.cue_text(self.plan), self.plan["srt"],
+                        M.all_slides_text(self.plan)):
+            for lab in M.LABELS:
+                self.assertIn(lab, surface)
+        pres = M.label_presence(self.plan, json.dumps({"honesty_labels": list(M.LABELS)}))
+        self.assertTrue(all(all(v.values()) for v in pres.values()))
+        pres = M.label_presence(self.plan, "{}")
+        self.assertFalse(any(v["qa"] for v in pres.values()))
+
+    def test_spoken_forms_are_digit_free(self):
+        for s in self.plan["slots"]:
+            spoken = R.spoken_text(s["narration"])
+            self.assertTrue(spoken.isascii())
+            self.assertFalse(any(c.isdigit() for c in spoken), s["id"])
+            self.assertNotIn("_", spoken)
+
+    def test_cues(self):
+        prev = 0
+        for a, b, lines, _ in self.plan["cues"]:
+            self.assertEqual(a, prev)
+            self.assertLess(a, b)
+            self.assertTrue(1 <= len(lines) <= M.MAX_LINES)
+            self.assertTrue(all(0 < len(x) <= M.MAX_LINE for x in lines))
+            prev = b
+        self.assertEqual(prev, M.TOTAL_MS)
+        srt = self.plan["srt"]
+        self.assertTrue(srt.isascii())
+        self.assertNotIn("\r", srt)
+        self.assertEqual(srt.count(" --> "), len(self.plan["cues"]))
+        self.assertTrue(srt.startswith("1\n00:00:00,000 --> "))
+        self.assertIn("00:02:54,500", srt)
+
+    def test_timeline_covers_every_frame_once(self):
+        runs = M.timeline(self.plan)
+        f = 0
+        for f0, f1, si, ci in runs:
+            self.assertEqual(f0, f)
+            self.assertLess(f0, f1)
+            slot = self.plan["slots"][si]
+            cue = self.plan["cues"][ci]
+            self.assertTrue(slot["start_ms"] * 30 // 1000 <= f0 < slot["end_ms"] * 30 // 1000)
+            self.assertEqual(cue[3], slot["id"])
+            f = f1
+        self.assertEqual(f, M.TOTAL_MS * M.FPS // 1000)
+
+    def test_mutations_are_caught(self):
+        def mutated(**kw):
+            p = M.build_plan()
+            p["slots"] = [dict(s) for s in p["slots"]]
+            for k, v in kw.items():
+                p["slots"][11][k] = v
+            return p
+        p = mutated(onscreen=["nothing here"])
+        self.assertTrue(any("slides lacks" in x for x in M.validate_plan(p)))
+        p = mutated(narration="The poster took 12 s on the phone.")
+        self.assertTrue(any("timing claims" in x for x in M.validate_plan(p)))
+        p = mutated(narration="Rendered in 0:42 flat.")
+        self.assertTrue(any("timing claims" in x for x in M.validate_plan(p)))
+        p = mutated(end_ms=171600)
+        self.assertTrue(M.validate_plan(p))
+        p = M.build_plan()
+        p["cues"] = list(p["cues"])
+        p["cues"][0] = (0, p["cues"][0][1], ["x" * 43], "S01")
+        self.assertTrue(any("cue exceeds" in x for x in M.validate_plan(p)))
+        p = M.build_plan()
+        p["slots"] = p["slots"][:-1]
+        self.assertTrue(M.validate_plan(p))
+
+    def test_timing_claims(self):
+        for t in ("took 12 s", "3.4 seconds", "250 ms", "2 min", "0:12", "1,5 sec", "1 hour"):
+            self.assertTrue(M.timing_claims(t), t)
+        for t in ("360 px", "8/8 OK", "v5.1", "3 steps", "42,704 B", "SIM-0003", "Step 2: clear", "9 entries"):
+            self.assertEqual(M.timing_claims(t), [], t)
+        with self.assertRaises(M.RenderFail):
+            M.timing_claims("1" * (M.MAX_CLAIM_TEXT + 1))
+
+
+class LeakTests(TmpCase):
+    IDS = ["abc123def", "0123456789abcdef0123456789abcdef"]
+
+    def ids(self):
+        return {"cs": {9: {self.IDS[0]}, 32: {self.IDS[1]}}, "ci": {9: {self.IDS[0]}, 32: {self.IDS[1]}}, "n": 2}
+
+    def test_id_views(self):
+        ids = self.ids()
+        self.assertEqual(M.id_hits("x abc123def y", ids), {"cs": 1, "ci": 1, "nfkc": 1})
+        self.assertEqual(M.id_hits("ABC123DEF", ids), {"cs": 0, "ci": 1, "nfkc": 1})
+        full = "".join(chr(ord(c) + 0xFEE0) for c in "abc123def")
+        self.assertEqual(M.id_hits(full, ids), {"cs": 0, "ci": 0, "nfkc": 1})
+        self.assertIsNone(M.id_hits("abc123def", None))
+
+    def test_plan_surfaces_have_zero_leaks(self):
+        plan = M.build_plan()
+        for text in (M.script_text(plan), plan["srt"], M.all_slides_text(plan)):
+            row = M.leak_row(text, self.ids())
+            self.assertEqual(sum(row.values()), 0, row)
+
+    def test_leak_row_classes(self):
+        home = "/" + "Users/x"
+        tmp = "/" + "private/tmp/x"
+        com = "fiv" + "err"
+        row = M.leak_row("a@b.example %s %s %s caf\u00e9" % (home, tmp, com), None)
+        self.assertEqual((row["emails"], row["home_paths"], row["temp_paths"], row["commercial_terms"],
+                          row["non_ascii"]), (1, 1, 2, 1, 1))
+
+    def test_load_train_ids(self):
+        p = os.path.join(self.tmp, "train.csv")
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write("PetID,RescuerID\nabc123def,0123456789abcdef0123456789abcdef\n")
+        with self.assertRaises(M.Unsafe):
+            M.load_train_ids(p)
+        with mock.patch.object(M, "TRAIN_ID_COUNTS", (1, 1)):
+            ids = M.load_train_ids(p)
+        self.assertEqual(ids["n"], 2)
+        link = os.path.join(self.tmp, "link.csv")
+        os.symlink(p, link)
+        with self.assertRaises(M.Unsafe):
+            M.load_train_ids(link)
+        bad = os.path.join(self.tmp, "bad.csv")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("A,B\n1,2\n")
+        with mock.patch.object(M, "TRAIN_ID_COUNTS", (1, 1)), self.assertRaises(M.Unsafe):
+            M.load_train_ids(bad)
+
+
+class FfmpegGuardTests(unittest.TestCase):
+    def test_allowed(self):
+        M.guard_ffmpeg(["ffmpeg", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"])
+        M.guard_ffmpeg(["ffmpeg", "-af", "aresample=48000,adelay=150:all=1,apad"])
+        M.guard_ffmpeg(["ffmpeg", "-af", "[0:a]volume=-1.0dB"])
+        M.guard_ffmpeg(["ffmpeg", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+        self.assertEqual(M.filter_names("[in]scale@a=1:2[out];format=yuv420p"), ["scale", "format"])
+
+    def test_refused(self):
+        for argv in (["ffmpeg", "-vf", "drawtext=text=x"], ["ffmpeg", "-vf", "subtitles=a.srt"],
+                     ["ffmpeg", "-af", "amovie=x.wav"], ["ffmpeg", "-vf", "scale=1:1,movie=x"],
+                     ["ffmpeg", "-f", "lavfi", "-i", "movie=x.mp4"], ["ffmpeg", "-filter_complex", "ass=x"],
+                     ["ffmpeg", "-vf"], ["ffmpeg", "-i", "a\nb"], ["ffmpeg", "-vf", "scale=" + "1" * 5000],
+                     ["ffmpeg", "-lavfi", "sendcmd=f=x"]):
+            with self.assertRaises(M.RenderFail, msg=repr(argv)[:60]):
+                M.guard_ffmpeg(argv)
+
+
+class PathTests(TmpCase):
+    def test_out_dir_ok(self):
+        out = os.path.join(self.tmp, "pack")
+        self.assertEqual(M.check_out_dir(out), out)
+        os.mkdir(out)
+        self.assertEqual(M.check_out_dir(out + "/"), out)
+
+    def test_out_dir_refused(self):
+        os.mkdir(os.path.join(self.tmp, "full"))
+        with open(os.path.join(self.tmp, "full", "x"), "w") as f:
+            f.write("x")
+        with open(os.path.join(self.tmp, "file"), "w") as f:
+            f.write("x")
+        os.symlink(self.tmp, os.path.join(self.tmp, "link"))
+        os.mkdir(os.path.join(self.tmp, "repo"))
+        os.mkdir(os.path.join(self.tmp, "repo", ".git"))
+        for bad in ("rel/dir", self.tmp + "/a/../b", self.tmp + "/x\x01", "/", self.tmp + "/full",
+                    self.tmp + "/file", self.tmp + "/link", self.tmp + "/link/sub", self.tmp + "/nope/sub",
+                    self.tmp + "/repo/out", self.tmp + "/repo", str(COMP / "never")):
+            with self.assertRaises(M.Unsafe, msg=bad):
+                M.check_out_dir(bad)
+
+    def test_write_new(self):
+        p = os.path.join(self.tmp, "a")
+        M.write_new(p, b"x")
+        with self.assertRaises(OSError):
+            M.write_new(p, b"y")
+        os.symlink(p, os.path.join(self.tmp, "l"))
+        with self.assertRaises(OSError):
+            M.write_new(os.path.join(self.tmp, "l"), b"y")
+        with open(p, "rb") as f:
+            self.assertEqual(f.read(), b"x")
+
+
+class KokoroTests(TmpCase):
+    def test_missing(self):
+        k = M.kokoro_preflight(None, find_spec=lambda m: None)
+        self.assertEqual(k["status"], M.KOKORO_MISSING)
+        self.assertIn("--kokoro-model-dir not given", k["missing"])
+        for m in M.KOKORO_PY_MODULES:
+            self.assertIn("python package %s" % m, k["missing"])
+        k = M.kokoro_preflight(self.tmp, find_spec=lambda m: None)
+        self.assertIn("model file kokoro-v1.0.int8.onnx", k["missing"])
+
+    def test_hash_mismatch_and_ready(self):
+        files = []
+        for name, _ in R.KOKORO_FILES:
+            with open(os.path.join(self.tmp, name), "wb") as f:
+                f.write(name.encode("ascii"))
+            files.append((name, M.sha256_hex(name.encode("ascii"))))
+        spec = object()
+        k = M.kokoro_preflight(self.tmp, find_spec=lambda m: spec if m in M.KOKORO_PY_MODULES else None)
+        self.assertEqual(k["status"], M.KOKORO_MISSING)
+        self.assertTrue(all("!= pinned" in x for x in k["missing"]))
+        with mock.patch.object(R, "KOKORO_FILES", tuple(files)), mock.patch("shutil.which", lambda b: None):
+            k = M.kokoro_preflight(self.tmp, find_spec=lambda m: spec if m in M.KOKORO_PY_MODULES else None)
+        self.assertEqual(k["status"], M.KOKORO_READY, k["missing"])
+        self.assertEqual(R.KOKORO_VOICE, "am_michael")
+        self.assertEqual(R.KOKORO_FILES[0][1][:12], "6e742170d309")
+        self.assertEqual(R.KOKORO_FILES[1][1][:12], "bca610b8308e")
+
+
+class ProbeTests(unittest.TestCase):
+    def probe(self, dur="174.500000", tags=None):
+        return {"format": {"duration": dur, "tags": tags or {"major_brand": "isom"}},
+                "streams": [{"codec_type": "video", "codec_name": "h264", "profile": "High", "pix_fmt": "yuv420p",
+                             "width": 1920, "height": 1080, "r_frame_rate": "30/1", "nb_frames": "5235"},
+                            {"codec_type": "audio", "codec_name": "aac", "profile": "LC", "sample_rate": "48000",
+                             "channels": 2}]}
+
+    def test_ok(self):
+        checks, summary = M.check_probe(self.probe())
+        self.assertTrue(all(c["status"] == "pass" for c in checks), checks)
+        self.assertEqual(summary["duration_s"], 174.5)
+
+    def test_bad(self):
+        for p in (self.probe(dur="175.2"), self.probe(dur="nan?"), self.probe(tags={"title": "x"})):
+            checks, _ = M.check_probe(p)
+            self.assertTrue(any(c["status"] == "fail" for c in checks))
+
+
+class BenchTests(unittest.TestCase):
+    def test_redos_bench(self):
+        rep = M.redos_bench()
+        self.assertTrue(rep["ok"], rep["worst_ms"])
+        for v in rep["probes"].values():
+            self.assertLessEqual(v["cpu_ms"], M.REDOS_MAX_MS)
+            self.assertLessEqual(v["wall_ms"], M.REDOS_MAX_MS)
+
+
+class CliTests(TmpCase):
+    def refusals(self):
+        os.mkdir(os.path.join(self.tmp, "full"))
+        with open(os.path.join(self.tmp, "full", "x"), "w") as f:
+            f.write("x")
+        with open(os.path.join(self.tmp, "f.csv"), "w") as f:
+            f.write("PetID,RescuerID\na,b\n")
+        os.symlink(os.path.join(self.tmp, "f.csv"), os.path.join(self.tmp, "l.csv"))
+        os.symlink(self.tmp, os.path.join(self.tmp, "ld"))
+        ok = os.path.join(self.tmp, "new")
+        return [
+            [], ["bogus"], ["-h"], ["plan", "--unknown"], ["pack"], ["pack", "--out-dir", "rel/dir"],
+            ["pack", "--out-dir", self.tmp + "/a/../b"], ["pack", "--out-dir", self.tmp + "/x\x01"],
+            ["pack", "--out-dir", "/"], ["pack", "--out-dir", str(COMP / "never-here")],
+            ["pack", "--out-dir", self.tmp + "/full"], ["pack", "--out-dir", self.tmp + "/ld"],
+            ["pack", "--out-dir", self.tmp + "/f.csv"], ["pack", "--out-dir", self.tmp + "/nope/x"],
+            ["pack", "--out-dir", ok, "--voice", "x;rm"], ["pack", "--out-dir", ok, "--asr-python", "/bin/sh"],
+            ["pack", "--out-dir", ok, "--kokoro-model-dir", "rel/m"],
+            ["pack", "--out-dir", ok, "--kokoro-model-dir", self.tmp + "/../m"],
+            ["plan", "--train-csv", "rel.csv"], ["plan", "--train-csv", self.tmp + "/missing.csv"],
+            ["plan", "--train-csv", self.tmp + "/f.csv"], ["plan", "--train-csv", self.tmp + "/l.csv"],
+            ["scan"], ["scan", "--file", self.tmp], ["scan", "--file", "rel.txt"],
+            ["redos-bench", "--x"],
+        ]
+
+    def test_refusals_rc2_no_traceback(self):
+        cases = self.refusals()
+        self.assertGreaterEqual(len(cases), 15)
+        for argv in cases:
+            rc, out, err = run_cli(argv)
+            self.assertEqual(rc, 2, (argv, err))
+            self.assertEqual(out, "", argv)
+            self.assertTrue(err.startswith("error: "), (argv, err))
+            self.assertNotIn("Traceback", err)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "new")))
+
+    def test_plan_and_scan_without_ids_are_not_ok(self):
+        rc, out, err = run_cli(["plan"])
+        self.assertEqual((rc, err), (1, ""))
+        rep = json.loads(out)
+        self.assertEqual((rep["problems"], rep["id_scan"], rep["shots"]), ([], "not_run", 13))
+        p = os.path.join(self.tmp, "r.md")
+        with open(p, "w") as f:
+            f.write("clean text\n")
+        rc, out, _ = run_cli(["scan", "--file", p])
+        self.assertEqual(rc, 1)
+        self.assertEqual(sum(json.loads(out)["leak_scan"].values()), 0)
+
+    def test_redos_cli(self):
+        rc, out, err = run_cli(["redos-bench"])
+        self.assertEqual((rc, err), (0, ""))
+        self.assertTrue(json.loads(out)["ok"])
+
+
+class HygieneTests(unittest.TestCase):
+    def test_code_hygiene(self):
+        for path in (SCRIPT, Path(__file__).resolve()):
+            raw = path.read_bytes()
+            self.assertTrue(raw.isascii(), path.name)
+            self.assertNotIn(b"\r", raw)
+            self.assertTrue(raw.endswith(b"\n"))
+            self.assertLessEqual(max(len(x) for x in raw.decode("ascii").split("\n")), 120, path.name)
+            tree = ast.parse(raw.decode("ascii"))
+            for node in ast.walk(tree):
+                self.assertNotIsInstance(node, ast.Assert)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    self.assertNotIn(node.func.id, ("eval", "exec", "compile", "__import__"), path.name)
+
+    def test_runbook(self):
+        if not RUNBOOK.exists():
+            self.skipTest("runbook not present")
+        raw = RUNBOOK.read_bytes()
+        self.assertTrue(raw.isascii())
+        self.assertNotIn(b"\r", raw)
+        text = raw.decode("ascii")
+        self.assertLessEqual(max(len(x) for x in text.split("\n")), 120)
+        for lab in M.LABELS:
+            self.assertIn(lab, text)
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL") is not None, "Pillow not installed")
+class SheetTests(unittest.TestCase):
+    def test_contact_sheet(self):
+        png = M.Slides().contact_sheet(M.build_plan())
+        w, h, texts = R.png_info(png)
+        self.assertEqual((w, h, texts), (1920, 1080, []))
+
+
+if __name__ == "__main__":
+    unittest.main()
