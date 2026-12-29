@@ -1,0 +1,111 @@
+# v5.6 judge kit (Item 722)
+
+`scripts/v56_judge_kit.py` is a stdlib-only, offline, text-only helper for the last steps before judging:
+a low-memory preflight for the Kokoro re-render of the v5.6 demo video, a gate for the Kaggle writeup, and a
+trilingual (English, Bahasa Melayu, Simplified Chinese) share pack for Malaysian shelters. It never touches the
+network, never downloads or fabricates model weights, never runs ffmpeg and writes no binary files.
+
+Facts it pins (from the Item 701 publish pack, commit `6cf78f7cd051`): first load `42,704 B` (cap `65,536 B`),
+full page `302,448 B` (cap `327,680 B`), offline shelter ZIP `petfinder-v56-offline.zip` `103,183 B`, SHA-256
+`42522554dc85`, live page `https://luohu-arch.github.io/petfinder-ai-fur-good/v56/`.
+
+## Commands
+
+Run from `competitions/petfinder-ai-fur-good` with `python3 -I -B scripts/v56_judge_kit.py <command>`.
+Every path must be absolute, normalised (no `.`, `..`, `//` or trailing `/`), free of control characters and
+of symlinks in any component (on macOS use `/private/tmp`, not `/tmp`). Exit codes: `0` pass, `1` a check
+failed (JSON report on stdout), `2` refused (bad command line, unsafe path or unreadable input; stdout empty,
+one `error:` line on stderr).
+
+| Command | Arguments | Pass condition |
+|---|---|---|
+| `verify-kokoro-plan` | `--pack-dir <dir> [--kokoro-model-dir <dir>]` | verdict `RERENDER_GO` or `RERENDER_GO_FIX_N3` |
+| `check-writeup` | `--writeup <file> [--train-csv <file>]` | `WRITEUP_GO` |
+| `emit-share-pack` | `--out-dir <dir> [--train-csv <file>]` | `SHARE_PACK_GO` |
+| `simulate-kit-matrix` | none | `MATRIX_GO`, same digest on every run |
+| `redos-bench` | none | `REDOS_OK`: every probe median `<= 25 ms` |
+
+### verify-kokoro-plan
+
+1. Demo pack: `SHA256SUMS` must list exactly `v56_contact_sheet.png`, `v56_demo.en.srt` and
+   `v56_render_qa.json`; each file is opened with `O_NOFOLLOW`, size-capped and hashed in `<= 4 MiB` chunks.
+   `v56_render_qa.json` is parsed strictly (no NaN/Infinity, numbers `<= 32` characters, depth `<= 32`,
+   `<= 20,000` nodes).
+2. SRT rules: LF only, `<= 512` cues, increasing index, positive non-overlapping timestamps, non-empty text,
+   `<= 2` lines of `<= 42` characters, `<= 20` characters per second, `>= 1,000 ms` per cue, no timing claims.
+   A one-word cue that continues an unfinished sentence of the previous cue is reported as
+   `SRT_ORPHAN_WORD_SPLIT`.
+3. Deferred Item 709 finding `N-3`: on the frozen pack (`SHA256SUMS` `aa2e6424b81c`) cue 33
+   (`00:02:48,687 --> 00:02:49,000`, text `runs.`) is shown for `313 ms`. The report's `n3` block says
+   `N3_OPEN_DEFERRED` with codes `SRT_FLASH_CUE` and `SRT_ORPHAN_WORD_SPLIT`, and turns `N3_CLOSED` once a
+   re-render rebalances the S12 caption wrap.
+4. Kokoro weights: `kokoro-v1.0.int8.onnx` (`6e742170d309`) and `voices-v1.0.bin` (`bca610b8308e`), pinned as
+   in `scripts/v521_render_demo_video.py`. Each must be a regular file (no symlink) of at most
+   `500,000,000 B`; size is checked before any read, then the SHA-256 is streamed in `<= 4 MiB` chunks, so
+   extra memory is one chunk. Statuses: `KOKORO_READY`, `KOKORO_MISSING` (no dir or files absent),
+   `KOKORO_CORRUPT` (hash mismatch), `KOKORO_OVERSIZED`, `KOKORO_UNSAFE` (symlink, directory, unreadable).
+   Anything but `KOKORO_READY` exits `1`. Weights are never downloaded or generated.
+
+Today the frozen pack has no weights next to it, so the expected result is verdict `KOKORO_MISSING`, rc `1`,
+with the `N-3` cue 33 finding as the only SRT anomaly.
+
+### check-writeup
+
+Checks only the block between `<!-- WRITEUP-V56-DELTA-BEGIN -->` and `<!-- WRITEUP-V56-DELTA-END -->` when
+both markers are present (once each, in order), else the whole file. The body is capped at `65,536`
+characters. Findings:
+
+- `WORD_LIMIT`: more than `1,500` whitespace-separated words.
+- `MISSING_LABEL`: any of `NOT_YET_RUN`, `UNMEASURED_PENDING_PILOT`, `NEEDS_NATIVE_REVIEW`, `[simulated]`.
+- `MISSING_FACT`: `42,704 B`, `302,448 B`, `103,183 B` or `42522554dc85` absent.
+- `STALE_FACT` (`42,658 B`, `302,402 B`: R0 build values) and `UNKNOWN_BYTE_FIGURE` (any `N B` figure that
+  Item 701 does not publish).
+- `TIMING_CLAIM`: a number with a time unit or a clock reading, also when hidden behind NFKC forms
+  (fullwidth digits, unit ligatures), Unicode dashes or minus signs, zero-width or format characters,
+  combining marks or scientific notation.
+- `TESTIMONIAL`: endorsement markers (`told us`, `said the`, `5 stars`, `game-changer`, ...) or a quote that
+  opens with a first-person word.
+- `SHELTER_COUNT`: digit or number-word counts of shelters, rescues, adoptions, volunteers, users, ...
+- `URL`: any URL other than the live page (userinfo, tracking parameters, other hosts, bare `www.`).
+- `PII`: emails and Malaysian-style phone numbers. With `--train-csv`, `TRAIN_ID` for any of the
+  `20,588` train IDs (case-sensitive, casefolded, NFKC-casefolded).
+
+The claim view is built with one `str.translate` pass (marks and zero-width characters deleted, dashes
+mapped to `-`), one NFKC pass on mark-free text and a second `str.translate` pass, so it is linear on
+CPython 3.9 to 3.13.
+
+### emit-share-pack
+
+Writes `v56_share_pack.json` (ASCII, Chinese as `\uXXXX`), `v56_share_pack.md` (UTF-8) and `SHA256SUMS` into
+a new or empty directory. Per language: poster title, poster body, poster facts line, WhatsApp message and
+Instagram caption. Bahasa Melayu and Chinese entries carry `NEEDS_NATIVE_REVIEW`; demo listings are
+`[simulated]`; shelter results are `UNMEASURED_PENDING_PILOT`. The only URL is the live page. Before writing,
+the pack is checked for language and field parity, the ZIP and page facts, labels, timing claims,
+testimonials, shelter counts, URLs, PII and (with `--train-csv`) train IDs; any finding gives
+`SHARE_PACK_HOLD` and nothing is written. The out dir is refused (`rc 2`) when it is relative, contains a
+symlink, is not empty, is not writable, or lies inside a git checkout or worktree (a `.git` file or
+directory in it or any parent). Files are created with `O_EXCL | O_NOFOLLOW`. Output bytes are identical on
+every run.
+
+### simulate-kit-matrix and redos-bench
+
+The matrix runs fixed fixtures through every check: Kokoro absent, empty, corrupt, oversized (sparse file),
+one file missing, symlinked, directories, fixture pins ready, tiny cap; cue 33 present, rebalanced,
+non-monotonic, empty, long line, three lines, high CPS, timing claim, zero duration; writeup baseline,
+`> 1,500` words, each missing label, stale and unknown byte figures, 14 obfuscated timing claims, 4
+testimonials, 4 shelter counts, 3 URLs, an email; share-pack parity and 6 mutations. Fixtures live in a
+private temp dir (prefix `i722.`) removed at the end. The digest covers every case result and is identical
+across runs.
+
+`redos-bench` times `>= 24` adversarial inputs of 64 to 256 KiB (median of 3 runs, limit `25 ms`): timing
+floods (plus, dash, digit, dot, exponent, clock), combining-mark and zero-width floods, fullwidth and CJK NFKC
+floods, testimonial, count, byte-figure, URL userinfo, scheme, email, label and phone near-misses, SRT cue
+and timestamp floods, and JSON nesting, unclosed string, escaped quote, digit, exponent and width floods.
+Inputs above a cap are rejected before any scan.
+
+## Tests
+
+    python3 -I -B -m unittest discover -s tests -p 'test_v56_judge_kit.py'
+
+The tests write nothing to stdout and remove their temp dirs. They need no network, no weights and no
+`train.csv`.
