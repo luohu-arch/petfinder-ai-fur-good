@@ -1,0 +1,367 @@
+"""Unit tests for scripts/v56_offline_zip.py (PetFinder v5.6 K3 offline shelter ZIP). Stdlib unittest only; no
+assert statements.
+
+Train IDs are synthetic ('qz' prefix, never hex), so no real ID appears here. Temporary files go under
+/private/tmp/i697.* (or the real system temporary directory when that does not exist) and are removed by the
+tests. Every CLI refusal must exit 2 with 0 B on stdout and exactly one REFUSED line on stderr.
+"""
+
+import ast
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+COMP = Path(__file__).resolve().parent.parent
+SCRIPTS = str(COMP / "scripts")
+sys.dont_write_bytecode = True
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+import v56_offline_zip as Z  # noqa: E402
+
+TMP_ROOT = "/private/tmp" if os.path.isdir("/private/tmp") else os.path.realpath(tempfile.gettempdir())
+SYN = {"qz%07d" % i for i in range(1, 400)} | {"qzR%029d" % i for i in range(1, 400)}
+WEB = Z.frozen_web()
+FILES = Z.kit_files(WEB)
+P = Z.PREFIX
+
+
+def tmpdir():
+    return tempfile.TemporaryDirectory(prefix="i697.", dir=TMP_ROOT)
+
+
+def write_csv(d, ids=SYN):
+    p = os.path.join(d, "train.csv")
+    with open(p, "w", encoding="ascii", newline="") as fh:
+        fh.write("PetID,RescuerID,Name\n")
+        for i, x in enumerate(sorted(ids)):
+            fh.write("%s,%s,n\n" % (x, "qzR%029d" % (i % 399 + 1)))
+    return p
+
+
+def run_main(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = Z.main(argv)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def kit_zip(change=None, drop=None, add=None, mode=Z.MODE):
+    f = dict(FILES)
+    if change:
+        f.update(change)
+    if drop:
+        f.pop(drop)
+    entries = [(P + n, f[n]) for n in sorted(f)]
+    if add:
+        entries += add
+    return Z._raw_zip(entries, mode=mode)
+
+
+def resealed(change):
+    """Kit files with change applied and SHA256SUMS recomputed (so only the targeted check can fire)."""
+    f = dict(FILES)
+    f.update(change)
+    f.pop(Z.SUMS_NAME)
+    f[Z.SUMS_NAME] = Z.sums_bytes(f)
+    return f
+
+
+class Shared:
+    built = None
+
+
+def setUpModule():
+    d = tempfile.mkdtemp(prefix="i697.", dir=TMP_ROOT)
+    Shared.dir = d
+    Shared.csv = write_csv(d)
+    a, b = os.path.join(d, "a.zip"), os.path.join(d, "b.zip")
+    Shared.runs = [run_main(["build", "--train-csv", Shared.csv, "--out", a]),
+                   run_main(["build", "--out", b, "--train-csv", Shared.csv])]
+    Shared.a, Shared.b = a, b
+
+
+def tearDownModule():
+    shutil.rmtree(Shared.dir, ignore_errors=True)
+
+
+class BuildTests(unittest.TestCase):
+    def test_build_rc0_and_summary(self):
+        for rc, out, err in Shared.runs:
+            self.assertEqual((rc, err), (0, ""))
+            doc = json.loads(out)
+            self.assertEqual(doc["status"], "V56_ZIP_BUILT")
+            self.assertEqual(doc["v56_gate"]["status"], "V56_GO")
+            self.assertEqual((doc["v56_gate"]["gates_green"], doc["v56_gate"]["gates_total"]), (14, 14))
+            self.assertEqual(doc["entries"], 9)
+            self.assertLessEqual(doc["raw_bytes"], Z.BUILD_CAP)
+            self.assertEqual(doc["train_id_hits_case_insensitive"], 0)
+            self.assertEqual(doc["train_id_hits_case_sensitive"], 0)
+            self.assertIn("64kbit_s", doc["transfer_seconds"])
+
+    def test_two_builds_byte_identical(self):
+        a, b = Path(Shared.a).read_bytes(), Path(Shared.b).read_bytes()
+        self.assertEqual(a, b)
+        self.assertEqual(a, Z.make_zip(FILES))
+        self.assertEqual(stat.S_IMODE(os.stat(Shared.a).st_mode) & 0o022, 0)
+
+    def test_verify_go(self):
+        rc, out, err = run_main(["verify", "--zip", Shared.a, "--train-csv", Shared.csv])
+        self.assertEqual((rc, err), (0, ""))
+        doc = json.loads(out)
+        self.assertEqual(doc["status"], "V56_ZIP_GO")
+        self.assertEqual(doc["sha256"], hashlib.sha256(Path(Shared.a).read_bytes()).hexdigest())
+
+    def test_zip_metadata_fixed(self):
+        with zipfile.ZipFile(io.BytesIO(Path(Shared.a).read_bytes())) as zf:
+            infos = zf.infolist()
+            names = [i.filename for i in infos]
+            self.assertEqual(names, sorted(names))
+            self.assertEqual(names, [P + n for n in Z.ENTRY_NAMES])
+            for i in infos:
+                self.assertEqual(i.date_time, (1980, 1, 1, 0, 0, 0))
+                self.assertEqual(i.compress_type, zipfile.ZIP_DEFLATED)
+                self.assertEqual(i.external_attr, 0o644 << 16)
+            for n in Z.WEB_NAMES:
+                self.assertEqual(zf.read(P + n), WEB[n])
+
+    def test_seven_frozen_web_files(self):
+        self.assertEqual(len(Z.WEB_NAMES), 7)
+        for n in Z.WEB_NAMES:
+            self.assertEqual(WEB[n], (COMP / "web" / "v56" / n).read_bytes())
+
+    def test_sums_seal_every_other_entry(self):
+        sums = Z.parse_sums(FILES[Z.SUMS_NAME])
+        self.assertEqual(sorted(sums), list(Z.SEALED_NAMES))
+        for n, h in sums.items():
+            self.assertEqual(hashlib.sha256(FILES[n]).hexdigest(), h)
+
+    def test_readme_ascii_labels(self):
+        text = FILES[Z.README_NAME].decode("ascii")
+        for label in ("NEEDS_NATIVE_REVIEW", "UNMEASURED_PENDING_PILOT", "NOT_YET_RUN", "[simulated]", "20,588",
+                      "index.html", "Android", "connect-src 'none'"):
+            self.assertIn(label, text)
+        self.assertNotIn("\r", text)
+        self.assertNotIn("\t", text)
+        self.assertLessEqual(max(len(x) for x in text.split("\n")), 120)
+
+    def test_pins(self):
+        bad = dict(WEB)
+        bad["MANIFEST.json"] = WEB["MANIFEST.json"] + b" "
+        with self.assertRaises(Z.Refuse):
+            Z.check_pins(bad)
+        bad = dict(WEB)
+        m = bytearray(WEB["model_v51.js"])
+        m[1000] ^= 1
+        bad["model_v51.js"] = bytes(m)
+        with self.assertRaises(Z.Refuse):
+            Z.check_pins(bad)
+
+
+class InspectTests(unittest.TestCase):
+    def refused(self, data, needle):
+        with self.assertRaises(Z.Refuse) as cm:
+            Z.inspect_zip(data, WEB, SYN)
+        self.assertIn(needle, str(cm.exception))
+
+    def test_valid(self):
+        self.assertEqual(Z.inspect_zip(Z.make_zip(FILES), WEB, SYN)["entries"], 9)
+
+    def test_zip_slip(self):
+        self.refused(kit_zip(add=[(P + "../evil.txt", b"x")]), ".. segment")
+
+    def test_duplicate(self):
+        self.refused(kit_zip(add=[(P + "index.html", WEB["index.html"])]), "duplicate")
+
+    def test_duplicate_case_variant(self):
+        self.refused(kit_zip(add=[(P + "INDEX.html", WEB["index.html"])]), "duplicate")
+
+    def test_symlink_entry(self):
+        self.refused(kit_zip(mode=stat.S_IFLNK | 0o777), "symlink entry")
+
+    def test_executable_mode(self):
+        self.refused(kit_zip(mode=0o755), "plain 0644")
+
+    def test_backslash_and_absolute(self):
+        self.refused(kit_zip(add=[(P + "a\\b.txt", b"x")]), "backslash")
+        self.refused(kit_zip(add=[("/abs.txt", b"x")]), "absolute")
+
+    def test_tampered_byte(self):
+        m = bytearray(FILES["model_v51.js"])
+        m[5000] ^= 1
+        self.refused(kit_zip(change={"model_v51.js": bytes(m)}), "hash mismatch")
+
+    def test_resealed_web_change_refused(self):
+        self.refused(Z.make_zip(resealed({"app.css": WEB["app.css"] + b"\n"})), "frozen web")
+
+    def test_extra_and_missing(self):
+        self.refused(kit_zip(add=[(P + "extra.txt", b"x")]), "extra entry")
+        self.refused(kit_zip(drop="triage.js"), "missing entry")
+
+    def test_zip_bomb(self):
+        self.refused(kit_zip(change={"model_v51.js": b"\x00" * (2 << 20)}), "zip bomb")
+
+    def test_train_id_injected(self):
+        for tok in ("qz0000007", "QZ0000007"):
+            readme = FILES[Z.README_NAME] + ("pet %s\n" % tok).encode("ascii")
+            self.refused(Z.make_zip(resealed({Z.README_NAME: readme})), "training ID leak")
+
+    def test_readme_change_refused(self):
+        self.refused(Z.make_zip(resealed({Z.README_NAME: FILES[Z.README_NAME] + b"x\n"})), "README")
+
+    def test_comment_and_trailing_bytes(self):
+        self.refused(Z.make_zip(FILES) + b"x", "end record")
+        with self.assertRaises(Z.Refuse):
+            Z.inspect_zip(b"garbage" * 10, WEB, SYN)
+
+    def test_raw_and_entry_caps(self):
+        self.refused(b"\x00" * (Z.RAW_CAP + 1), "larger than")
+        many = Z._raw_zip([(P + "f%02d" % i, b"x") for i in range(17)])
+        self.refused(many, "more than 16")
+
+    def test_sums_parser(self):
+        for body in (b"", b"x\n", b"0" * 64 + b"  a", (b"0" * 64 + b"  b\n") + (b"0" * 64 + b"  a\n"),
+                     b"0" * 5000, (b"0" * 64 + b"  a\n") * 2, b"\xff\n"):
+            with self.assertRaises(Z.Refuse):
+                Z.parse_sums(body)
+
+
+class LoaderTests(unittest.TestCase):
+    def test_same_ids_as_frozen_loader(self):
+        with tmpdir() as d:
+            p = write_csv(d)
+            Path(p).write_bytes(b"\xef\xbb\xbf" + Path(p).read_bytes() + b"\n" + b' qz0000001 ,,x\n')
+            self.assertEqual(Z.load_train_ids(p), Z.W.V.load_train_ids_cased(p))
+
+    def test_refusals(self):
+        bodies = (b"", b"PetID,RescuerID\n", b"PetID,Name\nqz1,n\n", b"PetID,PetID,RescuerID\nqz1,qz1,qzR1\n",
+                  b"PetID,RescuerID\nqz\x001,qzR1\n", b"PetID,RescuerID\n\xff\xfe,qzR1\n", b"PetID,RescuerID\n,\n")
+        with tmpdir() as d:
+            for i, body in enumerate(bodies):
+                p = os.path.join(d, "t%d.csv" % i)
+                Path(p).write_bytes(body)
+                with self.assertRaises(Z.Refuse):
+                    Z.load_train_ids(p)
+            os.symlink(write_csv(d), os.path.join(d, "l.csv"))
+            with self.assertRaises(Z.Refuse):
+                Z.load_train_ids(os.path.join(d, "l.csv"))
+
+
+class CliRefusalTests(unittest.TestCase):
+    def check_refused(self, argv):
+        rc, out, err = run_main(argv)
+        self.assertEqual(rc, 2, argv)
+        self.assertEqual(out, "")
+        self.assertTrue(err.startswith("REFUSED: "), err)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertTrue(err.endswith("\n"))
+
+    def build(self, out):
+        self.check_refused(["build", "--train-csv", Shared.csv, "--out", out])
+
+    def verify_bytes(self, data):
+        with tmpdir() as d:
+            p = os.path.join(d, "k.zip")
+            Path(p).write_bytes(data)
+            self.check_refused(["verify", "--zip", p, "--train-csv", Shared.csv])
+
+    def test_usage(self):
+        for argv in ([], ["build"], ["verify"], ["redos-bench", "x"], ["build", "--out", "a", "--out", "b"],
+                     ["build", "--train-csv", Shared.csv], ["verify", "--zip", "a", "--csv", "b"], ["nope"]):
+            self.check_refused(argv)
+
+    def test_bad_paths(self):
+        with tmpdir() as d:
+            for out in (d + "/\ud800.zip", d + "/a\x00.zip", "/" + "a" * (1 << 20), "rel.zip", d + "/../x.zip",
+                        d + "/./x.zip", d + "//x.zip", d + "/x.txt", d + "/missing/x.zip", d + "/"):
+                self.build(out)
+
+    def test_output_exists(self):
+        self.build(Shared.a)
+
+    def test_output_in_repo_and_case_variant(self):
+        self.build(str(Z.W.COMP / "x.zip"))
+        root = str(Z.W.COMP)
+        variant = root.replace("petfinder-ai-fur-good", "PETFINDER-AI-FUR-GOOD")
+        self.build(variant + "/x.zip")
+        self.assertFalse(os.path.exists(str(Z.W.COMP / "x.zip")))
+
+    def test_symlink_segment(self):
+        with tmpdir() as d:
+            os.mkdir(os.path.join(d, "real"))
+            os.symlink(os.path.join(d, "real"), os.path.join(d, "link"))
+            self.build(os.path.join(d, "link", "x.zip"))
+            self.assertEqual(os.listdir(os.path.join(d, "real")), [])
+            self.check_refused(["verify", "--zip", os.path.join(d, "link"), "--train-csv", Shared.csv])
+
+    def test_bad_train_csv(self):
+        with tmpdir() as d:
+            p = os.path.join(d, "t.csv")
+            Path(p).write_text("PetID,RescuerID\n", encoding="ascii")
+            self.check_refused(["build", "--train-csv", p, "--out", os.path.join(d, "x.zip")])
+            self.assertFalse(os.path.exists(os.path.join(d, "x.zip")))
+            self.check_refused(["verify", "--zip", Shared.a, "--train-csv", p])
+
+    def test_verify_refusals(self):
+        m = bytearray(FILES["model_v51.js"])
+        m[7] ^= 1
+        for data in (kit_zip(add=[(P + "../evil.txt", b"x")]), kit_zip(add=[(P + "index.html", b"x")]),
+                     kit_zip(mode=stat.S_IFLNK | 0o777), kit_zip(change={"model_v51.js": bytes(m)}),
+                     kit_zip(add=[(P + "extra.txt", b"x")]), kit_zip(drop="core.js"),
+                     kit_zip(change={"model_v51.js": b"\x00" * (2 << 20)}),
+                     Z.make_zip(resealed({Z.README_NAME: FILES[Z.README_NAME] + b"qz0000009\n"})),
+                     b"\x00" * (Z.RAW_CAP + 1)):
+            self.verify_bytes(data)
+
+    def test_write_error_removes_partial_file(self):
+        with tmpdir() as d:
+            p = os.path.join(d, "w.zip")
+            with mock.patch("os.write", side_effect=OSError("disk full")):
+                with self.assertRaises(Z.Refuse):
+                    Z._write_new(p, b"abc")
+            self.assertFalse(os.path.exists(p))
+
+
+class BenchAndHygieneTests(unittest.TestCase):
+    def test_bench_go(self):
+        ok, doc = Z.run_bench(WEB)
+        self.assertTrue(ok, doc)
+        self.assertGreaterEqual(doc["probes"], 16)
+        for row in doc["cases"].values():
+            self.assertTrue(64 * 1024 <= row["input_bytes"] <= 256 * 1024)
+            self.assertLessEqual(row["cpu_ms"], 25.0)
+            self.assertLessEqual(row["wall_ms"], 25.0)
+
+    def test_source_hygiene(self):
+        for rel in ("scripts/v56_offline_zip.py", "tests/test_v56_offline_zip.py", "docs/v56_shelter_handoff_guide.md"):
+            raw = (COMP / rel).read_bytes()
+            text = raw.decode("ascii")
+            self.assertNotIn("\r", text)
+            self.assertNotIn("\t", text)
+            self.assertTrue(text.endswith("\n") and not text.endswith("\n\n"))
+            self.assertLessEqual(max(len(x) for x in text.split("\n")), 120)
+            if rel.endswith(".py"):
+                tree = ast.parse(text)
+                for node in ast.walk(tree):
+                    self.assertNotIsInstance(node, ast.Assert)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                        self.assertNotIn(node.func.id, ("eval", "exec", "compile", "__import__"))
+
+    def test_no_train_ids_in_outputs(self):
+        lower, lengths = Z.id_sets(SYN)
+        for b in list(FILES.values()):
+            self.assertEqual(Z.id_hits(b.decode("utf-8"), SYN, lower, lengths), (0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
