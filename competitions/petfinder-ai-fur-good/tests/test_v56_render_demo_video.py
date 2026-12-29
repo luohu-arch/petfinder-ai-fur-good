@@ -684,6 +684,127 @@ class Delta1Tests(TmpCase):
                 M.png_info_strict(png_bytes(tail=t))
 
 
+class Delta2Tests(TmpCase):
+    """Delta-2: every PoC of D1-I-1, D1-I-2 and D1-N-1..D1-N-3 (Delta-1 blind review 5df21586ea69)."""
+
+    IDS = Delta1Tests.IDS
+
+    def setUp(self):
+        TmpCase.setUp(self)
+        self.fallback = os.path.join(self.tmp, "fallback")
+        os.mkdir(self.fallback)
+        self.repo = os.path.join(self.tmp, "repo")
+        self.sub = os.path.join(self.repo, "sub")
+        os.makedirs(os.path.join(self.repo, ".git"))
+        os.mkdir(self.sub)
+
+    def root_with(self, env):
+        with mock.patch.dict(os.environ, {"TMPDIR": env}), mock.patch.object(M, "TMP_ROOT_MAC", self.fallback):
+            return M.tmp_root()
+
+    # D1-I-1
+    def test_d1_i1_tmp_root_relative_tmpdir_falls_back(self):
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.sub)
+            for env in (".", "sub", "./", "..", "rel/dir"):
+                self.assertEqual(self.root_with(env), self.fallback, repr(env))
+        finally:
+            os.chdir(cwd)
+
+    def test_d1_i1_tmp_root_inside_git_checkout_falls_back(self):
+        for env in (self.sub, self.repo, self.sub + "/", os.path.join(self.repo, ".git")):
+            self.assertEqual(self.root_with(env), self.fallback, env)
+        self.assertEqual(self.root_with(self.tmp), os.path.realpath(self.tmp))
+        seen = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def spy_mkdtemp(*a, **kw):
+            seen.append(kw.get("dir"))
+            return real_mkdtemp(*a, **kw)
+        out = os.path.join(self.tmp, "out")
+        with mock.patch.dict(os.environ, {"TMPDIR": self.sub}), mock.patch.object(M, "TMP_ROOT_MAC", self.fallback), \
+                mock.patch.object(M, "Slides", FakeSlides), mock.patch.object(tempfile, "mkdtemp", spy_mkdtemp):
+            M.build_pack(out, self.IDS, None, None)
+        self.assertEqual(seen, [self.fallback])
+        self.assertEqual(os.listdir(self.sub), [])
+        self.assertEqual(os.listdir(self.fallback), [])
+
+    def test_d1_i1_tmp_root_control_chars_fall_back(self):
+        for name in ("bad\ndir", "bad\x01dir", "bad\x7fdir", "bad\tdir", "bad\rdir"):
+            d = os.path.join(self.tmp, name)
+            os.mkdir(d)
+            root = self.root_with(d)
+            self.assertEqual(root, self.fallback, repr(name))
+            self.assertFalse(any(ord(c) < 0x20 or ord(c) == 0x7F for c in root))
+            link = os.path.join(self.tmp, "link%d" % len(os.listdir(self.tmp)))
+            os.symlink(d, link)
+            self.assertEqual(self.root_with(link), self.fallback, repr(name))
+
+    # D1-I-2
+    POCS = ("a 12\u2010second render", "a 12\u2011second render", "a 12\u2013second render", "12\u2014s",
+            "12\u2212s", "took 1e3 ms", "took 1.5e2 s", "took 1E3 s", "took 12\u0301s", "took 12\u20dd s")
+
+    def test_d1_i2_timing_claim_bypasses_caught(self):
+        for t in self.POCS:
+            self.assertTrue(M.timing_claims(t), repr(t))
+        for t in ("12\u2012s", "12\u2015 min", "1e-3 s", "2.5E+1 ms", "1\u03012 s", "\uff11e\uff13 ms",
+                  "took 12\u0301\u20dd\u2013 s", "12\U0001d167s", "12\U000e0100s"):
+            self.assertTrue(M.timing_claims(t), repr(t))
+
+    def test_d1_i2_no_false_positives(self):
+        plan = M.build_plan()
+        for text in (M.script_text(plan), M.cue_text(plan), M.all_slides_text(plan)):
+            self.assertEqual(M.timing_claims(text), [])
+        self.assertEqual(M.validate_plan(plan), [])
+        for t in ("v5.1 \u2192 v5.6", "SIM-0003 \u2013 listing", "1e3", "e3 ms", "x1e3 ms", "4e5x s",
+                  "caf\u00e9 3 steps", "8/8 OK \u2014 done", "bf84f90a4bc8", "42522554dc85", "1e3sx"):
+            self.assertEqual(M.timing_claims(t), [], repr(t))
+
+    def test_d1_i2_bench_probes(self):
+        rep = M.redos_bench()
+        for name in ("timing_unicode_hyphen_cap", "timing_dash_mix_cap", "timing_sci_notation_cap",
+                     "timing_sci_exp_run_cap", "timing_combining_mark_cap", "timing_enclosing_mark_cap",
+                     "timing_mark_run_cap", "timing_unicode_hyphen_256k", "timing_sci_notation_256k",
+                     "timing_combining_mark_256k", "timing_astral_mark_256kib_utf8",
+                     "timing_math_digit_sci_256kib_utf8", "filter_names_label_run_cap",
+                     "filter_names_label_tail_cap"):
+            self.assertIn(name, rep["probes"])
+            self.assertLessEqual(max(rep["probes"][name].values()), M.REDOS_MAX_MS, name)
+
+    # D1-N-1
+    def test_d1_n1_pack_verdict_asr_fail_holds(self):
+        checks = [{"check": "plan", "status": "pass"}]
+        self.assertEqual(M.pack_verdict(checks, M.KOKORO_READY, R.ASR_FAIL)[0], M.VERDICT_HOLD)
+        self.assertEqual(M.pack_verdict(checks, M.KOKORO_READY, R.ASR_PASS)[0], M.VERDICT_GO)
+        self.assertEqual(M.pack_verdict(checks, M.KOKORO_READY, None)[0], M.VERDICT_GO_LISTEN)
+
+    # D1-N-2
+    def test_d1_n2_public_api_domain_errors(self):
+        plan = M.build_plan()
+        plan["srt"] = plan["srt"] + "\u00e9"
+        with self.assertRaises(M.RenderFail):
+            M.plan_report(plan, None)
+        for ids in ({"cs": {"bad": {"a"}}, "ci": {}}, {"cs": {1: 123}, "ci": {}}, {"cs": {}, "ci": {1: ["a"]}},
+                    {"cs": {1: {1}}, "ci": {}}, {"cs": {True: {"a"}}, "ci": {}}, {"cs": {0: {""}}, "ci": {}},
+                    {"cs": {2: {"a"}}, "ci": {}}, {"cs": {1: "a"}, "ci": {}}):
+            with self.assertRaises(M.RenderFail, msg=repr(ids)):
+                M.id_hits("hello", ids)
+        self.assertEqual(M.id_hits("x zq9zq9zq9", self.IDS), {"cs": 1, "ci": 1, "nfkc": 1})
+        self.assertTrue(M.plan_report(M.build_plan(), self.IDS)["ok"])
+
+    # D1-N-3
+    def test_d1_n3_filter_names_text_after_label(self):
+        for g in ("scale[out]movie=x.mp4", "scale[a] movie=x", "[in]scale[a][b]x", "scale[a", "scale=1:2[o]amovie",
+                  "format[a]]x"):
+            with self.assertRaises(M.RenderFail, msg=g):
+                M.filter_names(g)
+            with self.assertRaises(M.RenderFail, msg=g):
+                M.guard_ffmpeg(["ffmpeg", "-vf", g])
+        self.assertEqual(M.filter_names("[in]scale@a=1:2[out];format=yuv420p"), ["scale", "format"])
+        self.assertEqual(M.filter_names("[0:a]aresample=48000[a] [b];[a]volume=1[c]"), ["aresample", "volume"])
+
+
 @unittest.skipUnless(importlib.util.find_spec("PIL") is not None, "Pillow not installed")
 class SheetTests(unittest.TestCase):
     def test_contact_sheet(self):

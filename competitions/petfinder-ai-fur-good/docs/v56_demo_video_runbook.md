@@ -68,7 +68,7 @@ owner listen is still pending, 2 bad input (stdout empty, one `error:` line). An
 Verdicts, in this order:
 
 1. `V56_PACK_HOLD`: a check failed, or a check other than `mp4` did not run (for example the train-ID scan when
-   `--train-csv` is omitted).
+   `--train-csv` is omitted), or the ASR round trip ran and failed (also on a direct `pack_verdict` call).
 2. `V56_PACK_HOLD_NO_MP4`: Kokoro missing (only the `mp4` step did not run), everything else passed.
 3. `V56_PACK_GO_PENDING_OWNER_LISTEN`: MP4 rendered and every check passed, but no offline ASR round trip passed
    (`--asr-python` omitted or the helper could not run); same meaning as the v5.2.1
@@ -85,9 +85,11 @@ The contact sheet must end exactly at its PNG `IEND` chunk (no trailing bytes).
   verbatim in the script, the SRT, the slides and the QA JSON; the QA records presence per surface.
 - No phone timings, stopwatch readings or shelter trial numbers: a timing-claim scan (a number followed by a time
   unit, or a clock reading) must find 0 hits in the script, captions and slides. The scan runs on the
-  NFKC-normalised text with zero-width/format characters removed, accepts any run of spaces, tabs, hyphens or
-  `+` between number and unit (`12  s`, `12-second`, `12+ s`), leading decimals (`.5 s`) and the units
-  ms/millisecond(s)/us/microsecond(s)/ns as well as s/min/h and their long forms.
+  NFKC-normalised text with zero-width/format characters and combining marks (Mn, Me) removed and Unicode
+  hyphens, dashes and the minus sign (U+2010..U+2015, U+2212) mapped to `-`; it accepts any run of spaces, tabs,
+  hyphens or `+` between number and unit (`12  s`, `12-second`, `12\u2013second`, `12+ s`), leading decimals
+  (`.5 s`), scientific notation (`1e3 ms`, `1.5E2 s`) and the units ms/millisecond(s)/us/microsecond(s)/ns as
+  well as s/min/h and their long forms.
 - The airplane-mode shot is a slide labelled `[recorded demo; real-phone check NOT_YET_RUN]`; it is not a
   measurement. Listings are `SIM-0001..SIM-0012 [simulated]`. BM and ZH copy is `NEEDS_NATIVE_REVIEW`.
 - Train IDs: all 20,588 PetFinder training identifiers are scanned case-sensitive, casefolded and
@@ -98,9 +100,12 @@ The contact sheet must end exactly at its PNG `IEND` chunk (no trailing bytes).
   filter graphs must use only allowlisted filter names (no text, movie or command filters); every filter flag
   form is inspected (`-vf`, `-af`, `-filter`, `-filter:<stream spec>`, `-filter_complex`, `-lavfi`), and options
   that load a file (`-filter_script*`, `-filter_complex_script`, any `-..._script` option, the ffmpeg 7 `-/option`
-  form) are refused outright.
+  form) are refused outright. A filter graph with text after an output label (`scale[out]movie=x.mp4`) or an
+  unclosed `[` is refused.
 - Scratch work lives in a private temp dir with prefix `i709.` and is removed on exit. It is created under an
-  explicit `$TMPDIR` when that resolves to an existing writable directory, else under the macOS temp root.
+  explicit `$TMPDIR` only when it is absolute as given, has no control/DEL characters (before and after
+  resolution), resolves to an existing writable directory and lies outside every git checkout; otherwise under
+  the macOS temp root (or the platform temp dir).
 - Leak scan: emails are counted by one linear regex pass with the same result as the frozen v5.2.1 counter, so
   a 256 KiB `a@a@...` flood stays under 25.0 ms (`leak_at_flood_256k` in `redos-bench`).
 

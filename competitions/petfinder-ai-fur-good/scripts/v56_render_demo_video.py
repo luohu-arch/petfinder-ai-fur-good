@@ -121,8 +121,11 @@ FILTER_FLAG_PREFIXES = ("-filter:", "-vf:", "-af:", "-filter_complex:", "-lavfi:
 _TIME_UNITS = ("ms", "msec", "msecs", "millisecond", "milliseconds", "us", "usec", "usecs", "\u03bcs",
                "microsecond", "microseconds", "ns", "nsec", "nanosecond", "nanoseconds", "s", "sec", "secs",
                "second", "seconds", "min", "mins", "minute", "minutes", "h", "hr", "hrs", "hour", "hours")
-_TIMING_RE = re.compile(r"(?<![A-Za-z0-9.,])(?:[0-9]+(?:[.,][0-9]+)*|\.[0-9]+)[\s+\-]*(?=[hmnsu\u03bc])(?:%s)"
-                        r"(?![A-Za-z0-9])" % "|".join(sorted(_TIME_UNITS, key=len, reverse=True)), re.IGNORECASE)
+# An optional scientific exponent (1e3 ms, 1.5E2 s) follows the number; 'e' is no unit initial, so the exponent,
+# the gap class and the unit never compete for a character and the match stays linear.
+_TIMING_RE = re.compile(r"(?<![A-Za-z0-9.,])(?:[0-9]+(?:[.,][0-9]+)*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[\s+\-]*"
+                        r"(?=[hmnsu\u03bc])(?:%s)(?![A-Za-z0-9])" % "|".join(sorted(_TIME_UNITS, key=len,
+                                                                                    reverse=True)), re.IGNORECASE)
 _CLOCK_RE = re.compile(r"(?<![0-9:])[0-9]{1,2}:[0-9]{2}(?![0-9])")
 _VOICE_RE = re.compile(r"[a-z]{2}_[a-z]{1,16}")
 # Unicode format characters (category Cf, union over Unicode 13.0-15.1) plus zero-width joiners/selectors that NFKC
@@ -133,6 +136,22 @@ _ZW_RANGES = ((0xAD, 0xAD), (0x34F, 0x34F), (0x600, 0x605), (0x61C, 0x61C), (0x6
               (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
               (0xE0001, 0xE0001), (0xE0020, 0xE007F), (0xE0100, 0xE01EF))
 _ZW_RE = re.compile("[%s]" % "".join("\\U%08x-\\U%08x" % ab for ab in _ZW_RANGES))
+# One str.translate table (a single linear C pass) applied after NFKC: Unicode hyphens, dashes and the minus sign
+# (U+2010..U+2015, U+2212; NFKC keeps them) become ASCII '-', and every combining mark (categories Mn and Me of the
+# running unicodedata, all in planes 0-1 and U+E0100..U+E01EF) is deleted, so "12\u2013second", "12\u0301s" and
+# "12\u20dd s" are seen as claims.
+_HYPHENS = tuple(range(0x2010, 0x2016)) + (0x2212,)
+
+
+def _claim_table():
+    cat = unicodedata.category
+    marks = [c for r in (range(0x20000), range(0xE0000, 0xE1000)) for c in r if cat(chr(c)) in ("Mn", "Me")]
+    table = dict.fromkeys(marks)
+    table.update(dict.fromkeys(_HYPHENS, "-"))
+    return table
+
+
+_CLAIM_TABLE = _claim_table()
 # Linear C-engine email counter with exactly the semantics of the frozen v5.2.1 email_count(): one local-part
 # character consumed before '@' (so a match never starts inside the previous one), a first domain label of at most
 # 63 characters that must be followed by '.', then 1..8 '.label' groups of at most 63 characters each.
@@ -301,17 +320,18 @@ def slide_texts(slot):
 
 def claim_view(text):
     """The text the timing-claim scan sees: NFKC-normalised (fullwidth digits become ASCII) with zero-width and
-    format characters removed. Capped at MAX_CLAIM_TEXT characters before and after normalisation."""
+    format characters removed, Unicode hyphens/dashes/minus mapped to '-' and combining marks (Mn, Me) deleted.
+    Capped at MAX_CLAIM_TEXT characters before and after normalisation."""
     if not isinstance(text, str):
         raise RenderFail("timing-claim scan needs a string")
     if len(text) > MAX_CLAIM_TEXT:
         raise RenderFail("text for the timing-claim scan exceeds %d characters" % MAX_CLAIM_TEXT)
     if text.isascii():
         return text
-    view = _ZW_RE.sub("", unicodedata.normalize("NFKC", _ZW_RE.sub("", text)))
+    view = unicodedata.normalize("NFKC", _ZW_RE.sub("", text))
     if len(view) > MAX_CLAIM_TEXT:
         raise RenderFail("normalised text for the timing-claim scan exceeds %d characters" % MAX_CLAIM_TEXT)
-    return view
+    return _ZW_RE.sub("", view).translate(_CLAIM_TABLE)
 
 
 def timing_claims(text):
@@ -527,6 +547,11 @@ def id_hits(text, ids):
         return None
     if not isinstance(ids, dict) or not all(isinstance(ids.get(k), dict) for k in ("cs", "ci")):
         raise RenderFail("train-ID table malformed")
+    for k in ("cs", "ci"):
+        for ln, group in ids[k].items():
+            if not _is_int(ln) or ln < 1 or not isinstance(group, (set, frozenset)) or \
+                    not all(isinstance(i, str) and len(i) == ln for i in group):
+                raise RenderFail("train-ID table malformed")
     return {"cs": _windows(text, ids["cs"]), "ci": _windows(text.casefold(), ids["ci"]),
             "nfkc": _windows(unicodedata.normalize("NFKC", text).casefold(), ids["ci"])}
 
@@ -574,14 +599,20 @@ def sha256_hex(data):
 
 
 def tmp_root():
-    """An explicit $TMPDIR when it resolves to an existing writable directory, else the macOS temp root, else the
-    platform temp dir."""
+    """An explicit $TMPDIR when it is absolute as given, free of control/DEL characters (also after resolution),
+    resolves to an existing writable directory and lies outside every git checkout; else the macOS temp root, else
+    the platform temp dir."""
     env = os.environ.get("TMPDIR")
-    if env:
+    if env and os.path.isabs(env) and not _has_ctl(env):
         real = os.path.realpath(env)
-        if os.path.isabs(real) and os.path.isdir(real) and os.access(real, os.W_OK | os.X_OK):
+        if not _has_ctl(real) and os.path.isdir(real) and os.access(real, os.W_OK | os.X_OK) and \
+                repo_top(real) is None:
             return real
     return TMP_ROOT_MAC if os.path.isdir(TMP_ROOT_MAC) else tempfile.gettempdir()
+
+
+def _has_ctl(s):
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in s)
 
 
 def png_end(data):
@@ -611,7 +642,9 @@ def png_info_strict(data):
 # ------------------------------------------------------------------------------------------- ffmpeg guards
 
 def filter_names(graph):
-    """Filter names of an ffmpeg filter graph string (labels in [..] and instance names after @ removed)."""
+    """Filter names of an ffmpeg filter graph string (labels in [..] and instance names after @ removed). Once a
+    filter's output labels start, only further [..] labels may follow until the next ',' or ';': any other text
+    there (e.g. "scale[out]movie=x.mp4") or an unclosed '[' fails closed."""
     if not isinstance(graph, str):
         raise RenderFail("ffmpeg filter graph must be a string")
     if len(graph) > MAX_FFMPEG_ARG:
@@ -624,11 +657,28 @@ def filter_names(graph):
             if k < 0:
                 break
             p = p[k + 1:].strip()
+        k = p.find("[")
+        if k >= 0:
+            _labels_only(p, k)
+            p = p[:k]
         name = p.split("=", 1)[0].split("@", 1)[0].strip()
-        if "[" in name:
-            name = name.split("[", 1)[0].strip()
         names.append(name)
     return names
+
+
+def _labels_only(p, k):
+    """Refuse unless p[k:] is a run of closed [..] labels separated by whitespace only."""
+    n = len(p)
+    while k < n:
+        if p[k] != "[":
+            if not p[k].isspace():
+                raise RenderFail("ffmpeg filter graph has text after an output label")
+            k += 1
+            continue
+        j = p.find("]", k + 1)
+        if j < 0:
+            raise RenderFail("ffmpeg filter graph has an unclosed '['")
+        k = j + 1
 
 
 def guard_ffmpeg(argv):
@@ -1100,8 +1150,8 @@ def mp4_qa(tools, mp4):
 
 def plan_report(plan, ids):
     shape = _plan_shape(plan)
-    if shape or not isinstance(plan.get("srt"), str):
-        raise RenderFail("plan malformed: " + "; ".join(shape[:4] or ["srt is not a string"]))
+    if shape or not isinstance(plan.get("srt"), str) or not plan["srt"].isascii():
+        raise RenderFail("plan malformed: " + "; ".join(shape[:4] or ["srt is not an ASCII string"]))
     bad = validate_plan(plan)
     surfaces = {"script": script_text(plan), "srt": plan["srt"], "slides": all_slides_text(plan)}
     leaks = {k: leak_row(v, ids) for k, v in surfaces.items()}
@@ -1126,6 +1176,8 @@ def pack_verdict(checks, kokoro_status, asr_status=None):
             for c in checks):
         raise RenderFail("checks malformed")
     counts = {k: sum(1 for c in checks if c["status"] == k) for k in ("pass", "fail", "not_run")}
+    if asr_status == R.ASR_FAIL:
+        return VERDICT_HOLD, counts
     other_not_run = [c for c in checks if c["status"] == "not_run" and c["check"] != "mp4"]
     if counts["fail"] or other_not_run:
         return VERDICT_HOLD, counts
@@ -1264,7 +1316,10 @@ def redos_bench(size=256 * 1024):
         "voice_name": lambda: _VOICE_RE.fullmatch("a" * size),
         "filter_names_over_cap": lambda: _safe(lambda: filter_names("," * size)),
         "filter_names_commas_cap": lambda: filter_names("," * MAX_FFMPEG_ARG),
-        "filter_names_brackets_cap": lambda: filter_names("[" * MAX_FFMPEG_ARG),
+        "filter_names_brackets_cap": lambda: _safe(lambda: filter_names("[" * MAX_FFMPEG_ARG)),
+        "filter_names_label_run_cap": lambda: filter_names("scale" + "[a]" * ((MAX_FFMPEG_ARG - 5) // 3)),
+        "filter_names_label_tail_cap": lambda: _safe(lambda: filter_names(
+            "scale[a]" + " " * (MAX_FFMPEG_ARG - 9) + "x")),
         "filter_names_long_cap": lambda: filter_names("scale=" + "a" * (MAX_FFMPEG_ARG - 6)),
         "guard_ffmpeg_cap": lambda: _safe(lambda: guard_ffmpeg(["ffmpeg", "-vf", "scale@=" * (
             MAX_FFMPEG_ARG // 7)])),
@@ -1288,6 +1343,19 @@ def redos_bench(size=256 * 1024):
         "leak_label_run_256k": lambda: leak_row(("a@" + "b" * 63 + ".") * (size // 66), None),
         "leak_non_ascii_256k": lambda: leak_row("\u00e9" * size, None),
         "leak_backslash_256k": lambda: leak_row("\\" * size, None),
+        "timing_unicode_hyphen_cap": lambda: timing_claims("12\u2013x " * (cap // 5)),
+        "timing_dash_mix_cap": lambda: timing_claims("1" + "\u2010\u2011\u2012\u2013\u2014\u2015\u2212 " * (
+            (cap - 2) // 8) + "x"),
+        "timing_sci_notation_cap": lambda: timing_claims("1.5e2 sx " * (cap // 9)),
+        "timing_sci_exp_run_cap": lambda: timing_claims("1e" + "5" * (cap - 3) + "x"),
+        "timing_combining_mark_cap": lambda: timing_claims("1\u0301" * (cap // 2)),
+        "timing_enclosing_mark_cap": lambda: timing_claims("12\u20dd x " * (cap // 6)),
+        "timing_mark_run_cap": lambda: timing_claims("1" + "\u0301\u20dd\u2010" * ((cap - 2) // 3) + "x"),
+        "timing_unicode_hyphen_256k": lambda: _safe(lambda: timing_claims("12\u2013x " * (size // 5))),
+        "timing_sci_notation_256k": lambda: _safe(lambda: timing_claims("1e3 msx " * (size // 8))),
+        "timing_combining_mark_256k": lambda: _safe(lambda: timing_claims("1\u0301" * (size // 2))),
+        "timing_astral_mark_256kib_utf8": lambda: timing_claims("1" + "\U0001d167" * (cap - 3) + "s"),
+        "timing_math_digit_sci_256kib_utf8": lambda: timing_claims("\U0001d7cf" * (cap - 6) + "e3 ms"),
     }
     out = {}
     for name, fn in probes.items():
