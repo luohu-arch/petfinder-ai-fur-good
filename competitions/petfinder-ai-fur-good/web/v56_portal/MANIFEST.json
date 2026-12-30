@@ -1,0 +1,17 @@
+{
+ "files": {
+  "app.css": {
+   "bytes": 1069,
+   "sha256": "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d"
+  },
+  "index.html": {
+   "bytes": 2389,
+   "sha256": "16233d6374399242f2a0ba786b01d904814a7688ddb45d701d7f657c116591f1"
+  }
+ },
+ "identity": "academic",
+ "kit": "petfinder-v56-portal",
+ "translation_status": "NEEDS_NATIVE_REVIEW",
+ "version": "1.0.0",
+ "video_status": "MP4_HOLD_PENDING_KOKORO"
+}
