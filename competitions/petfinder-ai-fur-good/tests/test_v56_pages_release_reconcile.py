@@ -200,7 +200,7 @@ class PagesTests(TmpCase):
         self.assertEqual(a[1], [])
         self.assertEqual(M.canon(a[0]), M.canon(b[0]))
         routes = [r["route"] for r in a[0]["deploy"]]
-        self.assertEqual(routes, ["/v56/", "/v56_share_studio/", "/v56_portal/"])
+        self.assertEqual(routes, ["/v56/", "/v56_share_studio/", "/v56_portal/", "/v56_photo_enhancer/"])
         self.assertEqual([p["route"] for p in a[0]["preserve"]], ["/", "/v5/", "/v51/", "/v52/"])
 
 
@@ -626,6 +626,77 @@ class Delta2Tests(TmpCase):
             doc = fh.read()
         for token in ("JS_AT_CONSTANT", "share_studio.js", "line 79", "math.isfinite", "NFKD"):
             self.assertIn(token, doc)
+
+
+def _preflight_frozen():
+    """FROZEN from the layer-3 preflight source, read with ast (never imported or run)."""
+    import ast
+    with open(os.path.join(ROOT, "scripts", "v56_pages_preflight.py"), "rb") as f:
+        tree = ast.parse(f.read().decode("ascii"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["FROZEN"]:
+            return ast.literal_eval(node.value)
+    return {}
+
+
+class Item801Tests(unittest.TestCase):
+    """Item 801 DAG layer 4: a fourth deploy route for the photo enhancer and a resealed portal route."""
+
+    PE = ("/v56_photo_enhancer/", "web/v56_photo_enhancer")
+    PRESERVE = (
+        ("/", "web", False, 9, "72eddc2b7afaa1e54cf0eab0262bff4120b9410c327e031e6cc8c42d6d6b902c"),
+        ("/v5/", "web/v5", True, 11, "0de1413a7583f4949e58de00d5900e31478a5cd4bfb71c0def3d57f950e93758"),
+        ("/v51/", "web/v51", True, 11, "65b4a56c51f891b262868cde1c2d35a16f1a4a4b51c5ef3519a57dc85b709c0a"),
+        ("/v52/", "web/v52", True, 9, "9df8d64521e5ff03971d442dd0656d747df64c5c334dd58a162380bbf2a0f23f"),
+    )
+
+    def test_fourth_route_and_preserve_locks_unchanged(self):
+        self.assertEqual(len(M.DEPLOY_ROUTES), 4)
+        route, src, files, need = M.DEPLOY_ROUTES[3]
+        self.assertEqual((route, src, need), self.PE + (True,))
+        self.assertEqual([f[0] for f in files], ["MANIFEST.json", "app.css", "enhancer.js", "index.html"])
+        self.assertEqual(M.PRESERVE_ROUTES, self.PRESERVE)
+        self.assertEqual(M.JS_AT_FILE, "web/v56_share_studio/share_studio.js")
+
+    def test_portal_route_resealed_with_third_link(self):
+        man, findings, blobs = M.build_pages(M.competition_root())
+        self.assertEqual(findings, [])
+        html = blobs["web/v56_portal/index.html"].decode("ascii")
+        self.assertEqual(html.count('<a href="../v56_photo_enhancer/index.html">'), 1)
+        portal = dict((f[0], f[1:]) for f in M.DEPLOY_ROUTES[2][2])
+        self.assertEqual(portal["index.html"], (2639, M._sha(blobs["web/v56_portal/index.html"])))
+        self.assertEqual(portal["MANIFEST.json"][1][:12], "f28a50f747c8")
+
+    def test_enhancer_pins_agree_with_layer3(self):
+        frozen = _preflight_frozen()
+        for name, size, digest in M.DEPLOY_ROUTES[3][2]:
+            self.assertEqual(frozen["web/v56_photo_enhancer/" + name], digest)
+        self.assertNotIn("scripts/v56_pages_release_reconcile.py", frozen)
+
+    def test_unified_writeup_budget_and_gate(self):
+        path = os.path.join(ROOT, "writeup", "WRITEUP_V56_UNIFIED.md")
+        with open(path, "rb") as f:
+            raw = f.read()
+        text = raw.decode("ascii")
+        self.assertNotIn(b"\r", raw)
+        self.assertNotIn(M.AT, text)
+        self.assertLessEqual(max(map(len, text.split("\n"))), 120)
+        self.assertTrue(1380 <= len(text.split()) <= 1460, len(text.split()))
+        self.assertLessEqual(len(text.split()), M.WORD_LIMIT)
+        for fact in ("0.7072", "0.7038", "0.6954", "0.7748", "[0.7571, 0.7934]", "2.117x", "0.1630", "0.0176",
+                     "0.7573", "[0.7443, 0.7696]", "2.050x", "0.1675", "0.0182", "0.7740 / 0.7434", "Track A",
+                     "HOLD_CV_GATE", "HOLD_V531_GATE", "0 export bytes", "bf84f90a4bc8", "/v56_portal/", "/v56/",
+                     "/v56_share_studio/", "/v56_photo_enhancer/", "42,704 B", "302,448 B", "103,183 B",
+                     "42522554dc85", "249,087", "$0", "$0.0847", "$1.50", "MP4_HOLD_PENDING_KOKORO",
+                     "NEEDS_NATIVE_REVIEW", "NOT_YET_RUN", "UNMEASURED_PENDING_PILOT", "[simulated]"):
+            self.assertIn(fact, text)
+        spec = importlib.util.spec_from_file_location("v56_judge_kit_801", os.path.join(ROOT, "scripts",
+                                                                                        "v56_judge_kit.py"))
+        kit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kit)
+        rep = kit.check_writeup_text(text)
+        self.assertEqual((rep["status"], rep["findings"]), ("WRITEUP_GO", []))
+        self.assertEqual((text.count(kit.WRITEUP_BEGIN), text.count(kit.WRITEUP_END)), (1, 1))
 
 
 if __name__ == "__main__":

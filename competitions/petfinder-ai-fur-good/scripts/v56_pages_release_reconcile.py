@@ -13,8 +13,10 @@ empty stdout and one "error:" line on stderr; there is no --help):
 verify reconciles three things and prints one deterministic JSON report:
   1. media: the verified v5.2.2 Unlisted demo link and its pinned MP4 are recorded as v5.2.2 baseline media only;
      the v5.6 video stays MP4_HOLD_PENDING_KOKORO and the BM/ZH copy stays NEEDS_NATIVE_REVIEW.
-  2. pages: a reproducible deployment manifest for /v56/, /v56_share_studio/ and /v56_portal/ (byte counts and
-     SHA-256 read from the frozen assets) plus zero-touch locks for the live routes /, /v5/, /v51/, /v52/.
+  2. pages: a reproducible deployment manifest for /v56/, /v56_share_studio/, /v56_portal/ and (Item 801)
+     /v56_photo_enhancer/ (byte counts and SHA-256 read from the frozen assets) plus zero-touch locks for the
+     live routes /, /v5/, /v51/, /v52/. Item 801 DAG layer 4: pins the resealed layer-1 portal and the layer-0
+     photo enhancer page; nothing upstream pins this file.
   3. writeup: the v5.6 Writeup delta (read from the frozen pack script with ast, never executed) against the
      v5.2.2 Writeup draft: word budgets, placeholders, at signs, commercial cross-links and train IDs.
 """
@@ -66,9 +68,15 @@ DEPLOY_ROUTES = (
         ("index.html", 4512, "9dcf9db98fa8aa4311811836b5250575bd9ace52a8773b20de9e4a454b2cacf0"),
         ("share_studio.js", 33824, "6fcf6a898ac15d077f6329bb77956072ab2dc22581c06d750dae4d66960b70f5")), True),
     ("/v56_portal/", "web/v56_portal", (
-        ("MANIFEST.json", 425, "7740f97175bb29f595adfe36e7b4a2f4918ddf85e133eab4b19ebb273ed7d1fb"),
+        ("MANIFEST.json", 425, "f28a50f747c848ee663137fbfcad581fb61f3556103a77978dbf9e2483e49d25"),
         ("app.css", 1069, "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d"),
-        ("index.html", 2389, "16233d6374399242f2a0ba786b01d904814a7688ddb45d701d7f657c116591f1")), True),
+        ("index.html", 2639, "76271d5386958af56f7042d37dbadab037a5cbe0f54ee21db5626b21e2ce4298")), True),
+    # Item 801: the zero-upload photo enhancer (frozen at Item 786 D6 41b9cf79984f), linked from the portal.
+    ("/v56_photo_enhancer/", "web/v56_photo_enhancer", (
+        ("MANIFEST.json", 649, "825fc1d036523c9d0963dd5ec9d62751843a41238687d4515f92ec9973e63bb8"),
+        ("app.css", 2315, "0b730b57d3c4128c31214862ee8c1ae0ac656403489d18692ce81db86b8a1859"),
+        ("enhancer.js", 13474, "491f2a90c87dee271c70c6f9ec9b19df37d3e8632aa0a8233e322270082273f2"),
+        ("index.html", 4002, "3cd6d3935eeb2cd6065294ca498574218cec69648644c5e387e7f8f5210f5d21")), True),
 )
 
 # (route, source dir, recursive, file count, tree sha256): live routes that the release must not touch.

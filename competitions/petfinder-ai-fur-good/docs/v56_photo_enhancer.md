@@ -60,10 +60,10 @@ python3 -I -B -W error scripts/v56_photo_enhancer.py redos-bench
 Exit 0 means GO (`PHOTO_ENHANCER_GO`, `MATRIX_GO`, `REDOS_OK`), 1 means HOLD with a JSON report, 2 means the
 input was refused: stdout is empty and stderr holds one ASCII line. There is no `--help`.
 
-`verify` reads the four page files, the three own code files, 13 frozen files (11 prior `scripts/v56_*.py`, the
+`verify` reads the four page files, the three own code files, 11 frozen files (9 prior `scripts/v56_*.py`, the
 v5.2.1 writeup draft and launch card; bytes + SHA-256) and six frozen web trees. Each frozen tree is pinned by its
 git tree object id, recomputed from the files on disk, so any added, removed or edited file fails:
-`web/v56` `6d8d897e6ca9`, `web/v56_share_studio` `768d2b05ed1b`, `web/v56_portal` `baaa0d23af05`, `web/v5`
+`web/v56` `6d8d897e6ca9`, `web/v56_share_studio` `768d2b05ed1b`, `web/v56_portal` `83201fe17692`, `web/v5`
 `c7160e0d2f69`, `web/v51` `093cdffaa9cb`, `web/v52` `d5bc3311421d`. With `--train-csv` the file must match the
 frozen `data/raw/train.csv` pin (6,690,166 B, `589f0edc5cac`) and its 20,588 RescuerID and PetID values are
 searched for in all seven own files. `--out` writes the same report to a new file outside the root.
@@ -269,6 +269,23 @@ byte-for-byte the Delta-5 files.
 
 `redos-bench` gained 7 Delta-6 probes (91 in total), including the tight 3-character `//<U+2028>` flood.
 `simulate-matrix` is unchanged.
+
+## Item 801 DAG integration (pin layering)
+
+The portal hub now links this page, so the pins form one acyclic graph in five layers:
+
+- Layer 0 (frozen, `0 B` diff): `web/v5`, `web/v51`, `web/v52`, `web/v56`, `web/v56_share_studio`, the four
+  `web/v56_photo_enhancer/*` files and the top-level `web/` files.
+- Layer 1: `web/v56_portal/` (`index.html` gained the third link `../v56_photo_enhancer/index.html`; the
+  canonical `MANIFEST.json` was resealed; `app.css` is unchanged). New git tree id `83201fe17692` (was
+  `baaa0d23af05`).
+- Layer 2: this verifier. `FROZEN_TREES["web/v56_portal"]` is re-pinned to `83201fe17692`, and the two
+  downstream verifiers `scripts/v56_pages_preflight.py` and `scripts/v56_pages_release_reconcile.py` were dropped
+  from `FROZEN_FILES` (13 -> 11 frozen files), because they now pin this file.
+- Layer 3: `scripts/v56_pages_preflight.py` pins layers 0, 1 and 2.
+- Layer 4: `scripts/v56_pages_release_reconcile.py` pins the four deploy routes and the four preserved routes.
+
+No scanner, AST rule or bench probe changed: `simulate-matrix` and `redos-bench` are unchanged.
 
 ## Holds and identity
 

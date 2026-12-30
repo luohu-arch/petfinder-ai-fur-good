@@ -7,15 +7,16 @@ Academic entry `luohu-arch`. Offline only: 0 network, 0 browser, 0 GPU, USD 0, 0
 - `web/v56_portal/index.html`: one static judge landing page with no JavaScript, no inline handlers or styles,
   no forms, no images, no fonts and no third-party content. Its CSP meta is
   `default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'`.
-  It links, by exact-case relative paths, to `../v56/index.html` (shelter workflow) and
-  `../v56_share_studio/index.html` (share studio).
+  It links, by exact-case relative paths, to `../v56/index.html` (shelter workflow),
+  `../v56_share_studio/index.html` (share studio) and, since Item 801, `../v56_photo_enhancer/index.html`
+  (zero-upload photo enhancer).
 - `web/v56_portal/app.css`: a small offline stylesheet (no `url(`, no imports, no at-rules, no comments).
 - `web/v56_portal/MANIFEST.json`: byte length and SHA-256 of the two files above, in the `web/v56` style.
 - `scripts/v56_pages_preflight.py`: the single-command pre-publish verifier (stdlib only, no regular
   expressions, no subprocess, no network, nothing written).
 - `tests/test_v56_pages_preflight.py`: unit tests (temporary directories only under `/private/tmp`).
 
-Nothing in `web/v56/` or `web/v56_share_studio/` changes; both are pinned byte for byte.
+Nothing in `web/v56/`, `web/v56_share_studio/` or `web/v56_photo_enhancer/` changes; all are pinned byte for byte.
 
 ## Honest status shown on the portal
 
@@ -46,10 +47,14 @@ stdout empty, one `error:` line on stderr). There is no `--help`.
 
 1. Frozen pins: all 7 `web/v56/*` files (`MANIFEST.json` `1dd9ac582f8a`, the `model_v51.js` inner slice
    `bf84f90a4bc8`), all 4 `web/v56_share_studio/*` files (`MANIFEST.json` `b8631d3ac1ef`), the two earlier v5.6
-   verifier scripts, the launch card and the Writeup submission pack doc.
-2. Manifests: `web/v56/MANIFEST.json` and `web/v56_share_studio/MANIFEST.json` describe the published bytes; the
+   verifier scripts, the launch card and the Writeup submission pack doc; since Item 801 also all 4
+   `web/v56_photo_enhancer/*` files (`MANIFEST.json` `825fc1d03652`, 649 B) and the layer-2 verifier
+   `scripts/v56_photo_enhancer.py` (20 pins in total).
+2. Manifests: `web/v56/MANIFEST.json`, `web/v56_share_studio/MANIFEST.json` and
+   `web/v56_photo_enhancer/MANIFEST.json` describe the published bytes (the last two must also carry both
+   labels); the
    portal manifest is exactly the canonical bytes for the portal files.
-3. Listings: each of the three published directories lists exactly its expected names, exact case. Paths must be
+3. Listings: each of the four published directories lists exactly its expected names, exact case. Paths must be
    absolute and normalised; symlinked components, wrong-case names, non-regular files (FIFOs, devices) and hard
    links are refused, and every open uses `O_NOFOLLOW | O_NONBLOCK`. The exact case of every path component is
    proven from its parent's listing; a parent that cannot be listed (no read permission, or more than 4,096
@@ -58,8 +63,8 @@ stdout empty, one `error:` line on stderr). There is no `--help`.
    duplicate attribute on a tag, balanced tags (at most 32 deep; `html`, `head`, `body` exactly once, `head` before
    `body`, `meta`, `link`, `title` only in `head`, everything else in `body`), the exact CSP line once and inside
    `head`, only the whitelisted `meta` tags (`charset="utf-8"`, `name="referrer" content="no-referrer"`, the
-   viewport line, the CSP line; `HTML_META` otherwise), exactly one `<link rel="stylesheet" href="app.css">`, both
-   relative links exactly once as `<a href>` and resolving to listed files (checked on the parsed `href` list), no
+   viewport line, the CSP line; `HTML_META` otherwise), exactly one `<link rel="stylesheet" href="app.css">`, all
+   three relative links exactly once as `<a href>` and resolving to listed files (checked on the parsed `href` list), no
    external URLs, bare domains (`.com`, `.net`, `.org`, `t.me`, `wa.me`, `vimeo`, ...) or CDN names, only `&amp;`,
    `&lt;`, `&gt;`, `&quot;` references.
 5. Portal CSS: ASCII only, no comments, no forbidden token (`url(`, `content`, `image-set`, `src`, `var(`, ...),
@@ -95,12 +100,24 @@ the module's `Refusal` instead of a built-in error; `ids_ok` never raises and on
 unterminated `<`, `0x`, parenthesis, phrase, nesting and attribute floods. The phrase and compact views are built
 with C-level bytes passes, and the tag-stripped views are scanned only when they differ from the raw ones.
 
+## Item 801 DAG layer 3
+
+The pins form one acyclic graph. Layer 0 is the frozen pages (`web/v5`, `web/v51`, `web/v52`, `web/v56`,
+`web/v56_share_studio`, `web/v56_photo_enhancer`, top-level `web/`); layer 1 is this portal; layer 2 is
+`scripts/v56_photo_enhancer.py`, which pins the portal git tree `83201fe17692` and no downstream script; layer 3
+is this verifier, which pins layers 0 and 2 by SHA-256 and checks layer 1 on disk: `verify` reports
+`portal_tree` and `portal_tree_matches_layer2_pin`, and holds with `PORTAL_TREE` when the on-disk portal tree id
+differs from `PORTAL_TREE` (the value the layer-2 verifier pins; a unit test reads it from that file with `ast`).
+The `PORTAL_TREE` gate runs in `verify_tree` only, so the in-memory `simulate-matrix` rows keep their exact codes.
+Layer 4 (`scripts/v56_pages_release_reconcile.py`) pins upward and is not pinned here. `simulate-matrix` gained 7
+Item 801 rows (79 in total); `redos-bench` is unchanged.
+
 ## Publish runbook
 
 1. `verify --train-csv <abs path to train.csv>` twice: both `PAGES_PREFLIGHT_GO`, identical output.
 2. `simulate-matrix`: `MATRIX_GO`. 3. `redos-bench`: `REDOS_OK`.
 4. The owner reviews the commit and decides when to push; the portal is then published next to `v56/` and
-   `v56_share_studio/`.
+   `v56_share_studio/` and `v56_photo_enhancer/`.
 
 ## Limits
 

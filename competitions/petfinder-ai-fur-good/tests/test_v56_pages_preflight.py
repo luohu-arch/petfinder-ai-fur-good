@@ -93,7 +93,7 @@ class RealTreeTests(unittest.TestCase):
     def test_real_tree_go(self):
         rep = P.verify_tree(COMP)
         self.assertEqual(rep["status"], "PAGES_PREFLIGHT_GO", rep["findings"])
-        self.assertEqual(rep["frozen_pins"], 15)
+        self.assertEqual(rep["frozen_pins"], 20)
         self.assertEqual(rep["model_slice"], "bf84f90a4bc8")
 
     def test_cli_verify_deterministic(self):
@@ -540,6 +540,61 @@ class Delta2Tests(TreeCase):
 
     def test_d1_n2_code_values_close_boundary(self):
         self.assertEqual(P.code_values("<code>ab</codec>cd</code >x<code>e</code>"), ["ab</codec>cd", "e"])
+
+
+def _enhancer_portal_pin():
+    """FROZEN_TREES["web/v56_portal"] read from the layer-2 verifier source with ast (never imported or run)."""
+    import ast
+    with open(os.path.join(COMP, "scripts", "v56_photo_enhancer.py"), "rb") as f:
+        tree = ast.parse(f.read().decode("ascii"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["FROZEN_TREES"]:
+            return ast.literal_eval(node.value)["web/v56_portal"]
+    return None
+
+
+class Item801DagTests(TreeCase):
+    """Item 801 DAG layer 3: four published directories, three portal links, upward-only pins."""
+
+    PE = "web/v56_photo_enhancer"
+
+    def test_photo_enhancer_published_and_linked(self):
+        self.assertEqual(P.LINKS[-1], "../v56_photo_enhancer/index.html")
+        self.assertEqual(P.SITE_DIRS[self.PE], ("MANIFEST.json", "app.css", "enhancer.js", "index.html"))
+        self.assertEqual(P.FROZEN_SIZES[self.PE + "/MANIFEST.json"], 649)
+        self.assertEqual(P.SUB_STATUS[self.PE], {"video_status": "MP4_HOLD_PENDING_KOKORO",
+                                                 "translation_status": "NEEDS_NATIVE_REVIEW"})
+        rep = P.verify_tree(COMP)
+        self.assertEqual(rep["status"], "PAGES_PREFLIGHT_GO", rep["findings"])
+        self.assertEqual(rep["links"][-1], "../v56_photo_enhancer/index.html")
+        self.assertIn(self.PE, rep["site_dirs"])
+        self.assertEqual(HTML.count('<a href="../v56_photo_enhancer/index.html">'), 1)
+
+    def test_layer_pins_are_upward_only(self):
+        self.assertEqual(P.portal_tree_id(dict((n, real_text(P.PORTAL + "/" + n).encode("ascii"))
+                                               for n in P.PORTAL_NAMES)), P.PORTAL_TREE)
+        self.assertEqual(_enhancer_portal_pin(), P.PORTAL_TREE)
+        self.assertIn("scripts/v56_photo_enhancer.py", P.FROZEN)
+        self.assertNotIn("scripts/v56_pages_release_reconcile.py", P.FROZEN)
+        rep = P.verify_tree(COMP)
+        self.assertEqual((rep["portal_tree"], rep["portal_tree_matches_layer2_pin"]), (P.PORTAL_TREE, True))
+
+    def test_portal_tree_drift_holds(self):
+        rel = P.PORTAL + "/index.html"
+        with open(self.p(rel), "rb") as f:
+            data = f.read().replace(b"Start here", b"Begin here", 1)
+        with open(self.p(rel), "wb") as f:
+            f.write(data)
+        files = dict((n, data if n == "index.html" else real_text(P.PORTAL + "/" + n).encode("ascii"))
+                     for n in P.ASSETS)
+        with open(self.p(P.PORTAL + "/" + P.MANIFEST), "wb") as f:
+            f.write(P.manifest_bytes(files))
+        self.assertEqual(self.codes(), ["PORTAL_TREE"])
+
+    def test_enhancer_disk_edit_holds(self):
+        with open(self.p(self.PE + "/app.css"), "ab") as f:
+            f.write(b"\n")
+        self.assertEqual(self.codes(), ["FROZEN_DRIFT", "SITE_MANIFEST"])
 
 
 if __name__ == "__main__":

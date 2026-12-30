@@ -1,11 +1,14 @@
 """v5.6 unified Pages portal pre-publish verifier (Item 768; Python 3.9+, stdlib only).
 
 Offline and read-only: no network, no subprocess, no regular expressions, no dynamic code, nothing written.
-Checks, fail-closed, that the three v5.6 static pages are consistent before a GitHub Pages publish:
-  web/v56_portal/        index.html, app.css, MANIFEST.json (this item; zero JavaScript)
-  web/v56/               frozen shelter workflow (MANIFEST.json 1dd9ac582f8a, model_v51.js slice bf84f90a4bc8)
-  web/v56_share_studio/  frozen share studio (MANIFEST.json b8631d3ac1ef)
-Gates: frozen pins, manifest bytes and SHA-256 for all three directories, exact directory listings, exact-case
+Checks, fail-closed, that the four v5.6 static pages are consistent before a GitHub Pages publish:
+  web/v56_portal/          index.html, app.css, MANIFEST.json (this item; zero JavaScript)
+  web/v56/                 frozen shelter workflow (MANIFEST.json 1dd9ac582f8a, model_v51.js slice bf84f90a4bc8)
+  web/v56_share_studio/    frozen share studio (MANIFEST.json b8631d3ac1ef)
+  web/v56_photo_enhancer/  frozen zero-upload photo enhancer (MANIFEST.json 825fc1d03652; Item 801)
+Item 801 DAG layer 3: pins layer 0 (frozen pages), layer 1 (this portal) and layer 2 (scripts/v56_photo_enhancer.py),
+and nothing downstream, so the pin graph stays acyclic.
+Gates: frozen pins, manifest bytes and SHA-256 for all four directories, exact directory listings, exact-case
 relative links that resolve to listed files, strict CSP / zero JavaScript / zero inline handlers or styles / zero
 external URLs or CDNs, ASCII/LF/max_col <= 120, zero e-mail/phone/payment tokens, no commercial identity handle,
 honesty labels (MP4_HOLD_PENDING_KOKORO, NEEDS_NATIVE_REVIEW) and a v5.2.2 demo claim backed by the frozen launch
@@ -68,21 +71,33 @@ FROZEN = {
     "scripts/v56_shelter_share_kit.py": "129143c6266b03e90fcd0465dc07ca272468434785efe70b9b2f5b6553a90b63",
     "docs/v521_launch_card.md": "93194a758c44ffd2199618b65f90d23a3a9ea3cf0607f1284fd04e9c4b02bf23",
     "docs/v56_writeup_submission_pack.md": "00d6eecdaf795144ae8e2ef852925409ee80ca0beb79a1f71e42348ea976d3b9",
+    # Item 801: layer-0 photo enhancer page (frozen at Item 786 D6 41b9cf79984f) and its layer-2 verifier.
+    "web/v56_photo_enhancer/MANIFEST.json": "825fc1d036523c9d0963dd5ec9d62751843a41238687d4515f92ec9973e63bb8",
+    "web/v56_photo_enhancer/app.css": "0b730b57d3c4128c31214862ee8c1ae0ac656403489d18692ce81db86b8a1859",
+    "web/v56_photo_enhancer/enhancer.js": "491f2a90c87dee271c70c6f9ec9b19df37d3e8632aa0a8233e322270082273f2",
+    "web/v56_photo_enhancer/index.html": "3cd6d3935eeb2cd6065294ca498574218cec69648644c5e387e7f8f5210f5d21",
+    "scripts/v56_photo_enhancer.py": "e70f6dd76e9b7400e9dd1a20cc63ba61bbe8b82fcad82f4cb97e4e036406594a",
 }
 FROZEN_SIZES = {"web/v56/MANIFEST.json": 823, "web/v56/model_v51.js": 249117,
-                "web/v56_share_studio/MANIFEST.json": 558}
+                "web/v56_share_studio/MANIFEST.json": 558, "web/v56_photo_enhancer/MANIFEST.json": 649}
 MODEL_SLICE = (28, 249087, "bf84f90a4bc824d05e155852c7420daefa850ff3cb8451462ad149305fd6a06d")
 # Directories published next to the portal: {dir: names the directory must list exactly}.
 SITE_DIRS = {
     "web/v56": ("MANIFEST.json", "app.css", "core.js", "extras.js", "index.html", "model_v51.js", "triage.js"),
     "web/v56_share_studio": ("MANIFEST.json", "app.css", "index.html", "share_studio.js"),
+    "web/v56_photo_enhancer": ("MANIFEST.json", "app.css", "enhancer.js", "index.html"),
     PORTAL: PORTAL_NAMES,
 }
-SUB_STATUS = {"web/v56_share_studio": {"video_status": MP4_HOLD, "translation_status": NATIVE_REVIEW}}
+SUB_STATUS = {"web/v56_share_studio": {"video_status": MP4_HOLD, "translation_status": NATIVE_REVIEW},
+              "web/v56_photo_enhancer": {"video_status": MP4_HOLD, "translation_status": NATIVE_REVIEW}}
+# Manifests of the published sibling directories checked against their bytes (the portal one is checked apart).
+SITE_MANIFEST_DIRS = ("web/v56", "web/v56_share_studio", "web/v56_photo_enhancer")
+# Layer-1 portal tree as pinned by the layer-2 verifier (git tree object id of web/v56_portal; reported only).
+PORTAL_TREE = "83201fe1769247d291dc75814cb789723ddf14ad"
 LAUNCH_CARD = "docs/v521_launch_card.md"
 DEMO_SHA12 = "8e29b8774057"
 DEMO_FACTS = ("v5.2.2", DEMO_SHA12, "172.5 s", "Kokoro-82M", LAUNCH_CARD)
-LINKS = ("../v56/index.html", "../v56_share_studio/index.html")
+LINKS = ("../v56/index.html", "../v56_share_studio/index.html", "../v56_photo_enhancer/index.html")
 HREFS = ("app.css",) + LINKS
 
 CAPS = {"index.html": 16384, "app.css": 8192, MANIFEST: 4096}
@@ -246,9 +261,9 @@ def _entries_ok(man, names, files, prefix):
 
 
 def check_site_manifests(files):
-    """The frozen web/v56 and share studio manifests must describe the published bytes exactly."""
+    """The frozen web/v56, share studio and photo enhancer manifests must describe the published bytes exactly."""
     out = []
-    for d in ("web/v56", "web/v56_share_studio"):
+    for d in SITE_MANIFEST_DIRS:
         rel = d + "/" + MANIFEST
         b = files.get(rel)
         if b is None:
@@ -798,7 +813,7 @@ def _norm_link(href):
 
 
 def verify_files(files, ids=None):
-    """Pure check of a {relpath: bytes} map (portal, the two site directories, frozen and own paths) -> findings."""
+    """Pure check of a {relpath: bytes} map (portal, the three site directories, frozen and own paths) -> findings."""
     if type(files) is not dict or not all(type(k) is str and type(v) is bytes for k, v in files.items()):
         raise Refusal("verify_files needs a {str: bytes} map")
     if ids is not None and not ids_ok(ids):
@@ -894,13 +909,28 @@ def codes(findings):
     return sorted(set(f["code"] for f in findings))
 
 
+def portal_tree_id(portal):
+    """Git tree object id of the flat portal directory ({name: bytes}, all 100644), or None if a file is missing."""
+    if type(portal) is not dict or sorted(portal) != sorted(PORTAL_NAMES):
+        return None
+    raw = b""
+    for n in sorted(PORTAL_NAMES):
+        b = portal[n]
+        if type(b) is not bytes:
+            return None
+        raw += b"100644 " + n.encode("ascii") + b"\0" + hashlib.sha1(b"blob %d\0" % len(b) + b).digest()
+    return hashlib.sha1(b"tree %d\0" % len(raw) + raw).hexdigest()
+
+
 def report(findings, files, ids):
     portal = dict((n, files[PORTAL + "/" + n]) for n in PORTAL_NAMES if PORTAL + "/" + n in files)
+    tree = portal_tree_id(portal)
     rep = {
         "command": "verify", "schema": SCHEMA, "item": ITEM, "identity": IDENTITY,
         "status": "PAGES_PREFLIGHT_GO" if not findings else "PAGES_PREFLIGHT_HOLD",
         "findings": findings, "codes": codes(findings),
         "portal_files": dict((n, {"bytes": len(b), "sha256": sha256(b)}) for n, b in sorted(portal.items())),
+        "portal_tree": tree, "portal_tree_matches_layer2_pin": tree == PORTAL_TREE,
         "frozen_pins": len(FROZEN), "model_slice": MODEL_SLICE[2][:12], "links": list(LINKS),
         "site_dirs": sorted(SITE_DIRS), "video_status": MP4_HOLD, "translation_status": NATIVE_REVIEW,
         "demo_reference": {"release": "v5.2.2", "mp4_sha12": DEMO_SHA12, "source": LAUNCH_CARD,
@@ -1059,9 +1089,19 @@ def read_tree(root):
     return out, files
 
 
+def check_portal_tree(files):
+    """Item 801 layer pin: the on-disk portal must hash to the git tree id pinned by the layer-2 verifier."""
+    portal = dict((n, files[PORTAL + "/" + n]) for n in PORTAL_NAMES if PORTAL + "/" + n in files)
+    if len(portal) == len(PORTAL_NAMES) and portal_tree_id(portal) != PORTAL_TREE:
+        return [_f("PORTAL_TREE", PORTAL, "git tree id drift from the layer-2 pin")]
+    return []
+
+
 def verify_tree(root, ids=None):
+    """verify_files on the disk tree plus the layer-1 portal tree pin (kept out of verify_files so the in-memory
+    simulate-matrix mutations keep their exact expected codes)."""
     fs, files = read_tree(root)
-    return report(_uniq(fs + verify_files(files, ids)), files, ids)
+    return report(_uniq(fs + verify_files(files, ids) + check_portal_tree(files)), files, ids)
 
 
 class CappedReader(io.RawIOBase):
@@ -1182,6 +1222,7 @@ def _flip(rel, at):
 ANCHOR_BODY = "<main class=\"layout\">"
 ANCHOR_LINK = "<a href=\"../v56_share_studio/index.html\">"
 ANCHOR_V56 = "<a href=\"../v56/index.html\">"
+ANCHOR_PE = "<a href=\"../v56_photo_enhancer/index.html\">"
 ANCHOR_SHEET = "<link rel=\"stylesheet\" href=\"app.css\">"
 
 
@@ -1283,6 +1324,18 @@ def scenarios():
                               + COMMERCIAL_HANDLES[0][2:] + "</h2>"), ["IDENTITY_LEAK"]),
         ("named_at_entity", _html("Privacy</h2>", "Privacy &" "commat;x</h2>"), ["HTML_ENTITY", "PII"]),
         ("bare_domain", _html("Privacy</h2>", "Privacy example.com</h2>"), ["URL"]),
+        # Item 801: the photo enhancer is the fourth published directory and the third portal link.
+        ("frozen_enhancer_js_edit", _flip("web/v56_photo_enhancer/enhancer.js", 400),
+         ["FROZEN_DRIFT", "SITE_MANIFEST"]),
+        ("frozen_enhancer_manifest_edit", _flip("web/v56_photo_enhancer/MANIFEST.json", 97),
+         ["FROZEN_DRIFT", "SITE_MANIFEST"]),
+        ("enhancer_extra_file", _set("web/v56_photo_enhancer/notes.txt", b"x\n"), ["SITE_LISTING"]),
+        ("enhancer_target_missing", _drop("web/v56_photo_enhancer/index.html"),
+         ["FROZEN_DRIFT", "LINK_TARGET", "SITE_MANIFEST"]),
+        ("enhancer_link_wrong_case", _html(ANCHOR_PE, "<a href=\"../v56_photo_enhancer/Index.html\">"),
+         ["HTML_HREF", "HTML_LINKS"]),
+        ("enhancer_link_dropped", _html(ANCHOR_PE, "<a href=\"../v56/index.html\">"), ["HTML_LINKS"]),
+        ("enhancer_verifier_edit", _flip("scripts/v56_photo_enhancer.py", 300), ["FROZEN_DRIFT"]),
     ]
 
 

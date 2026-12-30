@@ -11,7 +11,8 @@ no deploy, no upload. `scripts/v56_pages_release_reconcile.py` is stdlib only an
    only. The link comes from the Item 571 release record; the repository launch card keeps its placeholder, and the
    verifier checks that the card still names the MP4 hash and does not carry the link. For v5.6 the report keeps
    `MP4_HOLD_PENDING_KOKORO`, `NEEDS_NATIVE_REVIEW`, `video_url: null` and no Kokoro render or upload claim.
-2. Pages. A deterministic deployment manifest for `/v56/`, `/v56_share_studio/` and `/v56_portal/`: every file
+2. Pages. A deterministic deployment manifest for `/v56/`, `/v56_share_studio/`, `/v56_portal/` and (since Item
+   801) `/v56_photo_enhancer/`: every file
    with its byte count and SHA-256, read from the frozen assets and compared with the pins and with each
    directory's own `MANIFEST.json`. Each deploy route is a new subdirectory (`PUBLISH_NEW_SUBDIR`).
    Zero-touch locks cover the live routes `/` (top-level files), `/v5/`, `/v51/` and `/v52/` (recursive), each with
@@ -51,8 +52,9 @@ casefolded; duplicate routes or sources and any ancestor/descendant overlap betw
 (on the route and on the source) are refused, except below the top-level-files lock for `/`, which covers only
 its own files. Recursive preserved routes also record every subdirectory in the tree digest, so adding or removing
 even an empty directory is `PRESERVE_DRIFT` when pinned. Each deploy `MANIFEST.json` must list exactly its files
-as `{"bytes": int, "sha256": str}` with exact types (`6.0` and `true` are mismatches); `/v56_share_studio/` and
-`/v56_portal/` must also carry `video_status` and `translation_status` (`PAGES_STATUS_MISSING`), pinned or not.
+as `{"bytes": int, "sha256": str}` with exact types (`6.0` and `true` are mismatches); `/v56_share_studio/`,
+`/v56_portal/` and `/v56_photo_enhancer/` must also carry `video_status` and `translation_status`
+(`PAGES_STATUS_MISSING`), pinned or not.
 
 Strict JSON refuses duplicate keys, `NaN`, more than 32 levels and any number longer than 32 characters (the same
 answer on Python 3.9, 3.12 and 3.13). Every float is also checked with `math.isfinite`, so an overflowing literal
@@ -135,7 +137,20 @@ synthetic ID table (prefix `zq`, which no real hex ID has) instead of `train.csv
 Item 776 R0 blind-review finding (`I-1` to `I-5`, `N-1` to `N-3`); `Delta2Tests` reproduces each Delta-1 blind
 re-review finding (`D1-I-1` to `D1-I-3`, `D1-N-1`, `D1-N-2`) with its fresh probes `f01` to `f11`.
 
+## Item 801 DAG layer 4
+
+Item 801 links the zero-upload photo enhancer from the portal. `DEPLOY_ROUTES` now has four routes: the
+`/v56_portal/` pins moved to the resealed portal (`index.html` `2,639 B` `76271d538695`, `MANIFEST.json` `425 B`
+`f28a50f747c8`, `app.css` unchanged `6cd6f291ced2`), and `/v56_photo_enhancer/` was appended with the four frozen
+files of Item 786 D6 (`MANIFEST.json` `649 B` `825fc1d03652`, `app.css` `2,315 B` `0b730b57d3c4`, `enhancer.js`
+`13,474 B` `491f2a90c87d`, `index.html` `4,002 B` `3cd6d3935eeb`; status keys required). `PRESERVE_ROUTES` is
+byte-for-byte unchanged, 4 deploy plus 4 preserved routes stay well under `MAX_ROUTES`, and no scanner exemption
+was added: `JS_AT_FILE` is still only `web/v56_share_studio/share_studio.js`. This is the top layer of the pin
+graph (layer 0 pages, layer 1 portal, layer 2 photo enhancer verifier, layer 3 portal preflight, layer 4 this
+file); no other verifier pins this file. Three Item 801 unit tests check the route table, the resealed portal
+blob and that the photo enhancer pins agree with the layer-3 preflight (read with `ast`).
+
 ## Limits
 
 The script cannot see the live site, the Pages deploy state or the video page. It does not deploy; the owner
-publishes the three subdirectories next to the preserved routes after review.
+publishes the four subdirectories next to the preserved routes after review.

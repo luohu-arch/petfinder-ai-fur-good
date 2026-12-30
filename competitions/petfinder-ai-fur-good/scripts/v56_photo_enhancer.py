@@ -54,16 +54,19 @@ APP_NAMES = tuple(sorted(ASSETS + (MANIFEST,)))
 OWN_CODE = ("docs/v56_photo_enhancer.md", "scripts/v56_photo_enhancer.py", "tests/test_v56_photo_enhancer.py")
 OWN = tuple(APP + "/" + n for n in APP_NAMES) + OWN_CODE
 
-# Frozen web trees: git tree object id (SHA-1) of each flat directory at base 53b9041e9e4f.
+# Frozen web trees: git tree object id (SHA-1) of each flat directory at base 53b9041e9e4f, except web/v56_portal,
+# re-pinned by Item 801 to the portal hub that links this page (DAG layer 1 below this layer-2 verifier).
 FROZEN_TREES = {
     "web/v5": "c7160e0d2f69e3a8af3980735c94923d36865397",
     "web/v51": "093cdffaa9cb65deb7fdf88da50470a97a42d7cc",
     "web/v52": "d5bc3311421d1ebd1e916e7ac07c1244e5f9cb21",
     "web/v56": "6d8d897e6ca9867fbab1fda3211c966e659b803a",
-    "web/v56_portal": "baaa0d23af055e5397533f2f866c75542129f8fe",
+    "web/v56_portal": "83201fe1769247d291dc75814cb789723ddf14ad",
     "web/v56_share_studio": "768d2b05ed1bc3ceedb8827d9aa390efeb5712be",
 }
-# Frozen files: (bytes, SHA-256).
+# Frozen files: (bytes, SHA-256). Item 801: the downstream verifiers scripts/v56_pages_preflight.py (layer 3) and
+# scripts/v56_pages_release_reconcile.py (layer 4) are not pinned here; they pin this file, so the pin graph
+# stays acyclic.
 FROZEN_FILES = {
     "docs/v521_launch_card.md": (5396, "93194a758c44ffd2199618b65f90d23a3a9ea3cf0607f1284fd04e9c4b02bf23"),
     "scripts/v56_cue33_trilingual_coherence.py":
@@ -72,9 +75,6 @@ FROZEN_FILES = {
     "scripts/v56_kokoro_recovery_preflight.py":
         (65814, "60a62c5f420fc0e4cda1982967954006015f331d33dd23eeadb1b3ef3d33fe7f"),
     "scripts/v56_offline_zip.py": (41007, "0b0fa8543c42622accd158d850deb22a84a1c19610c9b90c7e3b59beff06610d"),
-    "scripts/v56_pages_preflight.py": (71399, "e5318be488b092f89cdf03623be9a634f9894c5ddd75347f06fe47d67f0efd57"),
-    "scripts/v56_pages_release_reconcile.py":
-        (69667, "4177a4b656f8e00a2339feb2d25284b103f7280e7bed1157a137710c455a9ca1"),
     "scripts/v56_render_demo_video.py": (71064, "93eeefd087b84017c0a9cc295172a124cc40e7fa27738290ac141c8f4a074256"),
     "scripts/v56_share_studio.py": (68041, "3c5a1be3ce09bf919d37c0341c9cf7deea8ce856065c5c5e93059aba6213560c"),
     "scripts/v56_shelter_share_kit.py": (105589, "129143c6266b03e90fcd0465dc07ca272468434785efe70b9b2f5b6553a90b63"),

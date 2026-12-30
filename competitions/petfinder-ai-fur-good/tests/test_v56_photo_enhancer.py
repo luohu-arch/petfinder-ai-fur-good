@@ -87,6 +87,31 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(list(obj), sorted(obj))
 
 
+class DagLayerTests(unittest.TestCase):
+    """Item 801: this layer-2 verifier pins the layer-1 portal hub and nothing downstream (acyclic pin graph)."""
+
+    DOWNSTREAM = ("scripts/v56_pages_preflight.py", "scripts/v56_pages_release_reconcile.py")
+
+    def test_portal_tree_repinned_to_three_link_hub(self):
+        self.assertEqual(pe.FROZEN_TREES["web/v56_portal"], "83201fe1769247d291dc75814cb789723ddf14ad")
+        with open(os.path.join(ROOT, "web/v56_portal/index.html"), "rb") as fh:
+            html = fh.read().decode("ascii")
+        self.assertEqual(html.count('<a href="../v56_photo_enhancer/index.html">'), 1)
+        self.assertIn("links to the three offline v5.6 pages", html)
+
+    def test_no_downstream_pins(self):
+        for rel in self.DOWNSTREAM:
+            self.assertNotIn(rel, pe.FROZEN_FILES)
+        self.assertEqual(len(pe.FROZEN_FILES), 11)
+        self.assertNotIn("v56_pages_", "".join(sorted(pe.FROZEN_FILES)))
+
+    def test_tree_without_downstream_scripts_is_go(self):
+        tmp = make_tree(self)
+        for rel in self.DOWNSTREAM:
+            self.assertFalse(os.path.exists(os.path.join(tmp, rel)))
+        self.assertEqual(pe.verify_tree(tmp)["status"], pe.GO)
+
+
 class VerifyTests(unittest.TestCase):
     def test_real_tree_go_and_deterministic(self):
         a = pe.verify_tree(ROOT)
@@ -95,7 +120,7 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(pe.dumps(a), pe.dumps(b))
         self.assertEqual(a["frozen_trees"]["web/v56"], "6d8d897e6ca9")
         self.assertEqual(a["frozen_trees"]["web/v56_share_studio"], "768d2b05ed1b")
-        self.assertEqual(a["frozen_trees"]["web/v56_portal"], "baaa0d23af05")
+        self.assertEqual(a["frozen_trees"]["web/v56_portal"], "83201fe17692")
 
     def test_matrix_go(self):
         rep, rc = pe.simulate_matrix(ROOT)
