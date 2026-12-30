@@ -26,6 +26,13 @@ hashing streams `4 MiB` chunks, so the probe never holds a weight file in memory
 runbook, the cue-33 doc and the v5.2.1 renderer and reports `DOC_DRIFT` if any pinned name, hash, voice or cue-33
 constant is no longer there.
 
+The direct Python API (`doc_findings()`, `diagnose()`, `readiness()`) accepts an optional `read_doc` hook. It must
+be `None` (read the real files) or callable; any other value, including falsy ones such as `False`, `""`, `0` and
+`[]`, raises `Refusal` before any probe. The hook fails closed: if it raises any exception, or returns anything but
+exact `bytes` of at most `1,048,576 B` (`bytes` subclasses, `bytearray`, `memoryview`, `str`, `None`, `int`, over-cap
+bytes), or bytes that are not UTF-8, that document is reported as `DOC_DRIFT` `"unreadable"`; it never crashes and
+never passes.
+
 ## Commands
 
 Run from `competitions/petfinder-ai-fur-good` with `python3 -I -B -W error scripts/v56_kokoro_recovery_preflight.py
@@ -82,14 +89,19 @@ Only the frozen pins can make `render_eligible` true.
 
 Uses the frozen pins only: the Python API `readiness()` refuses (`Refusal`) any `pins` other than the frozen tuple
 and any `plan_data`/`srt_data` that is not exact `bytes` (checked before hashing), so it can never report
-`RERENDER_INPUTS_READY` on stub weights. `readiness_synthetic()` is the synthetic-stub variant used only by the
+`RERENDER_INPUTS_READY` on stub weights. A `pins` value other than the frozen object itself is accepted only if it
+is an exact `tuple` of three exact 3-`tuple`s whose elements are exact `str`, `str`, `int`; that structure is
+checked before any `==`, so a caller-defined `__eq__` (always-true or raising) never runs, and `tuple`, `str` or
+`int` subclasses are refused. An exact-type equal clone is accepted and behaves like the frozen pins.
+`readiness_synthetic()` is the synthetic-stub variant used only by the
 matrix; it applies the same `--model-dir` and `bytes` checks. Inputs `--plan` (`64 KiB` cap) and `--srt` (`64 KiB`
 cap) must be regular files with one link, no symlink component and the exact case of every path component (refused
 otherwise). Findings (any finding is `RERENDER_HOLD_CUE33_CONTRACT`): `PLAN_PIN`, `SRT_PIN`, `PLAN_MALFORMED`,
 `PLAN_SCHEMA`, `PLAN_CUE33` (`before_ms` exactly `313`, `after_ms` exactly `1000`, exact `int`, `bool` never
 passes), `PLAN_MARGIN`, `PLAN_CUE_COUNT`, `PLAN_DURATION`, `PLAN_MP4_HOLD` (`MP4_HOLD_PENDING_KOKORO` with an
 explicit `video_link: null`), `PLAN_SOURCE` (pack `aa2e6424b81c`), `PLAN_SRT_SHA` (every checked string field must
-be an exact `str`; a `str` subclass is a finding); `SRT_FORMAT` (strict ASCII LF SRT, sequential indexes, 1-2 lines
+be an exact `str`, and every dict walked must have exact `str` keys, so a direct API call with a `str`-subclass key
+is a finding, not a pass); `SRT_FORMAT` (strict ASCII LF SRT, sequential indexes, 1-2 lines
 of 1-42 characters), `SRT_ORDER`, `SRT_OVERLAP`, `SRT_CUE_COUNT`, `SRT_DURATION`, `CUE33_NOT_PATCHED` (cue 32
 `163,500..168,000`, cue 33 `168,000..169,000`), `CUE33_MARGIN` (at least `500 ms`), `CUE33_ORPHAN` (at least 3
 words); `DOC_DRIFT`. Without findings, any Kokoro verdict other than `KOKORO_WEIGHTS_VERIFIED` gives
@@ -98,10 +110,12 @@ words); `DOC_DRIFT`. Without findings, any Kokoro verdict other than `KOKORO_WEI
 
 ### simulate-recovery-matrix
 
-`121` fixed scenarios without a filesystem (synthetic 35-cue SRT and plan: cue-33 margin, duration and count drift,
+`129` fixed scenarios without a filesystem (synthetic 35-cue SRT and plan: cue-33 margin, duration and count drift,
 orphan word, SRT framing; plan drift incl. `bool`/`float` as `int`, MP4 hold and link; strict JSON and tree hygiene;
-verdict precedence; recovery determinism; `str`-subclass plan fields; `17` direct-API refusals (`probe_model_dir`,
-`readiness_synthetic`, non-`bytes` inputs and stub pins for `readiness`); `6` cumulative string-character budget
+verdict precedence; recovery determinism; `str`-subclass plan fields and a `str`-subclass plan key; `22` direct-API
+refusals (`probe_model_dir`, `readiness_synthetic`, non-`bytes` inputs, stub pins, a raising-`__eq__` pins tuple and
+`str`-subclass pins for `readiness`, non-callable `read_doc` for `readiness`, `diagnose` and `doc_findings`); `2`
+fail-closed `read_doc` hooks (raising, returning `str`); `6` cumulative string-character budget
 cases; `22` CLI refusals; `6` lexical path traps). With `--fs-dir` (an existing, empty, real directory of exact
 case) `33` more scenarios build and remove real traps: missing directory, file as directory and as parent, symlinked
 directory and parent, wrong-case directory, valid synthetic stubs (and the same stubs against the frozen pins:
@@ -137,5 +151,5 @@ UTF-8 encode. The same validator runs before every JSON output.
 
 ## Tests
 
-`python3 -I -B -W error tests/test_v56_kokoro_recovery_preflight.py` (49 stdlib `unittest` tests, 13 of them in
-`Delta1Tests`, temp dirs under `/private/tmp/i751.*`, no stdout).
+`python3 -I -B -W error tests/test_v56_kokoro_recovery_preflight.py` (55 stdlib `unittest` tests, 13 of them in
+`Delta1Tests` and 6 in `Delta2Tests`, temp dirs under `/private/tmp/i751.*`, no stdout).

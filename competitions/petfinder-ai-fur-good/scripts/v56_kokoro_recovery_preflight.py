@@ -387,13 +387,29 @@ def _here(rel):
     return os.path.join(base, *rel.split("/"))
 
 
+def _check_read_doc(read):
+    """`read_doc` is None (read the real files) or a callable; anything else (False, "", 0, [], 123) is refused."""
+    if read is not None and not callable(read):
+        raise Refusal("read_doc must be callable")
+
+
 def doc_findings(read=None):
     """DOC_DRIFT findings: the frozen docs and the v5.2.1 renderer must still carry the pinned names, hashes, voice and
-    cue-33 constants this tool embeds."""
+    cue-33 constants this tool embeds. A `read` hook fails closed: any exception it raises, or any result that is
+    not exact `bytes` of at most DOC_CAP, is recorded as DOC_DRIFT "unreadable"."""
+    _check_read_doc(read)
     out = []
     for rel, needles in DOC_NEEDLES:
         try:
-            data = read(rel) if read else _read_doc(_here(rel))
+            if read is not None:
+                try:
+                    data = read(rel)
+                except Exception:
+                    data = None
+                if type(data) is not bytes or len(data) > DOC_CAP:
+                    raise OSError("unreadable doc")
+            else:
+                data = _read_doc(_here(rel))
             text = data.decode("utf-8")
         except (OSError, UnicodeDecodeError, Refusal):
             out.append({"code": "DOC_DRIFT", "file": rel, "detail": "unreadable"})
@@ -631,6 +647,7 @@ def parse_expected_sums(data):
 
 def diagnose(model_dir, sums_data=None, read_doc=None):
     check_path(model_dir, "--model-dir")
+    _check_read_doc(read_doc)
     pins = FROZEN_PINS
     if sums_data is not None:
         try:
@@ -721,9 +738,17 @@ def srt_findings(cues):
     return sorted(set(out))
 
 
+def _exact_keys(d):
+    for k in d:
+        if type(k) is not str:
+            return False
+    return True
+
+
 def _get(d, *keys):
+    """Walk exact-`str`-keyed dicts only, so a direct API caller's {StrSub(k): v} cannot stand in for {k: v}."""
     for k in keys:
-        if type(d) is not dict or k not in d:
+        if type(d) is not dict or not _exact_keys(d) or k not in d:
             return None
         d = d[k]
     return d
@@ -769,12 +794,27 @@ def _check_bytes(x, flag):
         raise Refusal("%s must be exact bytes" % flag)
 
 
+def _exact_frozen_pins(pins):
+    """Exact structure and exact element types are checked before any `==`, so no caller-defined __eq__ ever runs."""
+    if type(pins) is not tuple or len(pins) != len(FROZEN_PINS):
+        return False
+    for row, want in zip(pins, FROZEN_PINS):
+        if type(row) is not tuple or len(row) != 3:
+            return False
+        if type(row[0]) is not str or type(row[1]) is not str or type(row[2]) is not int:
+            return False
+        if row != want:
+            return False
+    return True
+
+
 def readiness(model_dir, plan_data, srt_data, pins=FROZEN_PINS, read_doc=None):
     """Frozen pins only: any other `pins` value is refused, so this never reports READY on stub weights."""
     check_path(model_dir, "--model-dir")
-    if pins is not FROZEN_PINS and (type(pins) is not tuple or pins != FROZEN_PINS):
+    if pins is not FROZEN_PINS and not _exact_frozen_pins(pins):
         raise Refusal("readiness uses the frozen pins only")
     pins = FROZEN_PINS
+    _check_read_doc(read_doc)
     _check_bytes(plan_data, "--plan")
     _check_bytes(srt_data, "--srt")
     findings = []
@@ -1059,6 +1099,18 @@ def _pure_scenarios():
     rows.append(("api_readiness_plan_bytearray", "REFUSED", _api(readiness, nx, bytearray(b"{}"), b"")))
     rows.append(("api_readiness_stub_pins", "REFUSED", _api(readiness, nx, b"{}", b"", STUB_PINS)))
     rows.append(("api_synthetic_plan_str", "REFUSED", _api(readiness_synthetic, nx, "{}", b"")))
+    # Delta-2: read_doc hook validation, exact-type pins before `==`, exact-str plan keys.
+    rows.append(("api_readiness_read_doc_false", "REFUSED", _api(readiness, nx, b"{}", b"", FROZEN_PINS, False)))
+    rows.append(("api_diagnose_read_doc_int", "REFUSED", _api(diagnose, nx, None, 123)))
+    rows.append(("api_doc_findings_read_empty_list", "REFUSED", _api(doc_findings, [])))
+    rows.append(("doc_hook_raises_unreadable", 3, len(doc_findings(_raise_value_error))))
+    rows.append(("doc_hook_str_unreadable", 3, len(doc_findings(lambda rel: "text"))))
+    rows.append(("api_readiness_pins_boom_eq", "REFUSED",
+                 _api(readiness, nx, b"{}", b"", (_BoomEq(),) * len(FROZEN_PINS))))
+    rows.append(("api_readiness_pins_str_subclass", "REFUSED",
+                 _api(readiness, nx, b"{}", b"", tuple((s_cls(n), h, c) for n, h, c in FROZEN_PINS))))
+    rows.append(("plan_str_subclass_key", ["PLAN_SOURCE"],
+                 pf(source={s_cls("pack_sums_sha12"): PACK_SUMS_SHA12})))
     cjk = "\u4e2d" * 65536
     rows.append(("tree_shared_64k_cjk_x16382", "MALFORMED", tm([cjk] * 16382)))
     rows.append(("tree_shared_64k_ascii_x16382", "MALFORMED", tm(["a" * 65536] * 16382)))
@@ -1084,6 +1136,19 @@ def _dag(depth, node=None):
     for _i in range(depth):
         node = [node, node]
     return node
+
+
+class _BoomEq(object):
+    """A pins element whose __eq__ must never run (exact-type checks come first)."""
+
+    def __eq__(self, other):
+        raise RuntimeError("__eq__ invoked")
+
+    __hash__ = object.__hash__
+
+
+def _raise_value_error(rel):
+    raise ValueError("hook failure for " + rel)
 
 
 def _api(fn, *args):

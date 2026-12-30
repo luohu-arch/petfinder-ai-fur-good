@@ -495,5 +495,142 @@ class Delta1Tests(_TmpCase):
             os.close(r)
 
 
+class _BoomEq(object):
+    def __eq__(self, other):
+        raise RuntimeError("__eq__ invoked")
+
+    __hash__ = object.__hash__
+
+
+class _AlwaysEq(object):
+    def __eq__(self, other):
+        return True
+
+    def __ne__(self, other):
+        return False
+
+    __hash__ = object.__hash__
+
+
+class Delta2Tests(_TmpCase):
+    """Item 751 Delta-2: D1 blind review D1-I-1, D1-I-2 and D1-N-1."""
+
+    def real_inputs(self):
+        srt = K._synthetic_srt()
+        plan = json.dumps(K._synthetic_plan(hashlib.sha256(srt).hexdigest())).encode("ascii")
+        return plan, srt
+
+    # D1-I-1
+    def test_d1_i1_falsy_and_non_callable_read_doc_refused(self):
+        good = self.stubs()
+        plan, srt = self.real_inputs()
+        sums = json.dumps(dict((n, h) for n, h, _c in K.STUB_PINS)).encode("ascii")
+        for bad in (False, "", 0, [], 123):
+            with self.assertRaises(K.Refusal, msg=repr(bad)):
+                K.doc_findings(bad)
+            with self.assertRaises(K.Refusal, msg=repr(bad)):
+                K.doc_findings(read=bad)
+            with self.assertRaises(K.Refusal, msg=repr(bad)):
+                K.diagnose(good, sums, bad)
+            with self.assertRaises(K.Refusal, msg=repr(bad)):
+                K.readiness(good, plan, srt, read_doc=bad)
+
+    def test_d1_i1_bad_hook_results_fail_closed(self):
+        fb = type("FakeBytes", (bytes,), {})
+        big = b"a" * (K.DOC_CAP + 1)
+
+        def raise_value(rel):
+            raise ValueError(rel)
+
+        def raise_runtime(rel):
+            raise RuntimeError(rel)
+
+        def raise_os(rel):
+            raise OSError(rel)
+
+        hooks = (lambda rel: fb(b"x"), lambda rel: "text", lambda rel: None, lambda rel: bytearray(b"x"),
+                 lambda rel: 7, lambda rel: big, lambda rel: memoryview(b"x"), raise_value, raise_runtime,
+                 raise_os, lambda rel: b"\xff")
+        n_docs = len(K.DOC_NEEDLES)
+        good = self.stubs()
+        plan, srt = self.real_inputs()
+        sums = json.dumps(dict((n, h) for n, h, _c in K.STUB_PINS)).encode("ascii")
+        for hook in hooks:
+            out = K.doc_findings(hook)
+            self.assertEqual([d["detail"] for d in out], ["unreadable"] * n_docs)
+            rep, rc = K.diagnose(good, sums, hook)
+            self.assertEqual((rep["status"], rc, rep["render_eligible"]), (K.V_DOC_DRIFT, 1, False))
+            self.assertEqual(len(rep["doc_findings"]), n_docs)
+            rep, rc = K.readiness(good, plan, srt, read_doc=hook)
+            self.assertIn("DOC_DRIFT", rep["findings"])
+            self.assertEqual((rc, rep["video"]), (1, K.MP4_HOLD))
+
+    def test_d1_i1_exact_bytes_at_cap_is_read(self):
+        out = K.doc_findings(lambda rel: b"a" * K.DOC_CAP)
+        self.assertTrue(out and all(d["detail"].startswith("missing pinned text: ") for d in out))
+        self.assertEqual(K.doc_findings(None), [])
+
+    # D1-I-2
+    def test_d1_i2_pins_exact_types_before_eq(self):
+        good = self.stubs()
+        plan, srt = self.real_inputs()
+        s_cls = type("StrSub", (str,), {})
+        i_cls = type("IntSub", (int,), {})
+        t_cls = type("TupleSub", (tuple,), {})
+        n = len(K.FROZEN_PINS)
+        bad_pins = (
+            (_BoomEq(),) * n,
+            _AlwaysEq(),
+            (_AlwaysEq(),) * n,
+            tuple((_AlwaysEq(), _AlwaysEq(), _AlwaysEq()) for _ in range(n)),
+            tuple((s_cls(a), b, c) for a, b, c in K.FROZEN_PINS),
+            tuple((a, s_cls(b), c) for a, b, c in K.FROZEN_PINS),
+            tuple((a, b, i_cls(c)) for a, b, c in K.FROZEN_PINS),
+            t_cls(K.FROZEN_PINS),
+            tuple(t_cls(r) for r in K.FROZEN_PINS),
+            K.FROZEN_PINS[:-1],
+            K.FROZEN_PINS + K.FROZEN_PINS[:1],
+            tuple(r + (0,) for r in K.FROZEN_PINS),
+            tuple((a, b, float(c)) for a, b, c in K.FROZEN_PINS),
+            tuple((a, b, True) for a, b, _c in K.FROZEN_PINS),
+            list(K.FROZEN_PINS),
+            K.STUB_PINS,
+            None,
+        )
+        for pins in bad_pins:
+            with self.assertRaises(K.Refusal):
+                K.readiness(good, plan, srt, pins)
+        clone = tuple((str(a), str(b), int(c)) for a, b, c in K.FROZEN_PINS)
+        self.assertIsNot(clone, K.FROZEN_PINS)
+        for pins in (K.FROZEN_PINS, clone):
+            rep, rc = K.readiness(good, plan, srt, pins)
+            self.assertEqual((rc, rep["video"], rep["kokoro"]), (1, K.MP4_HOLD, K.V_MISMATCH))
+            self.assertNotEqual(rep["status"], K.R_READY)
+
+    # D1-N-1
+    def test_d1_n1_plan_findings_exact_str_keys(self):
+        s_cls = type("StrSub", (str,), {})
+        sha = "0" * 64
+        self.assertEqual(K.plan_findings(K._synthetic_plan(sha), sha, sha), [])
+        cases = ((dict(source={s_cls("pack_sums_sha12"): K.PACK_SUMS_SHA12}), ["PLAN_SOURCE"]),
+                 (dict(patched_srt={s_cls("sha256"): sha}), ["PLAN_SRT_SHA"]),
+                 (dict(video={s_cls("status"): K.MP4_HOLD, "video_link": None}), ["PLAN_MP4_HOLD"]),
+                 (dict(video={"status": K.MP4_HOLD, s_cls("video_link"): None}), ["PLAN_MP4_HOLD"]),
+                 (dict(cue33={s_cls("before_ms"): 313, "after_ms": 1000}), ["PLAN_CUE33"]))
+        for over, want in cases:
+            self.assertEqual(K.plan_findings(K._synthetic_plan(sha, **over), sha, sha), want, over)
+        plan = K._synthetic_plan(sha)
+        top = dict((s_cls(k) if k == "kind" else k, v) for k, v in plan.items())
+        self.assertIn("PLAN_SCHEMA", K.plan_findings(top, sha, sha))
+        self.assertNotEqual(K.plan_findings(top, sha, sha), [])
+
+    def test_d2_matrix_rows_present(self):
+        names = set(r[0] for r in K._pure_scenarios())
+        for n in ("api_readiness_read_doc_false", "api_diagnose_read_doc_int", "api_doc_findings_read_empty_list",
+                  "doc_hook_raises_unreadable", "doc_hook_str_unreadable", "api_readiness_pins_boom_eq",
+                  "api_readiness_pins_str_subclass", "plan_str_subclass_key"):
+            self.assertIn(n, names)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
