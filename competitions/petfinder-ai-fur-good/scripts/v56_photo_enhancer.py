@@ -128,7 +128,8 @@ JS_BANNED = frozenset((
     "Proxy", "constructor", "prototype", "__proto__", "navigator", "RTCPeerConnection", "Image", "debugger",
     "XMLSerializer", "WebAssembly", "defaultView", "ownerDocument", "setHTMLUnsafe", "parseHTMLUnsafe", "crypto",
     "BroadcastChannel", "MessageChannel", "Request", "Response", "Headers", "FontFace", "Audio", "Navigation",
-    "HTMLElement", "Element", "Node", "Document"))
+    "HTMLElement", "Element", "Node", "Document", "assign", "defineProperty", "defineProperties",
+    "getOwnPropertyDescriptor", "getOwnPropertyDescriptors", "getPrototypeOf", "setPrototypeOf"))
 JS_URL_TOKENS = ("//", "http", "www.", "data:", "blob:", "javascript", "vbscript", "mailto:", "ftp:", "wss:", "ws:",
                  "cdn", "googleapis", "unpkg", "jsdelivr", "cloudflare")
 JS_FORBIDDEN = ("\\", "`", "${") + JS_URL_TOKENS
@@ -442,14 +443,38 @@ def _strip_comments(text):
     return "".join(parts)
 
 
+# Division check map: identifier characters stay, ')' and ']' become ')', '/' stays, whitespace becomes ' ', every
+# other byte (operators, '}', the string sentinel, '?' from non-ASCII) becomes '#'.
+_SLASH_BYTES = bytes(c if (48 <= c < 58 or 65 <= c < 91 or 97 <= c < 123 or c in (36, 47, 95))
+                     else 41 if c in (41, 93) else 32 if c in (9, 10, 12, 13, 32) else 35 for c in range(256))
+
+
+def _division_only(code):
+    """True when every '/' in code (comments removed, each string literal replaced by the sentinel) is binary
+    division: the nearest preceding non-whitespace character is ')' or ']', or an identifier/number character whose
+    whole preceding word is not a keyword in _JS_KEYWORDS. Anything else (operator, '(', '=', ',', '{', '}', '/',
+    a string, start of text, return/typeof/...) could open a regex literal, so it is refused. Linear: one C-level
+    translate and split, then one rstrip per '/' over disjoint pieces."""
+    t = code.encode("ascii", "replace").translate(_SLASH_BYTES).decode("ascii")
+    if "/" not in t:
+        return True
+    tails = [p.rstrip(" ") for p in t.split("/")[:-1]]
+    if "#" in "".join([x[-1:] or "#" for x in tails]):
+        return False
+    words = [x.replace(")", " ").replace("#", " ").rsplit(" ", 1)[-1] for x in tails if x[-1] != ")"]
+    return _JS_KEYWORDS.isdisjoint(words)
+
+
 def js_code_view(text):
     """text with every block comment and line comment removed (a space left in place of each); quoted strings are
     kept. String-aware: backslash and backtick are banned (JS_FORBIDDEN), so a single- or double-quoted string ends
     at the next quote on its line. Returns None (fail closed) for an odd number of quotes, a string closed by the
     other quote kind (so neither kind may sit inside a string), a string holding a newline or a comment marker, or a
     comment that is unclosed or holds a quote (a regex literal such as /[/*]/ then cannot open a fake comment that
-    hides live code up to a quoted comment closer). Given those rules the quote positions alone fix every string, so
-    every step is a C-level split, join, translate or find (comments: one find per comment)."""
+    hides live code up to a quoted comment closer). It also returns None when any '/' left outside strings and
+    comments is not binary division (_division_only), so no regex literal survives: /[/*]/ ... /[*/]/ and /"/ are
+    refused instead of being read as a comment or a quote. Given those rules the quote positions alone fix every
+    string, so every step is a C-level split, join, translate or find (comments: one find per comment)."""
     if type(text) is not str:
         raise Refusal("js_code_view needs a str")
     if _JS_SENTINEL in text:
@@ -466,26 +491,31 @@ def js_code_view(text):
     code = _strip_comments(_JS_SENTINEL.join(parts[0::2]))
     if code is None or code.count(_JS_SENTINEL) != len(parts) // 2:
         return None  # unclosed comment, or a comment that swallowed a quote
+    if not _division_only(code):
+        return None  # a '/' outside strings and comments that is not binary division (regex literal)
     evens = code.split(_JS_SENTINEL)
     body = itertools.chain.from_iterable(zip(evens, qs[0::2], parts[1::2], qs[1::2]))
     return "".join(body) + evens[-1]
 
 
-_BRACKET_PREV = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_)].")
+_BRACKET_PREV = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_)].}/" + chr(34) + chr(39))
 
 
 _BRACKETS = frozenset("[]")
 _INDEX_BAD = (chr(34), chr(39), "/")  # quote, apostrophe, slash: never inside an index bracket
 _IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_")
 # A '[' after one of these keywords opens an array literal (return [a, b]), unless the keyword is a property name
-# (x.of[...] stays an index bracket).
-_JS_KEYWORDS = frozenset(("return", "typeof", "in", "of", "case", "void", "delete", "throw", "else", "do", "yield",
-                          "await", "new", "instanceof"))
+# (x.return[...] stays an index bracket). Only ES2020 reserved words that can never be a binding name: of, await and
+# yield are left out because a strict-mode non-async script may bind of and await (of[...] is then an index).
+_JS_KEYWORDS = frozenset(("return", "typeof", "in", "case", "void", "delete", "throw", "else", "do", "new",
+                          "instanceof"))
+_WS_BYTES = b" \t\n\f\r"
 
 
 def _is_index_bracket(code, p):
-    """True when code[p] == '[' follows (whitespace skipped) an identifier character, ')', ']' or '.', and that
-    identifier is not a keyword. Back-scans stop at the previous non-identifier character, so a flood stays linear."""
+    """True when code[p] == '[' follows (whitespace skipped) an identifier character, ')', ']', '.', '}', '/', or a
+    quote, and that identifier is not a keyword. Back-scans stop at the previous non-identifier character, so a
+    flood stays linear."""
     k = p - 1
     while k >= 0 and code[k] in _WS:
         k -= 1
@@ -505,14 +535,19 @@ def _is_index_bracket(code, p):
 
 def js_string_index(code):
     """True (fail closed) when code (comments already removed) may index something with a computed string: an index
-    bracket is a '[' right after an identifier character, ')', ']' or '.' (whitespace ignored), and any quote or
-    slash anywhere inside a balanced index bracket counts, at any nesting depth -- x["k"], x[("a" + "b")],
-    x[0 || "k"], x[1 ? "k" : "j"], x[["k"][0]] and x[/k/.source] alike. Unbalanced brackets are also True. Indirect
-    variable keys (const k = ...; x[k]) are an explicit static-analysis boundary. One pass over the bracket
+    bracket is a '[' right after an identifier character, ')', ']', '.', '}', '/' or a quote (whitespace ignored),
+    and any quote or slash anywhere inside a balanced index bracket counts, at any nesting depth -- x["k"],
+    x[("a" + "b")], x[0 || "k"], x[1 ? "k" : "j"], x[["k"][0]], x[/k/.source], f(){}["k"] and ""["k"] alike.
+    Unbalanced brackets are also True, and so is any ']' whose next non-whitespace character is ':' (a computed
+    object key { [k]: v }, refused whatever k is; a ternary a ? b[0] : c is refused too, and so is ']:' inside a
+    string literal -- fail closed). Indirect variable keys (const k = ...; x[k]) are an explicit static-analysis
+    boundary. The ']:' test is one C-level whitespace delete and substring find; then one pass over the bracket
     positions only (C-level filter); each outermost index region is then searched once for a quote or slash, so it
     stays linear."""
     if type(code) is not str:
         raise Refusal("js_string_index needs a str")
+    if b"]:" in code.encode("ascii", "replace").translate(None, _WS_BYTES):
+        return True
     stack, open_index, start = [], 0, -1
     for p in itertools.compress(range(len(code)), map(_BRACKETS.__contains__, code)):
         if code[p] == "[":
@@ -1350,6 +1385,17 @@ def scenarios():
         ("d2_tag_before_body", _html(b"</head>\n<body>\n", b"</head>\n<p>x</p>\n<body>\n"), ["HTML_HEAD"], False),
         ("d2_after_html", _html(b"</body>\n</html>\n", b"</body>\n</html>\n<html><p>x</p></html>\n"), ["HTML_HEAD"],
          False),
+        ("d3_js_regex_sandwich", _js(b'const r1 = /[/*]/; ui.note[/inner/.source + /HTML/.source] = "<b>x</b>";'
+                                     b" const r2 = /[*/]/;"), ["JS_FEATURE", "JS_PUNCT"], False),
+        ("d3_js_regex_quote", _js(b'const r1 = /"/; const s = "a"; const r2 = /"/;'), ["JS_FEATURE", "JS_PUNCT"],
+         False),
+        ("d3_js_of_index", _js(b'const of = ui.note; of["inner" + "HTML"] = "<b>x</b>";'), ["JS_SINK"], False),
+        ("d3_js_await_index", _js(b'const await = ui.note; await["inner" + "HTML"] = "<b>x</b>";'), ["JS_SINK"],
+         False),
+        ("d3_js_computed_key", _js(b'const o = { a: 1, ["inner" + "HTML"]: "<b>x</b>" };'), ["JS_SINK"], False),
+        ("d3_js_function_ctor", _js(b'const f = function () {}["con" + "structor"]("return 42"); f();'),
+         ["JS_SINK"], False),
+        ("d3_js_object_assign", _js(b"Object.assign(ui.note, { a: 1 });"), ["JS_SINK"], False),
     ]
 
 
@@ -1430,6 +1476,22 @@ def _probes():
         ("d2_js_comment_quote", lambda: "/*" + "*" * (j - 5) + "'*/", scan_js),
         ("d2_html_head_text", lambda: "<html><head>" + "x" * (h - 12), lambda t: scan_html(t, present)),
         ("d2_html_text_flood", lambda: "<p>x" * (h // 4), lambda t: scan_html(t, present)),
+        # Delta-3 probes (64 KiB each)
+        ("d3_js_division_flood", lambda: "a/" * (j // 2), scan_js),
+        ("d3_js_paren_division_flood", lambda: "()/" * (j // 3), scan_js),
+        ("d3_js_spaced_division_flood", lambda: "a /" * (j // 3), scan_js),
+        ("d3_js_long_word_division", lambda: "a" * (j - 3) + " /b", scan_js),
+        ("d3_js_space_then_slash", lambda: "a" + " " * (j - 2) + "/", scan_js),
+        ("d3_js_regex_flood", lambda: "=/a/" * (j // 4), scan_js),
+        ("d3_js_keyword_slash_flood", lambda: "return /" * (j // 8), scan_js),
+        ("d3_js_of_index_flood", lambda: "of[0]" * (j // 5), scan_js),
+        ("d3_js_await_division_flood", lambda: "await/" * (j // 6), scan_js),
+        ("d3_js_open_bracket_flood", lambda: "[" * j, scan_js),
+        ("d3_js_nested_colon_flood", lambda: "a" + "[" * (j // 2 - 2) + "]" * (j // 2 - 2) + ":", scan_js),
+        ("d3_js_colon_bracket_flood", lambda: "a[0] :" * (j // 6), scan_js),
+        ("d3_js_close_brace_index", lambda: "}[0]" * (j // 4), scan_js),
+        ("d3_js_index_direct", lambda: "a[" * (j // 4) + "]" * (j // 4), js_string_index),
+        ("d3_js_division_direct", lambda: "a /" * (j // 3), _division_only),
     ]
 
 

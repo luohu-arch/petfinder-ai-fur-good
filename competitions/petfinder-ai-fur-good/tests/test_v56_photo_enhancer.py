@@ -539,7 +539,9 @@ class Delta2Tests(unittest.TestCase):
         for key in ('("inner" + "HTML")', '(0, "inner" + "HTML")', '0 || "inner" + "HTML"',
                     '1 ? "inner" + "HTML" : "x"', '["inner" + "HTML"][0]', "/inner/.source + 'HTML'"):
             js = js_insert("ui.note[" + key + "]" + self.SINK)
-            self.assertEqual(js_codes(js), ["JS_SINK"], msg=key)
+            # Delta-3 (D2-I-1): a regex literal is now refused by js_code_view (JS_PUNCT) before the index check.
+            want = ["JS_FEATURE", "JS_PUNCT"] if key.startswith("/") else ["JS_SINK"]
+            self.assertEqual(js_codes(js), want, msg=key)
         for code in ('x[("k")]', "x.of['k']", 'f()[0 || "k"]', 'a[b[c]]["k"]', "a[", "a]", 'a [ "k" ]'):
             self.assertTrue(pe.js_string_index(code), msg=code)
         for code in ('return ["a", "b"];', 'x = ["a"][0];', "a[b[c]]", 'f(["a"])', "typeof [1]"):
@@ -601,6 +603,119 @@ class Delta2Tests(unittest.TestCase):
         probes = set(p[0] for p in pe._probes())
         for n in ("d2_js_string_flood", "d2_js_quote_pairs", "d2_js_nested_index", "d2_js_comment_quote",
                   "d2_html_head_text", "d2_html_text_flood"):
+            self.assertIn(n, probes)
+
+
+class Delta3Tests(unittest.TestCase):
+    """Item 786 D2 blind re-review D2-I-1..D2-I-3 and D2-N-1..D2-N-2: every method fails on the parent 3581cb4a73dd."""
+
+    XSS = '"<b>xss</b>"'
+
+    # D2-I-1 + D2-N-1: regex literals refused; '/' outside strings and comments is division only
+    def test_d2i1_regex_literals_refused(self):
+        repros = ("const xss = " + self.XSS + "; const r1 = /[/*]/; ui.note[/inner/.source + /HTML/.source] = xss;"
+                  " const r2 = /[*/]/;",
+                  "const r = /a[/*]/;",
+                  'const r1 = /"/; const s = "a"; const r2 = /"/;',
+                  'const R = /a/["con" + "structor"];',
+                  "return /a/;")
+        for snippet in repros:
+            js = js_insert(snippet)
+            self.assertIsNone(pe.js_code_view(js), msg=snippet)
+            got = js_codes(js)
+            self.assertIn("JS_PUNCT", got, msg=snippet)
+        files, trees = base_tree()
+        files[pe.APP + "/enhancer.js"] = js_insert(repros[0]).encode("ascii")
+        pe._reseal(files)
+        rep = pe.report(pe.verify_files(files, trees), files, trees, None)
+        self.assertEqual(rep["status"], "PHOTO_ENHANCER_HOLD")
+
+    def test_d2n1_division_rule(self):
+        for code in ("a / b", "f(x) / 2", "a[0] / 2", "x1 /= 2", "$ / _", "100/4", "a\n/\nb", "of / 2",
+                     "await / 2", "a /* c */ b", 'x = "a/b";', "x = 'a/b' + y;"):
+            self.assertIsNotNone(pe.js_code_view(code), msg=code)
+        for code in ("/a/", "x = /a/", "f(/a/)", "[/a/]", "{ } / 2", "return /a/", "typeof /a/", "x + /a/",
+                     "a / / b", '"a" / 2', "a ? /b/ : c", "!/a/", "x.return / 2", "in /a/", "case /a/:",
+                     "void /a/", "delete /a/", "throw /a/", "else /a/", "do /a/", "new /a/", "instanceof /a/"):
+            self.assertIsNone(pe.js_code_view(code), msg=code)
+        self.assertEqual(pe.js_code_view("a /* c */ b"), "a   b")
+        js = script()
+        code = pe.js_code_view(js)
+        self.assertIsNotNone(code)
+        strip = pe._strip_comments(pe._JS_SENTINEL.join(js.replace("'", '"').split('"')[0::2]))
+        # 37 division '/' in live code (the code view holds 41: 4 more sit inside "image/..." string literals).
+        self.assertEqual(strip.count("/"), 37)
+        self.assertEqual(code.count("/"), 41)
+        self.assertEqual(pe.scan_js(js), [])
+
+    # D2-I-2: of / await / yield are no longer keywords
+    def test_d2i2_of_await_index(self):
+        self.assertTrue(pe._JS_KEYWORDS.isdisjoint({"of", "await", "yield"}))
+        for snippet in ("const of = ui.note; of[" + '"inner" + "HTML"] = ' + self.XSS + ";",
+                        "const await = ui.note; await[" + '"inner" + "HTML"] = ' + self.XSS + ";",
+                        "const g4 = function (of) { of[(" + '"inner" + "HTML")] = ' + self.XSS + "; }; g4(ui.note);",
+                        "const of = ui.note; of /* c */ [" + '"inner" + "HTML"] = ' + self.XSS + ";"):
+            code = pe.js_code_view(js_insert(snippet))
+            self.assertTrue(pe.js_string_index(code), msg=snippet)
+            self.assertEqual(js_codes(js_insert(snippet)), ["JS_SINK"], msg=snippet)
+        self.assertFalse(pe.js_string_index("for (const r of [ui.bright, ui.contrast]) { r.x(); }"))
+        self.assertIn("for (const r of [ui.bright,", script())
+
+    # D2-I-3: computed object keys and brackets after '}', quotes and '/'
+    def test_d2i3_computed_keys_and_bracket_prev(self):
+        self.assertLessEqual(set("}/" + chr(34) + chr(39)), pe._BRACKET_PREV)
+        sinks = ('Object.assign(ui.note, { ["inner" + "HTML"]: ' + self.XSS + " });",
+                 'const o = { a: 1, ["inner" + "HTML"]: ' + self.XSS + " };",
+                 "const o2 = { [k]: 1 };",
+                 'const f = function () {}["con" + "structor"]("return 42"); f();',
+                 'const C = {}["con" + "structor"];',
+                 'const S = ""["con" + "structor"];',
+                 'const K = class {}["con" + "structor"];')
+        for snippet in sinks:
+            self.assertTrue(pe.js_string_index(snippet), msg=snippet)
+            self.assertIn("JS_SINK", js_codes(js_insert(snippet)), msg=snippet)
+        self.assertTrue(pe.js_string_index('const R = /a/["con" + "structor"];'))
+        for code in ("{ [k] : 1 }", "{ [k]\n:\n1 }", "a[0]:", "a ? b[0] : c"):
+            self.assertTrue(pe.js_string_index(code), msg=code)
+        for code in ("{ a: [1, 2] }", "x = [1]; y = 2;", "a[0] ? b : c"):
+            self.assertFalse(pe.js_string_index(code), msg=code)
+        code = pe.js_code_view(script())
+        self.assertFalse(pe.js_string_index(code))
+        self.assertNotIn(b"]:", code.encode("ascii").translate(None, pe._WS_BYTES))
+
+    # D2-N-2: Object reflection helpers banned
+    def test_d2n2_object_reflection_banned(self):
+        names = ("assign", "defineProperty", "defineProperties", "getOwnPropertyDescriptor",
+                 "getOwnPropertyDescriptors", "getPrototypeOf", "setPrototypeOf")
+        self.assertLessEqual(set(names), pe.JS_BANNED)
+        for name in names:
+            self.assertEqual(js_codes(js_insert("Object." + name + "(ui.note, {});")), ["JS_SINK"], msg=name)
+        self.assertIn("Object.keys(", script())
+        self.assertEqual(pe.scan_js(script()), [])
+
+    # Linear-time floods
+    def test_d3_floods_linear(self):
+        self.assertTrue(callable(getattr(pe, "_division_only", None)))
+        j = pe.CAPS["enhancer.js"]
+        floods = ("a/" * (j // 2), "()/" * (j // 3), "a /" * (j // 3), "a" + " " * (j - 2) + "/",
+                  "=/a/" * (j // 4), "return /" * (j // 8), "of[0]" * (j // 5), "await[0]" * (j // 8),
+                  "await/" * (j // 6), "[" * j, "a" + "[" * (j // 2 - 2) + "]" * (j // 2 - 2) + ":",
+                  "a[0] :" * (j // 6), "}[0]" * (j // 4))
+        for flood in floods:
+            self.assertLessEqual(len(flood), j)
+            self.assertLessEqual(gc_median_ms(lambda: pe.scan_js(flood)), 20.0, msg=flood[:12])
+        for flood in ("a /" * (j // 3), "of /" * (j // 4)):
+            self.assertLessEqual(gc_median_ms(lambda: pe._division_only(flood)), 20.0)
+        self.assertLessEqual(gc_median_ms(lambda: pe.js_string_index("a[" * (j // 4) + "]" * (j // 4) + ":")), 20.0)
+
+    def test_matrix_and_bench_cover_delta3(self):
+        names = set(s[0] for s in pe.scenarios())
+        for n in ("d3_js_regex_sandwich", "d3_js_regex_quote", "d3_js_of_index", "d3_js_await_index",
+                  "d3_js_computed_key", "d3_js_function_ctor", "d3_js_object_assign"):
+            self.assertIn(n, names)
+        probes = set(p[0] for p in pe._probes())
+        for n in ("d3_js_division_flood", "d3_js_of_index_flood", "d3_js_await_division_flood",
+                  "d3_js_open_bracket_flood", "d3_js_nested_colon_flood", "d3_js_colon_bracket_flood"):
             self.assertIn(n, probes)
 
 

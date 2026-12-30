@@ -135,6 +135,39 @@ Again only the verifier, its tests and this note changed; the four page files st
 `simulate-matrix` gained 10 Delta-2 scenarios (82 in total) and `redos-bench` 10 Delta-2 probes (47 in total,
 still 20 ms per probe with GC on and off).
 
+## Delta-3 verifier hardening (Item 786 D2 re-review)
+
+Only the verifier, its tests and this note changed; the four page files stay frozen byte for byte. These are
+token-level invariants on the code view, not a JavaScript parser.
+
+- D2-I-1 and D2-N-1 division-only slash: after strings and comments are removed, every remaining `/` must be
+  binary division. The nearest non-whitespace character before it must be `)` or `]`, or an identifier or
+  number character whose whole word is not one of the keywords below. Anything else (an operator, `(`, `=`,
+  `,`, `{`, `}`, another `/`, a string literal, start of text, or a keyword such as `return`) could start a
+  regex literal, so the code view is refused (`JS_PUNCT`). This closes `/[/*]/ ... /[*/]/` (a fake comment
+  between two regex literals), `/"/` (a regex that flips quote parity) and `return /a/`. The frozen page keeps
+  its 37 division slashes in live code (four more slashes sit inside `"image/..."` strings). A side effect:
+  `x[/k/.source]` is now refused as `JS_PUNCT` instead of `JS_SINK`; it is still a HOLD.
+- D2-I-2 keywords: the array-literal keyword list is now `return`, `typeof`, `in`, `case`, `void`, `delete`,
+  `throw`, `else`, `do`, `new` and `instanceof`. `of`, `await` and `yield` were removed: a strict-mode script
+  that is not async may bind `of` and `await` as names, so `of["inner" + "HTML"]` is an index bracket and is
+  refused. The frozen `for (const r of [ui.bright, ...])` still passes because that bracket holds no quote or
+  slash.
+- D2-I-3 brackets: a `[` is also an index bracket after `}`, `/` or a quote, so `function () {}["k"]`,
+  `{}["k"]`, `""["k"]`, `/a/["k"]` and `class {}["k"]` are refused. Any `]` whose next non-whitespace
+  character is `:` is refused unconditionally as `JS_SINK` (a computed object key `{ [k]: v }`, whatever `k`
+  is). This test runs on the whole code view after deleting whitespace, so a ternary `a ? b[0] : c` and the
+  text `]:` inside a string literal are refused too (fail closed; the frozen page has neither).
+- D2-N-2 banned names: `assign`, `defineProperty`, `defineProperties`, `getOwnPropertyDescriptor`,
+  `getOwnPropertyDescriptors`, `getPrototypeOf` and `setPrototypeOf` join the banned list. The frozen page only
+  calls `Object.keys`.
+- Still not claimed: indirect variable keys (`const k = ...; obj[k] = v`), aliasing through plain assignment,
+  and any property reached without writing its name, a computed string key or a computed object key. The
+  verifier does not build a JavaScript AST.
+
+`simulate-matrix` gained 7 Delta-3 scenarios (89 in total) and `redos-bench` 15 Delta-3 probes (62 in total, all
+64 KiB inputs, still 20 ms per probe with GC on and off).
+
 ## Holds and identity
 
 Holds are unchanged: `MP4_HOLD_PENDING_KOKORO` (the only demo video stays the v5.2.2 baseline) and
