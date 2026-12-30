@@ -60,6 +60,7 @@ V_MISSING = "HOLD_KOKORO_WEIGHTS_MISSING"
 V_UNREADABLE = "HOLD_KOKORO_UNREADABLE"
 V_MISMATCH = "HOLD_KOKORO_HASH_MISMATCH"
 V_VERIFIED = "KOKORO_WEIGHTS_VERIFIED"
+V_DOC_DRIFT = "HOLD_DOC_DRIFT"
 R_READY = "RERENDER_INPUTS_READY"
 R_HOLD_KOKORO = "RERENDER_HOLD_PENDING_KOKORO"
 R_HOLD_CUE33 = "RERENDER_HOLD_CUE33_CONTRACT"
@@ -85,6 +86,7 @@ MAX_INT_DIGITS = 64
 MAX_INT_ABS = 10 ** MAX_INT_DIGITS - 1
 MAX_NUM_CHARS = 400
 MAX_STR_CHARS = 65536
+MAX_TOTAL_STR_CHARS = 262144              # cumulative expanded string characters (keys + values) per tree
 PLAN_CAP = 65536
 SUMS_CAP = 4096
 SRT_CAP = 65536
@@ -107,15 +109,22 @@ class Malformed(Exception):
 
 # ------------------------------------------------------------------------------------------------ JSON hygiene
 
-def _leaf_ok(x):
-    t = type(x)
-    if t is str:
-        if len(x) > MAX_STR_CHARS:
-            raise Malformed("string too long")
+def _str_ok(x):
+    """Exact str: length cap, then (non-ASCII only) a lone-surrogate check. Callers charge the string against the
+    cumulative character budget before calling this, so the UTF-8 encode never runs past that budget."""
+    if len(x) > MAX_STR_CHARS:
+        raise Malformed("string too long")
+    if not x.isascii():
         try:
             x.encode("utf-8")
         except UnicodeEncodeError:
             raise Malformed("lone surrogate") from None
+
+
+def _leaf_ok(x):
+    t = type(x)
+    if t is str:
+        _str_ok(x)
     elif t is int:
         bl = x.bit_length()
         if bl > 213 or (bl == 213 and abs(x) > MAX_INT_ABS):
@@ -131,16 +140,26 @@ def _leaf_ok(x):
 
 def check_tree(root):
     """Iterative post-order validator: exact JSON types, string keys, no lone surrogates, ints <= 64 digits, finite
-    floats, depth <= 64, no cycles, < 16,384 distinct edges (width guard before any child is visited) and < 16,384
-    expanded nodes (memoised, so shared DAGs are counted as their expansion). Returns the expanded node count."""
+    floats, depth <= 64, no cycles, < 16,384 distinct edges (width guard before any child is visited), < 16,384
+    expanded nodes and at most 262,144 expanded string characters (dict keys and string values; both memoised per
+    container, so shared DAGs are counted as their expansion). Returns the expanded node count."""
     if type(root) not in (dict, list):
+        if type(root) is str and len(root) > MAX_TOTAL_STR_CHARS:
+            raise Malformed("too many string characters")
         _leaf_ok(root)
         return 1
     memo = {}
     onpath = set()
     alive = []
     edges = 0
+    chars = 0
     stack = []
+
+    def charge(n):
+        nonlocal chars
+        chars += n
+        if chars > MAX_TOTAL_STR_CHARS:
+            raise Malformed("too many string characters")
 
     def enter(node):
         nonlocal edges
@@ -152,17 +171,20 @@ def check_tree(root):
             raise Malformed("too many nodes")
         if len(stack) >= MAX_DEPTH:
             raise Malformed("too deep")
+        kc = 0
         if type(node) is dict:
             for k in node:
                 if type(k) is not str:
                     raise Malformed("non-string key")
-                _leaf_ok(k)
+                charge(len(k))
+                kc += len(k)
+                _str_ok(k)
             kids = list(node.values())
         else:
             kids = node
         onpath.add(id(node))
         alive.append(node)
-        stack.append([node, kids, 0, 1])
+        stack.append([node, kids, 0, 1, kc])
 
     enter(root)
     while stack:
@@ -177,9 +199,17 @@ def check_tree(root):
                 if cid in onpath:
                     raise Malformed("cycle")
                 if cid in memo:
-                    fr[3] += memo[cid]
+                    mn, mc = memo[cid]
+                    fr[3] += mn
+                    fr[4] += mc
+                    charge(mc)
                 else:
                     enter(c)
+            elif tc is str:
+                charge(len(c))
+                fr[4] += len(c)
+                _str_ok(c)
+                fr[3] += 1
             else:
                 _leaf_ok(c)
                 fr[3] += 1
@@ -189,12 +219,13 @@ def check_tree(root):
         stack.pop()
         node = fr[0]
         onpath.discard(id(node))
-        memo[id(node)] = fr[3]
+        memo[id(node)] = (fr[3], fr[4])
         if stack:
             stack[-1][3] += fr[3]
+            stack[-1][4] += fr[4]
             if stack[-1][3] >= MAX_NODES:
                 raise Malformed("too many nodes")
-    return memo[id(root)]
+    return memo[id(root)][0]
 
 
 def _pairs(pairs):
@@ -302,14 +333,29 @@ def _listing_has(parent, name):
 
 
 def _real_components_ok(p):
-    """Every component exists, is not a symlink and every non-leaf is a directory (exact case is not checked for
-    input files)."""
-    for cur, _part in _components(p):
+    """Every component exists, is not a symlink, every non-leaf is a directory and every component has the exact
+    case of its parent's listing (a case-insensitive APFS match of a wrong-case name is refused)."""
+    for cur, part in _components(p):
         st = os.lstat(cur)
         if stat.S_ISLNK(st.st_mode):
             raise OSError("symlink component")
         if cur != p and not stat.S_ISDIR(st.st_mode):
             raise OSError("non-directory component")
+        if _listing_has(_parent(cur), part) is False:
+            raise OSError("wrong case")
+
+
+def _read_capped(fd, cap):
+    """Read until EOF or cap + 1 bytes (a short read never hides an over-cap file)."""
+    parts = []
+    got = 0
+    while got <= cap:
+        b = os.read(fd, min(READ_CHUNK, cap + 1 - got))
+        if not b:
+            break
+        parts.append(b)
+        got += len(b)
+    return b"".join(parts)
 
 
 def read_input(p, flag, cap):
@@ -326,7 +372,7 @@ def read_input(p, flag, cap):
             raise Refusal("%s must be a regular file with one link" % flag)
         if st.st_size > cap:
             raise Refusal("%s is over its size cap" % flag)
-        data = os.read(fd, cap + 1)
+        data = _read_capped(fd, cap)
     except OSError:
         raise Refusal("%s is unreadable" % flag) from None
     finally:
@@ -364,7 +410,10 @@ def _read_doc(p):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > DOC_CAP:
             raise OSError("bad doc")
-        return os.read(fd, DOC_CAP + 1)
+        data = _read_capped(fd, DOC_CAP)
+        if len(data) > DOC_CAP:
+            raise OSError("bad doc")
+        return data
     finally:
         os.close(fd)
 
@@ -382,7 +431,7 @@ def _safe_name(n):
     return n.encode("ascii", "backslashreplace").decode("ascii")[:120]
 
 
-def _hash_fd(fd, size, cap):
+def _hash_fd(fd, cap):
     h = hashlib.sha256()
     got = 0
     while True:
@@ -398,7 +447,9 @@ def _hash_fd(fd, size, cap):
 
 def probe_model_dir(path, pins=FROZEN_PINS):
     """Diagnose a candidate Kokoro weight directory without following links, blocking on FIFOs or raising on
-    permission errors. Returns {'verdict', 'causes', 'files', 'unexpected', 'weights_bytes'}."""
+    permission errors. Returns {'verdict', 'causes', 'files', 'unexpected', 'weights_bytes'}. The path passes the
+    same lexical rules as --model-dir first (Refusal otherwise)."""
+    check_path(path, "--model-dir")
     causes = []
     files = []
     unexpected = []
@@ -466,9 +517,14 @@ def probe_model_dir(path, pins=FROZEN_PINS):
                 continue
             try:
                 fst = os.lstat(name, dir_fd=dfd)
-            except OSError:
+            except FileNotFoundError:
                 rec["state"] = "FILE_MISSING"
                 causes.append("FILE_MISSING")
+                continue
+            except OSError:
+                # e.g. a mode 0o444 directory: listable (r) but not searchable (no x), so lstat is EACCES.
+                rec["state"] = "FILE_UNREADABLE"
+                causes.append("FILE_UNREADABLE")
                 continue
             if stat.S_ISLNK(fst.st_mode):
                 rec["state"] = "FILE_SYMLINK"
@@ -493,7 +549,7 @@ def probe_model_dir(path, pins=FROZEN_PINS):
                         or (g.st_ino, g.st_dev) != (fst.st_ino, fst.st_dev)):
                     rec["state"] = "FILE_RACE"
                 else:
-                    digest, got = _hash_fd(ffd, g.st_size, cap)
+                    digest, got = _hash_fd(ffd, cap)
                     if digest is None or got != g.st_size:
                         rec["state"] = "FILE_SIZE_CHANGED"
                     else:
@@ -573,7 +629,7 @@ def parse_expected_sums(data):
     return tuple(out)
 
 
-def diagnose(model_dir, sums_data=None):
+def diagnose(model_dir, sums_data=None, read_doc=None):
     check_path(model_dir, "--model-dir")
     pins = FROZEN_PINS
     if sums_data is not None:
@@ -583,14 +639,16 @@ def diagnose(model_dir, sums_data=None):
             raise Refusal("--expected-sums: %s" % e) from None
     frozen = pins == FROZEN_PINS
     probe = probe_model_dir(model_dir, pins)
-    docs = doc_findings()
+    docs = doc_findings(read_doc)
     status = probe["verdict"]
+    if status == V_VERIFIED and docs:
+        status = V_DOC_DRIFT
     rep = {"command": "diagnose-kokoro-dir", "schema": SCHEMA, "item": ITEM, "status": status,
            "probe": probe, "pins": "FROZEN_V521" if frozen else "EXPECTED_SUMS_CUSTOM",
            "render_eligible": bool(frozen and status == V_VERIFIED and not docs), "doc_findings": docs,
            "recovery": recovery_steps(probe, pins), "voice": KOKORO_VOICE, "online_weights": ONLINE_WEIGHTS,
            "video": MP4_HOLD, "downloads": 0, "tts_inference": 0, "ffmpeg": 0}
-    return rep, (0 if status == V_VERIFIED and not docs else 1)
+    return rep, (0 if status == V_VERIFIED else 1)
 
 
 # --------------------------------------------------------------------------------------------- SRT and cue 33
@@ -675,11 +733,15 @@ def _is_int(x, want):
     return type(x) is int and x == want
 
 
+def _exact_str_eq(x, want):
+    return type(x) is str and x == want
+
+
 def plan_findings(plan, srt_sha, pinned=PATCHED_SRT_SHA256):
     out = []
     if type(plan) is not dict:
         return ["PLAN_SCHEMA"]
-    if _get(plan, "kind") != "cue33-patch-plan" or not _is_int(_get(plan, "item"), 744):
+    if not _exact_str_eq(_get(plan, "kind"), "cue33-patch-plan") or not _is_int(_get(plan, "item"), 744):
         out.append("PLAN_SCHEMA")
     if not _is_int(_get(plan, "cue33", "before_ms"), CUE33_BEFORE_MS) or \
             not _is_int(_get(plan, "cue33", "after_ms"), CUE33_AFTER_MS):
@@ -691,19 +753,30 @@ def plan_findings(plan, srt_sha, pinned=PATCHED_SRT_SHA256):
     if not _is_int(_get(plan, "totals", "last_end_ms"), TOTAL_MS) or \
             not _is_int(_get(plan, "totals", "cap_ms"), FROZEN_CAP_MS):
         out.append("PLAN_DURATION")
-    if _get(plan, "video", "status") != MP4_HOLD or type(plan.get("video")) is not dict or \
+    if not _exact_str_eq(_get(plan, "video", "status"), MP4_HOLD) or type(plan.get("video")) is not dict or \
             "video_link" not in plan["video"] or plan["video"]["video_link"] is not None:
         out.append("PLAN_MP4_HOLD")
-    if _get(plan, "source", "pack_sums_sha12") != PACK_SUMS_SHA12:
+    if not _exact_str_eq(_get(plan, "source", "pack_sums_sha12"), PACK_SUMS_SHA12):
         out.append("PLAN_SOURCE")
     ps = _get(plan, "patched_srt", "sha256")
-    if ps != pinned or ps != srt_sha:
+    if not _exact_str_eq(ps, pinned) or not _exact_str_eq(ps, srt_sha):
         out.append("PLAN_SRT_SHA")
     return sorted(set(out))
 
 
+def _check_bytes(x, flag):
+    if type(x) is not bytes:
+        raise Refusal("%s must be exact bytes" % flag)
+
+
 def readiness(model_dir, plan_data, srt_data, pins=FROZEN_PINS, read_doc=None):
+    """Frozen pins only: any other `pins` value is refused, so this never reports READY on stub weights."""
     check_path(model_dir, "--model-dir")
+    if pins is not FROZEN_PINS and (type(pins) is not tuple or pins != FROZEN_PINS):
+        raise Refusal("readiness uses the frozen pins only")
+    pins = FROZEN_PINS
+    _check_bytes(plan_data, "--plan")
+    _check_bytes(srt_data, "--srt")
     findings = []
     plan_sha = hashlib.sha256(plan_data).hexdigest()
     srt_sha = hashlib.sha256(srt_data).hexdigest()
@@ -971,6 +1044,28 @@ def _pure_scenarios():
     rows.append(("recovery_no_download_verb", True,
                  all(s.find("never downloads") >= 0 or s.find("curl") < 0
                      for s in recovery_steps(_verdict(["FILE_MISSING"], [], [], 0)))))
+    s_cls = type("S", (str,), {})
+    rows.append(("plan_kind_str_subclass", ["PLAN_SCHEMA"], pf(kind=s_cls("cue33-patch-plan"))))
+    rows.append(("plan_status_str_subclass", ["PLAN_MP4_HOLD"], pf(video__status=s_cls(MP4_HOLD))))
+    rows.append(("plan_source_str_subclass", ["PLAN_SOURCE"], pf(source__pack_sums_sha12=s_cls(PACK_SUMS_SHA12))))
+    rows.append(("plan_srt_sha_str_subclass", ["PLAN_SRT_SHA"], pf(patched_srt__sha256=s_cls(sha))))
+    for name, p in (("none", None), ("empty", ""), ("root", "/"), ("relative", "rel/dir"),
+                    ("str_subclass", s_cls("/private/tmp/x")), ("control", "/private/tmp/x\x07")):
+        rows.append(("api_probe_refuse_" + name, "REFUSED", _api(probe_model_dir, p)))
+        rows.append(("api_synthetic_refuse_" + name, "REFUSED", _api(readiness_synthetic, p, b"", b"")))
+    nx = "/nonexistent-i751/m"
+    rows.append(("api_readiness_plan_str", "REFUSED", _api(readiness, nx, "{}", b"")))
+    rows.append(("api_readiness_srt_none", "REFUSED", _api(readiness, nx, b"{}", None)))
+    rows.append(("api_readiness_plan_bytearray", "REFUSED", _api(readiness, nx, bytearray(b"{}"), b"")))
+    rows.append(("api_readiness_stub_pins", "REFUSED", _api(readiness, nx, b"{}", b"", STUB_PINS)))
+    rows.append(("api_synthetic_plan_str", "REFUSED", _api(readiness_synthetic, nx, "{}", b"")))
+    cjk = "\u4e2d" * 65536
+    rows.append(("tree_shared_64k_cjk_x16382", "MALFORMED", tm([cjk] * 16382)))
+    rows.append(("tree_shared_64k_ascii_x16382", "MALFORMED", tm(["a" * 65536] * 16382)))
+    rows.append(("tree_dict_2k_shared_64k_cjk", "MALFORMED", tm(dict(("k%d" % i, cjk) for i in range(2000)))))
+    rows.append(("tree_dag_12_over_64k_cjk", "MALFORMED", tm(_dag(12, [cjk]))))
+    rows.append(("tree_chars_at_budget", "OK", tm(["a" * 65536] * 4)))
+    rows.append(("tree_chars_over_budget_by_key", "MALFORMED", tm({"k": ["a" * 65536] * 4})))
     for name, argv in _REFUSALS:
         rows.append(("cli_refuse_" + name, 2, _cli_rc(argv)))
     for name, p in _BAD_PATHS:
@@ -984,11 +1079,22 @@ def _cycle():
     return a
 
 
-def _dag(depth):
-    node = []
+def _dag(depth, node=None):
+    node = [] if node is None else node
     for _i in range(depth):
         node = [node, node]
     return node
+
+
+def _api(fn, *args):
+    """Direct Python API call: 'REFUSED' on Refusal, 'ACCEPTED' otherwise, the exception name on anything else."""
+    try:
+        fn(*args)
+        return "ACCEPTED"
+    except Refusal:
+        return "REFUSED"
+    except Exception as e:  # noqa: BLE001 - recorded, never swallowed silently
+        return type(e).__name__
 
 
 def _sums_case(d):
@@ -1044,6 +1150,12 @@ def _cli_rc(argv):
     o, e = _Sink(), _Sink()
     rc = run_cli(list(argv), o, e)
     return rc if o.n == 0 and e.n > 0 else -1
+
+
+def _cli_rc_out(argv):
+    o, e = _Sink(), _Sink()
+    rc = run_cli(list(argv), o, e)
+    return rc if o.n > 0 and e.n == 0 else -1
 
 
 def _fs_scenarios(fs):
@@ -1142,6 +1254,33 @@ def _fs_scenarios(fs):
         os.chmod(d, 0o755)
         rows.append(("fs_mode_000_dir", [V_UNREADABLE, "MODEL_DIR_UNREADABLE"] if os.geteuid() != 0
                      else [V_VERIFIED], r))
+        d = stubs("mode444dir")
+        os.chmod(d, 0o444)
+        try:
+            r = pv(d)
+        finally:
+            os.chmod(d, 0o700)
+        rows.append(("fs_mode_444_dir", [V_UNREADABLE, "FILE_UNREADABLE"] if os.geteuid() != 0
+                     else [V_VERIFIED], r))
+        pfile = mk("plan.json", plan)
+        sfile = mk("patched.srt", srt)
+        sums = mk("sums.json", json.dumps(dict((n, h) for n, h, _c in STUB_PINS)).encode("ascii"))
+        rows.append(("fs_cli_exact_case_sums_go", 0, _cli_rc_out(["diagnose-kokoro-dir", "--model-dir", good,
+                                                                  "--expected-sums", sums])))
+        rows.append(("fs_cli_wrong_case_sums", 2, _cli_rc(["diagnose-kokoro-dir", "--model-dir", good,
+                                                            "--expected-sums", os.path.join(fs, "SUMS.JSON")])))
+        rows.append(("fs_cli_wrong_case_plan", 2, _cli_rc(["verify-rerender-readiness", "--model-dir", good,
+                                                            "--plan", os.path.join(fs, "PLAN.JSON"),
+                                                            "--srt", sfile])))
+        rows.append(("fs_cli_wrong_case_srt", 2, _cli_rc(["verify-rerender-readiness", "--model-dir", good,
+                                                           "--plan", pfile, "--srt",
+                                                           os.path.join(fs, "PATCHED.SRT")])))
+        mk("case_fs")
+        rows.append(("fs_wrong_case_fs_dir", "REFUSED", _api(_fs_dir_ok, os.path.join(fs, "CASE_FS"))))
+        rows.append(("fs_exact_case_fs_dir", "ACCEPTED", _api(_fs_dir_ok, os.path.join(fs, "case_fs"))))
+        rep, rc = diagnose(good, read_input(sums, "--expected-sums", SUMS_CAP), lambda rel: b"drifted")
+        rows.append(("fs_diagnose_doc_drift_hold", [V_DOC_DRIFT, 1, False],
+                     [rep["status"], rc, rep["render_eligible"]]))
         big = tuple((n, h, (4 if n == KOKORO_CONFIG else c)) for n, h, c in STUB_PINS)
         rows.append(("fs_oversize_file", [V_UNREADABLE, "FILE_OVERSIZE"], pv(good, big)))
         rows.append(("fs_readiness_ready_stubs", [R_READY, "MP4_NOT_RENDERED_OWNER_RENDER_PENDING"], rd(good)))
@@ -1165,13 +1304,17 @@ def _fs_scenarios(fs):
 
 def readiness_synthetic(model_dir, plan_data, srt_data):
     """Readiness on synthetic stubs: same logic, but the stub pins and the synthetic SRT/plan pins stand in for the
-    frozen ones (so a READY row here never means the real video can be rendered)."""
+    frozen ones (so a READY row here never means the real video can be rendered; the video stays MP4_HOLD_PENDING_KOKORO
+    for any real render)."""
+    check_path(model_dir, "--model-dir")
+    _check_bytes(plan_data, "--plan")
+    _check_bytes(srt_data, "--srt")
     srt_sha = hashlib.sha256(srt_data).hexdigest()
     findings = []
     try:
         plan = strict_json(plan_data, PLAN_CAP)
         findings += [f for f in plan_findings(plan, srt_sha) if f != "PLAN_SRT_SHA"]
-        if _get(plan, "patched_srt", "sha256") != srt_sha:
+        if not _exact_str_eq(_get(plan, "patched_srt", "sha256"), srt_sha):
             findings.append("PLAN_SRT_SHA")
     except Malformed:
         findings.append("PLAN_MALFORMED")
@@ -1263,6 +1406,15 @@ def _probes():
     p.append(("tree_lone_surrogate_64k", lambda: _swallow(check_tree, sur)))
     sur_big = ["a" * 262143 + "\udc80"]
     p.append(("tree_long_string_256k", lambda: _swallow(check_tree, sur_big)))
+    cjk = "\u4e2d" * 65536
+    cjk_list = [cjk] * 16382
+    p.append(("tree_shared_64k_cjk_x16382", lambda: _swallow(check_tree, cjk_list)))
+    cjk_dict = dict(("k%d" % i, cjk) for i in range(2000))
+    p.append(("tree_dict_2k_shared_64k_cjk", lambda: _swallow(check_tree, cjk_dict)))
+    cjk_dag = _dag(12, [cjk])
+    p.append(("tree_dag_12_over_64k_cjk", lambda: _swallow(check_tree, cjk_dag)))
+    ascii_list = ["a" * 65536] * 16382
+    p.append(("tree_shared_64k_ascii_x16382", lambda: _swallow(check_tree, ascii_list)))
     p.append(("srt_64k_many_cues", lambda: _swallow(parse_srt, srt_many)))
     p.append(("srt_256k_over_cap", lambda: _swallow(parse_srt, b"a" * 262144)))
     p.append(("srt_64k_one_line", lambda: _swallow(parse_srt, b"1\n00:00:00,000 --> 00:00:01,000\n"

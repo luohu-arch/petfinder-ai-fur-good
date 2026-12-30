@@ -32,6 +32,10 @@ Run from `competitions/petfinder-ai-fur-good` with `python3 -I -B -W error scrip
 <cmd>`. There is no `--help` (`--help`/`-h` are refused). Exit codes: `0` GO, `1` HOLD (canonical sorted-key
 single-line JSON on stdout), `2` refused (stdout empty, one ASCII `error:` line on stderr). Paths must be
 absolute, printable ASCII, normalised (no `.`, `..`, `//`, trailing `/`) and at most `1,024` characters.
+`--plan`, `--srt`, `--expected-sums` and `--fs-dir` must also match the exact case of every component in its
+parent's listing: on case-insensitive APFS a wrong-case path (for example `SUMS.JSON` for `sums.json`, or a
+wrong-case `--fs-dir`) is refused with exit `2` and never falls through to a probe or a `RECOVERY_MATRIX_HOLD`.
+Input files are read in a loop until end of file or one byte past the cap.
 
 | Command | Arguments | GO status |
 |---|---|---|
@@ -47,7 +51,11 @@ case checked against the parent listing), opens the directory with `O_NOFOLLOW |
 checks the open handle is the same directory, lists at most `4,096` entries and probes each pinned file relative
 to that handle: `lstat` must be `S_ISREG` with `st_nlink == 1` and within the cap; the file is opened with
 `O_NOFOLLOW | O_NONBLOCK` (a FIFO never blocks), re-checked with `fstat` (same inode) and hashed in `4 MiB`
-chunks; a size change while reading is reported. Permission errors are reported, never raised.
+chunks; a size change while reading is reported. Permission errors are reported, never raised: a pinned name
+that is listed but cannot be `lstat`ed (for example a mode `0o444` directory, readable but not searchable) is
+`FILE_UNREADABLE`, and only `FileNotFoundError` is `FILE_MISSING`. The direct Python API `probe_model_dir()`
+applies the same lexical `--model-dir` rules first and raises `Refusal` on `None`, empty, `/`, relative, `str`
+subclass or control-character paths.
 
 Root-cause verdict (first match wins):
 
@@ -57,6 +65,9 @@ Root-cause verdict (first match wins):
    `FILE_HARDLINK`, `FILE_OVERSIZE`, `FILE_UNREADABLE`, `FILE_RACE`, `FILE_SIZE_CHANGED`, `WEIGHTS_OVER_BUDGET`.
 3. `HOLD_KOKORO_HASH_MISMATCH`: `FILE_HASH_MISMATCH`.
 4. `KOKORO_WEIGHTS_VERIFIED`: all three files match.
+
+If the weights verify but the frozen docs drifted (`doc_findings` non-empty) the status is `HOLD_DOC_DRIFT`,
+matching exit `1` and `render_eligible: false`.
 
 Extra directory entries are listed (escaped, at most 32) under `unexpected`. The report carries deterministic
 recovery steps for the causes found: an owner action outside this tool fetches the files once from the sources in
@@ -69,39 +80,47 @@ Only the frozen pins can make `render_eligible` true.
 
 ### verify-rerender-readiness
 
-Uses the frozen pins only. Inputs `--plan` (`64 KiB` cap) and `--srt` (`64 KiB` cap) must be regular files with
-one link and no symlink component (refused otherwise). Findings (any finding is `RERENDER_HOLD_CUE33_CONTRACT`):
-`PLAN_PIN`, `SRT_PIN`, `PLAN_MALFORMED`, `PLAN_SCHEMA`, `PLAN_CUE33` (`before_ms` exactly `313`, `after_ms`
-exactly `1000`, exact `int`, `bool` never passes), `PLAN_MARGIN`, `PLAN_CUE_COUNT`, `PLAN_DURATION`,
-`PLAN_MP4_HOLD` (`MP4_HOLD_PENDING_KOKORO` with an explicit `video_link: null`), `PLAN_SOURCE` (pack
-`aa2e6424b81c`), `PLAN_SRT_SHA`; `SRT_FORMAT` (strict ASCII LF SRT, sequential indexes, 1-2 lines of 1-42
-characters), `SRT_ORDER`, `SRT_OVERLAP`, `SRT_CUE_COUNT`, `SRT_DURATION`, `CUE33_NOT_PATCHED` (cue 32
-`163,500..168,000`, cue 33 `168,000..169,000`), `CUE33_MARGIN` (at least `500 ms`), `CUE33_ORPHAN` (at least
-3 words); `DOC_DRIFT`. Without findings, any Kokoro verdict other than `KOKORO_WEIGHTS_VERIFIED` gives
-`RERENDER_HOLD_PENDING_KOKORO`. Both HOLDs keep `MP4_HOLD_PENDING_KOKORO`. The report also carries the memory
-guard (`weights_bytes <= 150,000,000`, `4 MiB` read chunk).
+Uses the frozen pins only: the Python API `readiness()` refuses (`Refusal`) any `pins` other than the frozen tuple
+and any `plan_data`/`srt_data` that is not exact `bytes` (checked before hashing), so it can never report
+`RERENDER_INPUTS_READY` on stub weights. `readiness_synthetic()` is the synthetic-stub variant used only by the
+matrix; it applies the same `--model-dir` and `bytes` checks. Inputs `--plan` (`64 KiB` cap) and `--srt` (`64 KiB`
+cap) must be regular files with one link, no symlink component and the exact case of every path component (refused
+otherwise). Findings (any finding is `RERENDER_HOLD_CUE33_CONTRACT`): `PLAN_PIN`, `SRT_PIN`, `PLAN_MALFORMED`,
+`PLAN_SCHEMA`, `PLAN_CUE33` (`before_ms` exactly `313`, `after_ms` exactly `1000`, exact `int`, `bool` never
+passes), `PLAN_MARGIN`, `PLAN_CUE_COUNT`, `PLAN_DURATION`, `PLAN_MP4_HOLD` (`MP4_HOLD_PENDING_KOKORO` with an
+explicit `video_link: null`), `PLAN_SOURCE` (pack `aa2e6424b81c`), `PLAN_SRT_SHA` (every checked string field must
+be an exact `str`; a `str` subclass is a finding); `SRT_FORMAT` (strict ASCII LF SRT, sequential indexes, 1-2 lines
+of 1-42 characters), `SRT_ORDER`, `SRT_OVERLAP`, `SRT_CUE_COUNT`, `SRT_DURATION`, `CUE33_NOT_PATCHED` (cue 32
+`163,500..168,000`, cue 33 `168,000..169,000`), `CUE33_MARGIN` (at least `500 ms`), `CUE33_ORPHAN` (at least 3
+words); `DOC_DRIFT`. Without findings, any Kokoro verdict other than `KOKORO_WEIGHTS_VERIFIED` gives
+`RERENDER_HOLD_PENDING_KOKORO`. Both HOLDs keep `MP4_HOLD_PENDING_KOKORO`. The report also carries the memory guard
+(`weights_bytes <= 150,000,000`, `4 MiB` read chunk).
 
 ### simulate-recovery-matrix
 
-`94` fixed scenarios without a filesystem (synthetic 35-cue SRT and plan: cue-33 margin, duration and count
-drift, orphan word, SRT framing; plan drift incl. `bool`/`float` as `int`, MP4 hold and link; strict JSON and
-tree hygiene; verdict precedence; recovery determinism; `22` CLI refusals; `6` lexical path traps). With
-`--fs-dir` (an existing, empty, real directory) `25` more scenarios build and remove real traps: missing
-directory, file as directory and as parent, symlinked directory and parent, wrong-case directory, valid synthetic
-stubs (and the same stubs against the frozen pins: mismatch), missing, wrong-name and wrong-case files, corrupted
-and empty weights, FIFO, hard link, symlinked file, directory as file, mode `000` file and directory, oversize,
-and four readiness rows (`READY` on stubs, `MP4_HOLD_PENDING_KOKORO` kept on missing, mismatched and cue-33
-drift). The directory is left empty (`fs_dir_left_empty`). The digest is identical on every run and Python
-version.
+`121` fixed scenarios without a filesystem (synthetic 35-cue SRT and plan: cue-33 margin, duration and count drift,
+orphan word, SRT framing; plan drift incl. `bool`/`float` as `int`, MP4 hold and link; strict JSON and tree hygiene;
+verdict precedence; recovery determinism; `str`-subclass plan fields; `17` direct-API refusals (`probe_model_dir`,
+`readiness_synthetic`, non-`bytes` inputs and stub pins for `readiness`); `6` cumulative string-character budget
+cases; `22` CLI refusals; `6` lexical path traps). With `--fs-dir` (an existing, empty, real directory of exact
+case) `33` more scenarios build and remove real traps: missing directory, file as directory and as parent, symlinked
+directory and parent, wrong-case directory, valid synthetic stubs (and the same stubs against the frozen pins:
+mismatch), missing, wrong-name and wrong-case files, corrupted and empty weights, FIFO, hard link, symlinked file,
+directory as file, mode `000` file and directory, oversize, a mode `0o444` directory (`FILE_UNREADABLE`), wrong-case
+`--expected-sums`, `--plan`, `--srt` and `--fs-dir` (all refused) next to the exact-case controls, `HOLD_DOC_DRIFT`
+with injected doc drift, and four readiness rows (`READY` on stubs, `MP4_HOLD_PENDING_KOKORO` kept on missing,
+mismatched and cue-33 drift). The directory is left empty (`fs_dir_left_empty`). The digest is identical on every
+run and Python version.
 
 ### redos-bench
 
-`33` probes, each the median of 3 runs with the garbage collector on and off (the larger counts; wall and CPU):
+`37` probes, each the median of 3 runs with the garbage collector on and off (the larger counts; wall and CPU):
 `64-256 KiB` JSON (ints, deep openers, long strings, escaped surrogates, digit and float floods, duplicate keys,
 wide lists, whitespace, over-cap), binary DAGs of depth 17 and 25, a depth-2000 chain, `500,000`-wide lists,
 `[10**4299] * 500` and `10**100000`, a `16,000`-key dict, lone surrogates, long SRTs (many cues, one long line,
-control and blank floods, over-cap), long paths, the expected-sums parser, canonical dumps and a `256 KiB` doc
-search. Every probe must be at most `25.0 ms`.
+control and blank floods, over-cap), long paths, the expected-sums parser, canonical dumps, a `256 KiB` doc
+search and four shared `64 Ki`-character string trees (`16,382` CJK or ASCII list entries, a `2,000`-key dict,
+a depth-12 binary DAG) that the character budget rejects early. Every probe must be at most `25.0 ms`.
 
 ## Hygiene
 
@@ -110,10 +129,13 @@ digits (`parse_int` sees the string first), invalid UTF-8 and parser recursion a
 passes an iterative post-order validator: exact types (`bool` is not an `int`, no `str`/`dict`/`list`/`int`
 subclass), string keys, no lone surrogates, `|int| <= 10**64 - 1` (O(1) `bit_length()` short-circuit), finite
 floats, depth `<= 64`, no cycles, a width guard that refuses any container of `16,384` or more children or a
-running edge total of `16,384` before the first child is visited, and fewer than `16,384` expanded nodes
-(memoised, so shared DAGs count as their expansion). The same validator runs before every JSON output.
+running edge total of `16,384` before the first child is visited, fewer than `16,384` expanded nodes and at most
+`262,144` expanded string characters across dict keys and string values (both memoised per container as
+`(nodes, chars)`, so shared DAGs count as their expansion and cannot amplify a short input into gigabytes of
+output). Each string is charged against that budget before its lone-surrogate check, and ASCII strings skip the
+UTF-8 encode. The same validator runs before every JSON output.
 
 ## Tests
 
-`python3 -I -B -W error tests/test_v56_kokoro_recovery_preflight.py` (36 stdlib `unittest` tests, temp dirs under
-`/private/tmp/i751.*`, no stdout).
+`python3 -I -B -W error tests/test_v56_kokoro_recovery_preflight.py` (49 stdlib `unittest` tests, 13 of them in
+`Delta1Tests`, temp dirs under `/private/tmp/i751.*`, no stdout).

@@ -334,5 +334,166 @@ class MatrixAndBenchTests(_TmpCase):
         self.assertLessEqual(rep["worst_ms"], 25.0)
 
 
+class Delta1Tests(_TmpCase):
+    """Item 751 Delta-1: R0 blind review I-1..I-4 and N-1..N-2."""
+
+    def one_line_refusal(self, argv):
+        rc, out, err = run(argv)
+        self.assertEqual((rc, out), (2, ""), argv)
+        self.assertTrue(err.startswith("error: ") and err.count("\n") == 1 and err.isascii(), err)
+
+    def inputs(self):
+        srt = K._synthetic_srt()
+        plan = json.dumps(K._synthetic_plan(hashlib.sha256(srt).hexdigest())).encode("ascii")
+        sums = json.dumps(dict((n, h) for n, h, _c in K.STUB_PINS)).encode("ascii")
+        return self.put("plan.json", plan), self.put("patched.srt", srt), self.put("sums.json", sums)
+
+    # I-1
+    def test_i1_wrong_case_sums_refused(self):
+        good = self.stubs()
+        _p, _s, sums = self.inputs()
+        rc, _o, _e = run(["diagnose-kokoro-dir", "--model-dir", good, "--expected-sums", sums])
+        self.assertEqual(rc, 0)
+        self.one_line_refusal(["diagnose-kokoro-dir", "--model-dir", good, "--expected-sums",
+                               os.path.join(self.d, "SUMS.JSON")])
+
+    def test_i1_wrong_case_plan_and_srt_refused(self):
+        good = self.stubs()
+        plan, srt, _sums = self.inputs()
+        self.one_line_refusal(["verify-rerender-readiness", "--model-dir", good, "--plan",
+                               os.path.join(self.d, "PLAN.JSON"), "--srt", srt])
+        self.one_line_refusal(["verify-rerender-readiness", "--model-dir", good, "--plan", plan,
+                               "--srt", os.path.join(self.d, "PATCHED.SRT")])
+
+    def test_i1_wrong_case_parent_component_refused(self):
+        os.mkdir(os.path.join(self.d, "sub"))
+        self.put("sub/plan.json", b"{}")
+        with self.assertRaises(K.Refusal):
+            K.read_input(os.path.join(self.d, "SUB", "plan.json"), "--plan", K.PLAN_CAP)
+        self.assertEqual(K.read_input(os.path.join(self.d, "sub", "plan.json"), "--plan", K.PLAN_CAP), b"{}")
+
+    def test_i1_wrong_case_fs_dir_refused_not_hold(self):
+        os.mkdir(os.path.join(self.d, "fs_case_test"))
+        self.one_line_refusal(["simulate-recovery-matrix", "--fs-dir", os.path.join(self.d, "FS_CASE_TEST")])
+        self.assertEqual(os.listdir(os.path.join(self.d, "fs_case_test")), [])
+
+    # I-2
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root bypasses directory search bits")
+    def test_i2_mode_444_dir_is_unreadable(self):
+        p = self.stubs()
+        os.chmod(p, 0o444)
+        try:
+            r = K.probe_model_dir(p, K.STUB_PINS)
+            rc, out, _e = run(["diagnose-kokoro-dir", "--model-dir", p])
+        finally:
+            os.chmod(p, 0o700)
+        self.assertEqual((r["verdict"], r["causes"]), (K.V_UNREADABLE, ["FILE_UNREADABLE"]))
+        self.assertEqual([f["state"] for f in r["files"]], ["FILE_UNREADABLE"] * 3)
+        d = json.loads(out)
+        self.assertEqual((rc, d["status"], d["probe"]["causes"]), (1, K.V_UNREADABLE, ["FILE_UNREADABLE"]))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root bypasses directory search bits")
+    def test_i2_fs_matrix_row(self):
+        fs = os.path.join(self.d, "fs")
+        os.mkdir(fs)
+        rows = dict((n, (w, g)) for n, w, g in K._fs_scenarios(fs))
+        self.assertEqual(rows["fs_mode_444_dir"], ([K.V_UNREADABLE, "FILE_UNREADABLE"],) * 2)
+        self.assertEqual(os.listdir(fs), [])
+
+    # I-3
+    def test_i3_char_budget_pocs(self):
+        cjk = "\u4e2d" * 65536
+        pocs = ([cjk] * 16382, dict(("k%d" % i, cjk) for i in range(2000)), K._dag(12, [cjk]),
+                ["a" * 65536] * 16382)
+        for obj in pocs:
+            with self.assertRaises(K.Malformed):
+                K.check_tree(obj)
+            self.assertLessEqual(K._time(lambda: K._swallow(K.check_tree, obj)), 25.0)
+        self.assertEqual(K.check_tree(["a" * 65536] * 4), 5)
+        self.assertEqual(K.check_tree([cjk] * 4), 5)
+        with self.assertRaises(K.Malformed):
+            K.check_tree({"k": ["a" * 65536] * 4})
+        with self.assertRaises(K.Malformed):
+            K.dumps(K._dag(12, [cjk]))
+        with self.assertRaises(K.Malformed):
+            K.check_tree(["\u4e2d\udc80"])
+        self.assertEqual(K.MAX_TOTAL_STR_CHARS, 262144)
+
+    def test_i3_redos_bench_has_probes(self):
+        names = set(n for n, _f in K._probes())
+        for n in ("tree_shared_64k_cjk_x16382", "tree_dict_2k_shared_64k_cjk", "tree_dag_12_over_64k_cjk",
+                  "tree_shared_64k_ascii_x16382"):
+            self.assertIn(n, names)
+
+    # I-4
+    def test_i4_probe_and_synthetic_api_refusals(self):
+        s_cls = type("S", (str,), {})
+        for bad in (None, "", "/", "rel/dir", s_cls("/private/tmp/x"), "/private/tmp/x\x07", b"/x"):
+            with self.assertRaises(K.Refusal):
+                K.probe_model_dir(bad)
+            with self.assertRaises(K.Refusal):
+                K.readiness_synthetic(bad, b"", b"")
+        nx = os.path.join(self.d, "absent")
+        self.assertEqual(K.probe_model_dir(nx)["causes"], ["MODEL_DIR_MISSING"])
+        self.assertEqual(K.readiness_synthetic(nx, b"{}", b"")[1], K.MP4_HOLD)
+        with self.assertRaises(K.Refusal):
+            K.readiness_synthetic(nx, "{}", b"")
+
+    def test_i4_readiness_bytes_and_frozen_pins(self):
+        good = self.stubs()
+        for plan, srt in (("{}", b""), (b"{}", None), (bytearray(b"{}"), b""), (b"{}", memoryview(b""))):
+            with self.assertRaises(K.Refusal):
+                K.readiness(good, plan, srt)
+        with self.assertRaises(K.Refusal):
+            K.readiness(good, b"{}", b"", pins=K.STUB_PINS)
+        with self.assertRaises(K.Refusal):
+            K.readiness(good, b"{}", b"", list(K.FROZEN_PINS))
+        srt = K._synthetic_srt()
+        plan = json.dumps(K._synthetic_plan(hashlib.sha256(srt).hexdigest())).encode("ascii")
+        rep, rc = K.readiness(good, plan, srt, pins=K.FROZEN_PINS)
+        self.assertEqual((rc, rep["video"], rep["kokoro"]), (1, K.MP4_HOLD, K.V_MISMATCH))
+        self.assertNotEqual(rep["status"], K.R_READY)
+
+    def test_i4_plan_findings_exact_str(self):
+        s_cls = type("S", (str,), {})
+        sha = "0" * 64
+        cases = ((dict(kind=s_cls("cue33-patch-plan")), ["PLAN_SCHEMA"]),
+                 (dict(video__status=s_cls(K.MP4_HOLD)), ["PLAN_MP4_HOLD"]),
+                 (dict(source__pack_sums_sha12=s_cls(K.PACK_SUMS_SHA12)), ["PLAN_SOURCE"]),
+                 (dict(patched_srt__sha256=s_cls(sha)), ["PLAN_SRT_SHA"]))
+        for over, want in cases:
+            self.assertEqual(K.plan_findings(K._synthetic_plan(sha, **over), sha, sha), want)
+
+    # N-1
+    def test_n1_diagnose_doc_drift_status(self):
+        good = self.stubs()
+        sums = json.dumps(dict((n, h) for n, h, _c in K.STUB_PINS)).encode("ascii")
+        rep, rc = K.diagnose(good, sums, lambda rel: b"drifted")
+        self.assertEqual((rep["status"], rc, rep["render_eligible"]), (K.V_DOC_DRIFT, 1, False))
+        rep, rc = K.diagnose(good, sums)
+        self.assertEqual((rep["status"], rc), (K.V_VERIFIED, 0))
+
+    # N-2
+    def test_n2_hash_fd_and_bounded_reads(self):
+        self.assertEqual(K._hash_fd.__code__.co_argcount, 2)
+        r, w = os.pipe()
+        try:
+            os.write(w, b"0123456789")
+            os.close(w)
+            w = -1
+            self.assertEqual(K._read_capped(r, 4), b"01234")
+        finally:
+            os.close(r)
+            if w >= 0:
+                os.close(w)
+        r, w = os.pipe()
+        try:
+            os.write(w, b"abc")
+            os.close(w)
+            self.assertEqual(K._read_capped(r, 10), b"abc")
+        finally:
+            os.close(r)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
