@@ -300,35 +300,98 @@ def sha256(b):
 
 # ------------------------------------------------------------------------------------------- text policy
 
-_URL_TOKENS = ("://", "www.", "http", "javascript:", "vbscript:", "data:", "mailto:", "file:", "ftp:")
+_URL_TOKENS = ("://", "www.", "http", "javascript:", "vbscript:", "data:", "mailto:", "file:", "ftp:", "tel:",
+               "sms:")
 _AT = ("@", "\uff20", "\ufe6b")
-_NUM_SEP = frozenset(" -+()./\u2010\u2011\u2012\u2013\u2014\uff0d")
+_NUM_SEP = frozenset(" -+()./_,:;\u2010\u2011\u2012\u2013\u2014\u3001\uff0d")
 _ASCII_ALPHA = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_ASCII_ALNUM = _ASCII_ALPHA | _DIGITS
 _OK_CATS = frozenset("LMNPS")
 _NO_LINE_START = frozenset("\u3002\uff0c\u3001\uff1a\uff1b\uff01\uff1f\uff09\u300d\u300f\u3011\u300b,.:;!?)]")
+# Invisible letters, marks and symbols (joiners, variation selectors, fillers, blank braille); every C* and Z*
+# character except the ASCII space is refused as well.
+_INVISIBLE = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180e\u180f\u2800\u3164\uffa0"
+                       + "".join(map(chr, range(0xFE00, 0xFE10))) + "".join(map(chr, range(0xE0100, 0xE01F0))))
+
+
+def _hidden(c):
+    """True for a character that may render as nothing (or as an unexpected control): C*, Z* other than the ASCII
+    space, and the invisible joiners/selectors/fillers above."""
+    return c != " " and (c in _INVISIBLE or unicodedata.category(c)[0] in "CZ")
+
+
+def _need_str(s, what):
+    if type(s) is not str:
+        raise Refusal(what + " must be a str")
+
+
+class _CharMap(dict):
+    """Per-character translate table with a cache: maps each character once, so a long input costs one dict lookup
+    per character and an NFKC expansion bomb (U+FDFA is 18 characters) is never expanded."""
+
+    def __init__(self, fn):
+        dict.__init__(self)
+        self.fn = fn
+
+    def __missing__(self, o):
+        v = self[o] = self.fn(chr(o))
+        return v
+
+
+def _pii_char(c):
+    if c.isascii():
+        return c.lower()
+    n = unicodedata.normalize("NFKC", c).casefold()
+    if n == "\u3002":
+        return "."
+    if n.isascii() and len(n) <= 8:
+        return n
+    return "" if _hidden(c) else c
+
+
+def _id_char(c):
+    if c.isascii():
+        return "" if c != "\n" and not c.isprintable() else c.lower()
+    n = unicodedata.normalize("NFKC", c).casefold()
+    if n and n.isascii() and n.isalnum():
+        return n
+    return "" if _hidden(c) else c.casefold()
+
+
+_PII_MAP = _CharMap(_pii_char)
+_ID_MAP = _CharMap(_id_char)
+
+
+def pii_view(s):
+    """Lowercase view of s where every character whose NFKC form is ASCII (at most 8 characters) is replaced by it,
+    the ideographic full stop becomes '.', and hidden characters are dropped. At most 8 characters per input
+    character; other characters stay as they are."""
+    return s.translate(_PII_MAP)
 
 
 def pii_codes(s):
-    """Personal-data / link codes found in s: PII_EMAIL (any at sign), PII_URL (scheme or www token, or a dot
-    between two ASCII letters such as name.com), PII_NUMBER (7+ digits in a run where spaces, dashes, plus signs,
-    brackets, dots and slashes do not break it: phones, IC numbers, bank accounts). Linear in len(s)."""
+    """Personal-data / link codes found in s (checked on pii_view(s)): PII_EMAIL (any at sign), PII_URL (scheme,
+    www, tel: or sms: token, or a dot between an ASCII letter or digit and an ASCII letter such as name.com or
+    pet99.com), PII_NUMBER (7+ digits in a run that spaces, dashes, plus signs, brackets, dots, slashes,
+    underscores, commas, colons and semicolons do not break: phones, IC numbers, bank accounts). Linear."""
+    _need_str(s, "pii_codes text")
     out = set()
-    if any(a in s for a in _AT):
+    v = pii_view(s)
+    if "@" in v or any(a in s for a in _AT):
         out.add("PII_EMAIL")
-    low = s.lower()
-    if any(t in low for t in _URL_TOKENS):
+    if any(t in v for t in _URL_TOKENS):
         out.add("PII_URL")
     else:
-        i = s.find(".")
-        n = len(s)
+        i = v.find(".")
+        n = len(v)
         while 0 <= i:
-            if 0 < i < n - 1 and s[i - 1] in _ASCII_ALPHA and s[i + 1] in _ASCII_ALPHA:
+            if 0 < i < n - 1 and v[i - 1] in _ASCII_ALNUM and v[i + 1] in _ASCII_ALPHA:
                 out.add("PII_URL")
                 break
-            i = s.find(".", i + 1)
-    if any(map(str.isdigit, s)):
+            i = v.find(".", i + 1)
+    if any(map(str.isdigit, v)):
         run = 0
-        for c in s:
+        for c in v:
             if c.isdigit():
                 run += 1
                 if run >= 7:
@@ -339,18 +402,28 @@ def pii_codes(s):
     return out
 
 
+def chars_spacing_codes(s):
+    """TEXT_CHARS (a character outside letters/marks/numbers/punctuation/symbols, or an invisible one) and
+    TEXT_SPACING (leading, trailing or double ASCII space) for a non-empty str."""
+    out = set()
+    if not s.isascii() or not s.isprintable():
+        for c in s:
+            if c != " " and (unicodedata.category(c)[0] not in _OK_CATS or c in _INVISIBLE):
+                out.add("TEXT_CHARS")
+                break
+    if s[:1] == " " or s[-1:] == " " or "  " in s:
+        out.add("TEXT_SPACING")
+    return out
+
+
 def text_codes(s, cap):
-    """Codes for one profile text field (exact str already checked)."""
+    """Codes for one text field: TEXT_LENGTH, TEXT_CHARS, TEXT_SPACING and the PII codes."""
+    _need_str(s, "text_codes text")
+    if type(cap) is not int or cap < 0:
+        raise Refusal("text_codes cap must be an int >= 0")
     if not s or len(s) > cap:
         return {"TEXT_LENGTH"}
-    out = set()
-    for c in s:
-        if c != " " and unicodedata.category(c)[0] not in _OK_CATS:
-            out.add("TEXT_CHARS")
-            break
-    if s[0] == " " or s[-1] == " " or "  " in s:
-        out.add("TEXT_SPACING")
-    return out | pii_codes(s)
+    return chars_spacing_codes(s) | pii_codes(s)
 
 
 # ---------------------------------------------------------------------------------------------- colours
@@ -365,7 +438,9 @@ def _lin(v):
 
 
 def luminance(c):
-    """WCAG 2.x relative luminance of a #rrggbb colour."""
+    """WCAG 2.x relative luminance of a #rrggbb colour (Refusal for anything else)."""
+    if not color_ok(c):
+        raise Refusal("colour must be lowercase #rrggbb")
     r, g, b = int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
     return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
 
@@ -477,49 +552,76 @@ def text_width(s, size):
     return -((-u * size) // 100)
 
 
+_CARRY_MAX = 8                   # closing marks carried down with the character before them
+
+
+def _pos_int(v):
+    return type(v) is int and 0 < v <= 10 ** 9
+
+
 def wrap(text, size, max_w, lang, max_lines):
     """Greedy wrap; None if it needs more than max_lines lines or a word wider than max_w. EN/BM break at single
-    spaces only (lines re-join with one space); ZH breaks between any two characters (lines re-join with ""), except
-    that a closing punctuation mark never starts a line: the character before it moves down with it."""
+    spaces only (lines re-join with one space; the line width is kept as a running sum, so the cost is linear);
+    ZH breaks between any two characters (lines re-join with ""), except that a closing punctuation mark never starts
+    a line: the run of closing marks at the end of the line (at most 8) moves down together with the character before
+    it, and None is returned when that is impossible. Refusal on bad arguments."""
+    _need_str(text, "wrap text")
+    if not (_pos_int(size) and _pos_int(max_w) and _pos_int(max_lines)) or type(lang) is not str or \
+            lang not in LANGS:
+        raise Refusal("wrap needs positive int size/max_w/max_lines and lang en, bm or zh")
     lines = []
+    lim = max_w * 100
     if lang == "zh":
         cur, cw = [], 0
         for c in text:
             u = char_units(c) * size
-            if cw + u > max_w * 100 and cur:
+            if u > lim:
+                return None
+            if cw + u > lim and cur:
                 carry = []
-                if c in _NO_LINE_START and len(cur) > 1:
-                    carry = [cur.pop()]
+                if c in _NO_LINE_START:
+                    k = len(cur) - 1
+                    while k > 0 and cur[k] in _NO_LINE_START and len(cur) - k <= _CARRY_MAX:
+                        k -= 1
+                    if k == 0 or cur[k] in _NO_LINE_START:
+                        return None
+                    carry = cur[k:]
+                    del cur[k:]
                 lines.append("".join(cur))
                 if len(lines) >= max_lines:
                     return None
                 cur, cw = carry, sum(char_units(x) * size for x in carry)
-            if u > max_w * 100:
-                return None
+                if cw + u > lim:
+                    return None
             cur.append(c)
             cw += u
         if cur:
             lines.append("".join(cur))
         return lines if len(lines) <= max_lines else None
-    cur = ""
+    space = char_units(" ")
+    cur, cu, cl = [], 0, 0           # words of the line, width units, joined length in characters
     for w in text.split(" "):
-        if text_width(w, size) > max_w:
+        wu = sum(map(char_units, w))
+        if -((-wu * size) // 100) > max_w:
             return None
-        cand = w if not cur else cur + " " + w
-        if text_width(cand, size) <= max_w:
-            cur = cand
-            continue
-        lines.append(cur)
-        if len(lines) >= max_lines:
-            return None
-        cur = w
-    if cur:
-        lines.append(cur)
+        if cl:
+            nu, nl = cu + space + wu, cl + 1 + len(w)
+            if -((-nu * size) // 100) <= max_w:
+                cur.append(w)
+                cu, cl = nu, nl
+                continue
+            lines.append(" ".join(cur))
+            if len(lines) >= max_lines:
+                return None
+        cur, cu, cl = [w], wu, len(w)
+    if cl:
+        lines.append(" ".join(cur))
     return lines if len(lines) <= max_lines else None
 
 
 def esc(s):
     """Full XML entity escaping for text content and attribute values."""
+    _need_str(s, "esc text")
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;") \
         .replace("'", "&apos;")
 
@@ -717,6 +819,7 @@ def parse_element(line):
 
 def escape_ok(content):
     """Fully escaped text content: no raw > " ' and every & starts one of the 5 XML entities."""
+    _need_str(content, "escape_ok content")
     if ">" in content or '"' in content or "'" in content:
         return False
     i = content.find("&")
@@ -725,6 +828,23 @@ def escape_ok(content):
             return False
         i = content.find("&", i + 1)
     return True
+
+
+def _overlap(r, b):
+    return r[0] < b[2] and b[0] < r[2] and r[1] < b[3] and b[1] < r[3]
+
+
+def _markup_view(text):
+    """text with the (escaped) content of every well-formed title/desc/text line removed."""
+    out = []
+    for line in text.split("\n"):
+        try:
+            tag, _a, content = parse_element(line)
+        except Malformed:
+            out.append(line)
+            continue
+        out.append(line if content is None else line[:len(line) - len(content) - len(tag) - 3] + "</%s>" % tag)
+    return "\n".join(out)
 
 
 def check_svg(name, data, palette=None):
@@ -736,6 +856,9 @@ def check_svg(name, data, palette=None):
     def bad(code, detail):
         out.append({"code": code, "file": name, "detail": detail})
 
+    _need_str(name, "check_svg name")
+    if palette is not None and not (_exact(palette, PALETTE_KEYS) and all(map(color_ok, palette.values()))):
+        raise Refusal("check_svg palette must be None or a background/foreground/accent #rrggbb dict")
     if type(data) is not bytes or len(data) > FILE_CAP:
         bad("FILE_OVERSIZE", "over 65,536 B")
         return out, roles, meta
@@ -748,6 +871,10 @@ def check_svg(name, data, palette=None):
     k = low.find(XMLNS)
     scan = low[:k] + low[k + len(XMLNS):] if k >= 0 else low
     hits = [t for t in _FORBIDDEN if t in scan]
+    if hits:
+        # Escaped text content is not markup: scan again without the content of well-formed text/title/desc lines.
+        scan = _markup_view(text).lower().replace(XMLNS, "", 1)
+        hits = [t for t in _FORBIDDEN if t in scan]
     if hits:
         bad("SVG_FORBIDDEN", ",".join(hits))
     if "\r" in text or "\t" in text or not text.endswith("\n") or "\x00" in text:
@@ -774,6 +901,8 @@ def check_svg(name, data, palette=None):
     if lines[-1] != "</svg>":
         bad("SVG_SYNTAX", "last line must close svg")
     rects = []
+    tboxes = []
+    prev = None
     bg = None
     fills = set()
     seen_title = seen_desc = 0
@@ -793,6 +922,8 @@ def check_svg(name, data, palette=None):
             if a["id"] != want:
                 bad("SVG_ATTR", "line %d: id" % no)
             meta[tag] = unesc(content)
+            for c in sorted(chars_spacing_codes(meta[tag])):
+                bad(c, "line %d: %s" % (no, tag))
             if tag == "title":
                 seen_title += 1
             else:
@@ -804,6 +935,7 @@ def check_svg(name, data, palette=None):
             continue
         fills.add(a["fill"])
         if tag == "rect":
+            prev = None
             x, y, rw, rh = nums["x"], nums["y"], nums["width"], nums["height"]
             if bg is None:
                 if (x, y, rw, rh) != (0, 0, w, h):
@@ -812,7 +944,10 @@ def check_svg(name, data, palette=None):
                 continue
             if x < MARGIN or y < MARGIN or x + rw > w - MARGIN or y + rh > h - MARGIN or rw < 1 or rh < 1:
                 bad("SVG_MARGIN", "line %d: rect outside the safe area" % no)
-            rects.append((x, y, x + rw, y + rh, a["fill"]))
+            r = (x, y, x + rw, y + rh, a["fill"])
+            if any(_overlap(r, b) for b in tboxes):
+                bad("SVG_CONTRAST", "line %d: rect drawn over text" % no)
+            rects.append(r)
             continue
         if bg is None:
             bad("SVG_SYNTAX", "line %d: text before the background rect" % no)
@@ -826,16 +961,25 @@ def check_svg(name, data, palette=None):
         box = (x, y - s, x + text_width(body, s), y + s // 4)
         if box[0] < MARGIN or box[1] < MARGIN or box[2] > w - MARGIN or box[3] > h - MARGIN or s < 12:
             bad("SVG_MARGIN", "line %d: text outside the safe area" % no)
-        host = bg
-        for r in rects:
-            if r[0] <= box[0] and r[1] <= box[1] and box[2] <= r[2] and box[3] <= r[3]:
-                host = r[4]
-        if contrast(a["fill"], host) < MIN_CONTRAST:
-            bad("SVG_CONTRAST", "line %d: %.3f < 4.5" % (no, contrast(a["fill"], host)))
+        tboxes.append(box)
+        # Every earlier rect under any part of the box is a background; the canvas counts too unless one of them
+        # covers the whole box.
+        under = [r for r in rects if _overlap(r, box)]
+        hosts = set(r[4] for r in under)
+        if not any(r[0] <= box[0] and r[1] <= box[1] and box[2] <= r[2] and box[3] <= r[3] for r in under):
+            hosts.add(bg)
+        worst = min(contrast(a["fill"], hc) for hc in hosts)
+        if worst < MIN_CONTRAST:
+            bad("SVG_CONTRAST", "line %d: %.3f < 4.5" % (no, worst))
+        for c in sorted(chars_spacing_codes(body)):
+            bad(c, "line %d" % no)
+        if lang == "zh" and prev == a["class"] and body[:1] in _NO_LINE_START:
+            bad("SVG_LINE_BREAK", "line %d: closing punctuation starts a line" % no)
+        prev = a["class"]
         roles.setdefault(a["class"], []).append(body)
     if seen_title != 1 or seen_desc != 1:
         bad("SVG_SYNTAX", "exactly one title and one desc required")
-    if palette is not None and (bg != palette.get("background") or not fills <= set(palette.values())):
+    if palette is not None and (bg != palette["background"] or not fills <= set(palette.values())):
         bad("SVG_CONTRAST", "fills differ from the manifest palette")
     return out, roles, meta
 
@@ -861,18 +1005,40 @@ def _count(text, by_len, pf):
     return n
 
 
+_IDS_KEYS = ("ci", "ci_pf", "cs", "cs_pf", "n")
+
+
+def ids_ok(ids):
+    """True for a table made by build_ids (exact types)."""
+    if not _exact(ids, _IDS_KEYS) or type(ids["n"]) is not int:
+        return False
+    for k in ("cs", "ci"):
+        t, pf = ids[k], ids[k + "_pf"]
+        if type(t) is not dict or type(pf) is not tuple or len(pf) != 2 or type(pf[0]) is not int or \
+                type(pf[1]) is not frozenset:
+            return False
+        if not all(type(ln) is int and ln > 0 and type(g) is set for ln, g in t.items()):
+            return False
+    return True
+
+
 def id_hits(text, ids):
-    """(cs, ci, nf): case-sensitive windows, casefolded windows, and the extra windows found only after NFKC +
-    casefold (fullwidth or compatibility look-alikes) that are train IDs. Every case-sensitive ID casefolds to a
-    listed casefolded ID, so cs is only counted when ci is not 0."""
+    """(cs, ci, nf): case-sensitive windows, casefolded windows, and the extra windows that are train IDs only in
+    the per-character view (each character whose NFKC + casefold form is ASCII letters/digits replaced by it, hidden
+    characters such as ZWSP, U+034F, variation selectors and Hangul fillers dropped, so neither a fullwidth look-alike
+    nor an invisible character can hide an ID; no character expands by more than its own NFKC letters/digits, so an
+    NFKC bomb such as U+FDFA stays one character). Every case-sensitive ID casefolds to a listed casefolded ID, so cs
+    is only counted when ci is not 0. Refusal for a non-str text or a table not made by build_ids."""
+    _need_str(text, "id_hits text")
+    if not ids_ok(ids):
+        raise Refusal("id_hits needs an ID table from build_ids")
     cf = text.casefold()
     ci = _count(cf, ids["ci"], ids["ci_pf"])
     cs = _count(text, ids["cs"], ids["cs_pf"]) if ci else 0
     nf = 0
-    if not text.isascii():
-        nv = unicodedata.normalize("NFKC", text).casefold()
-        if nv != cf:
-            nf = max(0, _count(nv, ids["ci"], ids["ci_pf"]) - ci)
+    nv = text.translate(_ID_MAP)
+    if nv != cf:
+        nf = max(0, _count(nv, ids["ci"], ids["ci_pf"]) - ci)
     return cs, ci, nf
 
 
@@ -961,6 +1127,17 @@ def _exact(d, keys):
     return type(d) is dict and sorted(d) == sorted(keys)
 
 
+def _typed_eq(a, b):
+    """Equality that also requires identical types all the way down (1, 1.0 and True all differ)."""
+    if type(a) is not type(b):
+        return False
+    if type(a) is dict:
+        return sorted(a) == sorted(b) and all(_typed_eq(a[k], b[k]) for k in a)
+    if type(a) is list:
+        return len(a) == len(b) and all(map(_typed_eq, a, b))
+    return a == b
+
+
 def verify_files(files, ids=None):
     """Independent fail-closed check of an in-memory pack {name: bytes} -> report dict (findings, status)."""
     out = []
@@ -968,6 +1145,10 @@ def verify_files(files, ids=None):
     def bad(code, f, detail=""):
         out.append({"code": code, "file": f, "detail": detail})
 
+    if type(files) is not dict or len(files) > 64 or any(type(n) is not str for n in files):
+        raise Refusal("verify_files needs a dict of at most 64 str names")
+    if ids is not None and not ids_ok(ids):
+        raise Refusal("verify_files ids must be None or a table from build_ids")
     names = sorted(files)
     if names != list(PACK_NAMES):
         miss = [n for n in PACK_NAMES if n not in files]
@@ -1016,15 +1197,15 @@ def verify_files(files, ids=None):
                      "cards": [{"file": "card_%s_%s.svg" % (lang, f), "lang": lang, "format": f, "width": w,
                                 "height": hh} for lang in LANGS for f, w, hh in FORMATS]}
             for key, want in sorted(fixed.items()):
-                if man[key] != want or type(man[key]) is not type(want):
+                if not _typed_eq(man[key], want):
                     bad("MANIFEST_MISMATCH", MANIFEST, key)
             p = man["palette"]
             if _exact(p, PALETTE_KEYS) and all(color_ok(p[k]) for k in PALETTE_KEYS):
                 pal = p
-                if man["contrast"] != _contrast_summary(p):
+                if not _typed_eq(man["contrast"], _contrast_summary(p)):
                     bad("MANIFEST_MISMATCH", MANIFEST, "contrast")
-                r = _contrast_summary(p)
-                if r["text_on_background"] < MIN_CONTRAST or r["cta_on_accent"] < MIN_CONTRAST:
+                if contrast(p["foreground"], p["background"]) < MIN_CONTRAST or \
+                        contrast(p["background"], p["accent"]) < MIN_CONTRAST:
                     bad("SVG_CONTRAST", MANIFEST, "palette below 4.5:1")
             else:
                 bad("MANIFEST_MALFORMED", MANIFEST, "palette")
@@ -1034,8 +1215,9 @@ def verify_files(files, ids=None):
             else:
                 for n in sorted(fl):
                     e = fl[n]
-                    if not _exact(e, ("bytes", "sha256")) or (n in ok and (
-                            e["bytes"] != len(ok[n]) or e["sha256"] != sha256(ok[n]))):
+                    if not _exact(e, ("bytes", "sha256")) or type(e["bytes"]) is not int or \
+                            type(e["sha256"]) is not str or (n in ok and (
+                                e["bytes"] != len(ok[n]) or e["sha256"] != sha256(ok[n]))):
                         bad("MANIFEST_MISMATCH", n)
     texts = []
     if deck is not None:
@@ -1050,8 +1232,10 @@ def verify_files(files, ids=None):
         else:
             if deck["video_status"] != MP4_HOLD:
                 bad("VIDEO_STATUS", DECK, "must stay " + MP4_HOLD)
-            if (deck["schema"], deck["item"], deck["kind"], deck["synthetic"]) != (SCHEMA, ITEM, "copy-deck", True) \
-                    or deck["campaign"] not in CAMPAIGNS or deck["species"] not in SPECIES:
+            if not _typed_eq([deck["schema"], deck["item"], deck["kind"], deck["synthetic"]],
+                             [SCHEMA, ITEM, "copy-deck", True]) or type(deck["campaign"]) is not str or \
+                    deck["campaign"] not in CAMPAIGNS or type(deck["species"]) is not str or \
+                    deck["species"] not in SPECIES:
                 bad("DECK_MALFORMED", DECK, "fixed fields")
                 deck = None
     if deck is not None:
@@ -1062,10 +1246,10 @@ def verify_files(files, ids=None):
             if d["xml_lang"] != XML_LANG[lang] or d["label"] != LABELS[deck["campaign"]][lang]:
                 bad("LANG_PARITY", DECK, lang + " label or xml_lang")
             for k in ("headline", "body", "cta"):
-                texts.append(("%s.%s" % (lang, k), d[k]))
-        texts += [("shelter_name", deck["shelter_name"]), ("pet_name", deck["pet_name"])]
-    for fld, s in texts:
-        for c in sorted(pii_codes(s)):
+                texts.append(("%s.%s" % (lang, k), d[k], TEXT_CAPS[k]))
+        texts += [(k, deck[k], TEXT_CAPS[k]) for k in ("shelter_name", "pet_name")]
+    for fld, s, cap in texts:
+        for c in sorted(text_codes(s, cap)):
             bad(c, DECK, fld)
     for n in SVG_NAMES:
         if n not in ok:
@@ -1288,7 +1472,9 @@ def verify_pack(pack_dir, ids=None):
                 "train_ids": None}
     unsafe = set(x["file"] for x in fs)
     rep = verify_files(files, ids)
-    f = fs + [x for x in rep["findings"] if not (x["code"] == "PACK_LISTING" and unsafe)]
+    # The listing is the read files plus the unsafe ones; PACK_LISTING is redundant only when that is exact.
+    exact = (set(files) | unsafe) == set(PACK_NAMES)
+    f = fs + [x for x in rep["findings"] if not (x["code"] == "PACK_LISTING" and exact)]
     f.sort(key=lambda x: (x["code"], x["file"], x["detail"]))
     rep["findings"] = f[:200]
     rep["finding_count"] = len(f)
@@ -1499,6 +1685,30 @@ def _man_edit(files, fn):
     return files
 
 
+def _forge(files, old, new):
+    """Replace old by new in every copy-deck string and every SVG, then reseal (a forged but consistent pack)."""
+    def sub(v):
+        if type(v) is dict:
+            return dict((k, sub(x)) for k, x in v.items())
+        return v.replace(old, new) if type(v) is str else v
+
+    files = dict(files)
+    for n in SVG_NAMES:
+        files[n] = files[n].replace(old.encode("utf-8"), new.encode("utf-8"))
+    d = sub(json.loads(files[DECK].decode("ascii")))
+    files[DECK] = (json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
+    return _reseal(files)
+
+
+def _line_of(files, name, cls):
+    """(x, y, size, text) of the first text element of class cls in an SVG."""
+    for line in files[name].decode("utf-8").split("\n"):
+        if line.endswith("class=\"%s\">" % cls + line.split(">", 1)[-1]) and "<text " in line:
+            _t, a, content = parse_element(line)
+            return int(a["x"]), int(a["y"]), int(a["font-size"]), unesc(content)
+    raise AssertionError("no text of class " + cls)
+
+
 def _synthetic_ids(extra=()):
     """A table with the train.csv ID shapes (32 and 9 characters) built from SHA-256 of counters; none is a real ID
     with any practical probability, and `extra` adds chosen IDs for leak scenarios."""
@@ -1655,9 +1865,71 @@ def _pure_scenarios():
     rows.append(("train_counts_cs_ci_nf", [[7, 7, 0], [0, 7, 0], [0, 0, 7]],
                  [[verify_files(x, _synthetic_ids())["train_ids"][k] for k in ("cs", "ci", "nf")]
                   for x in (leak, upper, wide)]))
+    _d1_scenarios(rows, files, prof, over, ver)
     for name, argv in _REFUSALS:
         rows.append(("cli_" + name, 2, _cli_rc(argv)))
     return rows
+
+
+def _d1_scenarios(rows, files, prof, over, ver):
+    """Delta-1 regression scenarios (R0 I-1..I-5)."""
+    for nm, ch in (("cgj", "\u034f"), ("vs15", "\ufe0e"), ("hangul_filler", "\u3164"), ("braille_blank", "\u2800"),
+                   ("vs17", "\U000e0100"), ("mongolian_fvs", "\u180b")):
+        over("text_invisible_" + nm, ["TEXT_CHARS"], pet_name="Mi" + ch + "lo")
+    for nm, txt in (("fullwidth_url", "\uff48\uff54\uff54\uff50\uff53\uff1a\uff0f\uff0f\uff50\uff41\uff57"),
+                    ("fullwidth_www", "\uff57\uff57\uff57\uff0epaws"), ("fullwidth_dot", "Visit paws\uff0emy"),
+                    ("ideographic_dot", "Visit paws\u3002my"), ("digit_domain", "Visit pet99.com today"),
+                    ("tel", "Ring tel:999")):
+        over("pii_" + nm, ["PII_URL"], copy__en__cta=txt)
+    for nm, txt in (("underscore", "Call 012_345_6789"), ("comma", "Call 012,345,6789"),
+                    ("colon", "Call 012:345:6789"), ("fullwidth_paren", "\uff08012\uff09345-678"),
+                    ("fullwidth_dash_dot", "012\uff0d345\uff0e6789")):
+        over("pii_number_" + nm, ["PII_NUMBER"], copy__en__cta=txt)
+    for nm, txt in (("href", "Mention href at the shelter desk today"), ("curl", "See curl(1) shelter demo guide"),
+                    ("xlink", "Ask about xlink: label at front desk")):
+        fs = render_pack(_pb(sample_profile(copy__en__body=txt)))[1]
+        rows.append(("go_text_" + nm, [], codes(verify_files(fs)) if fs else ["HOLD"]))
+    zbody = "\u732b" * 23 + "\uff09\u3002\u732b\u54aa"
+    zfs = render_pack(_pb(sample_profile(copy__zh__body=zbody)))[1]
+    zh = "card_zh_instagram_4x5.svg"
+    rows.append(("go_zh_closing_run", [], codes(verify_files(zfs)) if zfs else ["HOLD"]))
+    if zfs:
+        ver("tamper_zh_line_start", ["SVG_LINE_BREAK"],
+            _svg_edit(_svg_edit(zfs, zh, "\u732b" * 22 + "</text>", "\u732b" * 23 + "\uff09</text>"), zh,
+                      ">\u732b\uff09\u3002", ">\u3002"))
+    en = "card_en_whatsapp_1x1.svg"
+    ver("tamper_rect_over_text", ["SVG_CONTRAST"],
+        _svg_edit(files, en, "</svg>", _rect(MARGIN, MARGIN, 936, 936, "#ffffff") + "\n</svg>"))
+    x, y, sz, body = _line_of(files, en, "pet")
+    part = _rect(x, y - sz, text_width(body, sz) - 1, sz + sz // 4, "#ffffff")
+    ver("tamper_partial_rect_under_text", ["SVG_CONTRAST"],
+        _svg_edit(files, en, "<text x=\"%d\" y=\"%d\"" % (x, y), part + "\n<text x=\"%d\" y=\"%d\"" % (x, y)))
+    # The longer forged names also push the widest EN/BM body line past the safe margin (SVG_MARGIN).
+    m = "SVG_MARGIN"
+    for nm, new, want in (("control", "Milo\x07", [m, "TEXT_CHARS"]), ("bidi", "Milo\u202e", [m, "TEXT_CHARS"]),
+                          ("zwsp", "Mi\u200blo", [m, "TEXT_CHARS"]), ("cgj", "Mi\u034flo", ["TEXT_CHARS"]),
+                          ("double_space", "Mi  lo", [m, "TEXT_SPACING"])):
+        ver("forged_" + nm, want, _forge(files, "Milo", new))
+    leak_id = sha256(b"p7")[:9]
+    for nm, ch in (("zwsp", "\u200b"), ("cgj", "\u034f"), ("vs15", "\ufe0e"), ("hangul_filler", "\u3164")):
+        rows.append(("train_leak_invisible_" + nm, [m, "TEXT_CHARS", "TRAIN_ID_LEAK"],
+                     codes(verify_files(_forge(files, "Milo", leak_id[:4] + ch + leak_id[4:]), _synthetic_ids()))))
+    ver("deck_synthetic_int", ["DECK_MALFORMED"], _deck_edit(files, lambda d: d.update(synthetic=1)))
+    ver("deck_item_float", ["DECK_MALFORMED"], _deck_edit(files, lambda d: d.update(item=754.0)))
+    ver("manifest_bytes_float", ["MANIFEST_MISMATCH"],
+        _man_edit(files, lambda d: d["files"][DECK].update(bytes=float(d["files"][DECK]["bytes"]))))
+    ver("manifest_width_float", ["MANIFEST_MISMATCH"], _man_edit(files, lambda d: d["cards"][0].update(width=1080.0)))
+    bw = render_pack(_pb(sample_profile(palette={"background": "#000000", "foreground": "#ffffff",
+                                                 "accent": "#ffffff"})))[1]
+    ver("manifest_contrast_int", ["MANIFEST_MISMATCH"],
+        _man_edit(bw, lambda d: d.update(contrast={"text_on_background": 21, "cta_on_accent": 21})))
+
+    def unrounded(d):
+        d["palette"] = {"background": "#ffffff", "foreground": "#617d6e", "accent": "#000000"}
+        d["contrast"] = _contrast_summary(d["palette"])
+    rows.append(("manifest_contrast_unrounded", True, any(
+        x["code"] == "SVG_CONTRAST" and x["file"] == MANIFEST for x in verify_files(_man_edit(files, unrounded))
+        ["findings"])))
 
 
 _REFUSALS = (
@@ -1796,6 +2068,16 @@ def _fs_scenarios(fs):
         os.unlink(d + "/" + MANIFEST)
         made.remove(d + "/" + MANIFEST)
         rows.append(("fs_verify_missing_file", ["PACK_LISTING"], codes(verify_pack(d))))
+        d = copy_pack()
+        os.unlink(d + "/" + SUMS)
+        made.remove(d + "/" + SUMS)
+        os.symlink(out + "/" + SUMS, d + "/" + SUMS)
+        made.append(d + "/" + SUMS)
+        mk(d[len(fs) + 1:] + "/evil.exe", b"x")
+        rows.append(("fs_verify_unsafe_plus_extra", ["FILE_UNSAFE", "PACK_LISTING"], codes(verify_pack(d))))
+        os.unlink(d + "/" + DECK)
+        made.remove(d + "/" + DECK)
+        rows.append(("fs_verify_unsafe_plus_missing", ["FILE_UNSAFE", "PACK_LISTING"], codes(verify_pack(d))))
         leak_id = sha256(b"p7")[:9]
         rows_csv = ["RescuerID,PetID"] + ["%s,%s" % (sha256(b"r%d" % (i % 3))[:32], sha256(b"p%d" % i)[:9])
                                           for i in range(4, 8)]
@@ -1916,6 +2198,18 @@ def _probes():
     add("pii_64k_letter_dots", lambda: "a. " * 21845, pii_codes)
     add("wrap_64k_word", lambda: "a" * k64, lambda d: wrap(d, 64, 936, "en", 3))
     add("wrap_64k_cjk", lambda: "\u4e2d" * k64, lambda d: wrap(d, 32, 936, "zh", 6))
+    add("nfkc_ufdfa_21800_id_hits", lambda: ("\ufdfa" * 21800, _synthetic_ids()), lambda d: id_hits(*d))
+
+    def ufdfa_svg():
+        fs = base_pack()
+        pad = (FILE_CAP - len(fs[en]) - 200) // 3
+        fs[en] = fs[en][:-7] + (b"<text x=\"72\" y=\"900\" font-family=\"sans-serif\" font-size=\"12\" "
+                                b"font-weight=\"400\" fill=\"#ffffff\" class=\"body\">"
+                                + "\ufdfa".encode("utf-8") * pad + b"</text>\n</svg>\n")
+        return fs, _synthetic_ids()
+    add("nfkc_ufdfa_64k_svg_verify", ufdfa_svg, lambda d: verify_files(d[0], d[1]))
+    add("pii_64k_ufdfa", lambda: "\ufdfa" * 21800, pii_codes)
+    add("wrap_en_2k_words_wide", lambda: "a " * 1999 + "a", lambda d: wrap(d, 1, 100000, "en", 2))
     add("render_full_pack", lambda: _pb(sample_profile()), render_pack)
     add("verify_full_pack", base_pack, verify_files)
     add("verify_full_pack_train_ids", lambda: (base_pack(), _synthetic_ids()), lambda d: verify_files(d[0], d[1]))

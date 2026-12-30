@@ -358,5 +358,255 @@ class MatrixTests(_TmpCase):
         self.assertGreaterEqual(len(K._probes()), 24)
 
 
+def _old_wrap_en(text, size, max_w, max_lines):
+    lines, cur = [], ""
+    for w in text.split(" "):
+        if K.text_width(w, size) > max_w:
+            return None
+        cand = w if not cur else cur + " " + w
+        if K.text_width(cand, size) <= max_w:
+            cur = cand
+            continue
+        lines.append(cur)
+        if len(lines) >= max_lines:
+            return None
+        cur = w
+    if cur:
+        lines.append(cur)
+    return lines if len(lines) <= max_lines else None
+
+
+def _ms(fn):
+    best = None
+    for _i in range(3):
+        t0 = K.time.perf_counter()
+        fn()
+        t = (K.time.perf_counter() - t0) * 1000.0
+        best = t if best is None else min(best, t)
+    return best
+
+
+INVISIBLE = ("\u034f", "\ufe0e", "\u3164", "\u2800", "\u115f", "\u1160", "\u180b", "\uffa0", "\U000e0100",
+             "\u200b", "\u202e", "\ufeff", "\x07", "\x7f")
+
+
+class Delta1Tests(_TmpCase):
+    # I-1 ----------------------------------------------------------------------------------------------------
+    def test_i1_invisible_refused_on_render(self):
+        pet = K.sha256(b"p7")[:9]
+        for ch in INVISIBLE:
+            f, files = K.render_pack(pb(pet_name=pet[:4] + ch + pet[4:]))
+            self.assertIsNone(files, repr(ch))
+            self.assertIn("TEXT_CHARS", K.codes(f), repr(ch))
+            self.assertEqual(K.text_codes("Mi" + ch + "lo", 10), {"TEXT_CHARS"}, repr(ch))
+
+    def test_i1_verifier_runs_text_codes(self):
+        files = pack()
+        for new, code in (("Milo\x07", "TEXT_CHARS"), ("Milo\u202e", "TEXT_CHARS"), ("Mi\u200blo", "TEXT_CHARS"),
+                          ("Mi\u034flo", "TEXT_CHARS"), ("Mi\ufe0elo", "TEXT_CHARS"), ("Mi\u3164lo", "TEXT_CHARS"),
+                          ("Mi  lo", "TEXT_SPACING"), ("Milo\ufeff", "TEXT_CHARS")):
+            rep = K.verify_files(K._forge(files, "Milo", new))
+            self.assertEqual(rep["status"], "SHARE_KIT_HOLD", repr(new))
+            self.assertIn(code, K.codes(rep), repr(new))
+            got = set((x["code"], x["file"]) for x in rep["findings"])
+            self.assertIn((code, K.DECK), got, repr(new))
+            self.assertIn((code, "card_zh_whatsapp_1x1.svg"), got, repr(new))
+
+    def test_i1_check_svg_text_chars(self):
+        files = pack()
+        en = "card_en_whatsapp_1x1.svg"
+        for ch in ("\x07", "\u202e", "\u200b", "\u034f", "\u2800"):
+            f, _r, _m = K.check_svg(en, files[en].replace(b">Milo<", (">Mi" + ch + "lo<").encode("utf-8")))
+            self.assertIn("TEXT_CHARS", K.codes(f), repr(ch))
+
+    def test_i1_invisible_split_train_id(self):
+        ids = K._synthetic_ids()
+        leak = K.sha256(b"p7")[:9]
+        files = pack()
+        for ch in ("\u200b", "\u034f", "\ufe0e", "\u3164", "\u2800", "\U000e0100", "\u180b", "\uffa0", "\x07"):
+            rep = K.verify_files(K._forge(files, "Milo", leak[:4] + ch + leak[4:]), ids)
+            self.assertIn("TRAIN_ID_LEAK", K.codes(rep), repr(ch))
+            self.assertGreater(rep["train_ids"]["nf"], 0, repr(ch))
+            self.assertEqual(K.id_hits("x" + leak[:3] + ch + leak[3:] + "x", ids)[2], 1, repr(ch))
+        self.assertEqual(K.id_hits(leak.upper()[:4] + "\u200b" + leak[4:], ids), (0, 0, 1))
+
+    # I-2 ----------------------------------------------------------------------------------------------------
+    def test_i2_pii_bypasses(self):
+        for s in ("\uff48\uff54\uff54\uff50\uff53\uff1a\uff0f\uff0f\uff50\uff41\uff57\uff53\uff0e\uff4d\uff59",
+                  "\uff57\uff57\uff57\uff0epaws\uff0ecom", "Visit paws\uff0emy today", "Visit paws\u3002my today",
+                  "Visit paws\uff61my today", "Visit shelter1.my today", "Visit pet99.com today",
+                  "See rescue24.org now", "tel:999999", "sms:999", "TEL:1"):
+            self.assertIn("PII_URL", K.pii_codes(s), s)
+        for s in ("Call 012_345_6789 now", "Call 012,345,6789 now", "Call 012:345:6789 now", "Call 012;345;6789",
+                  "\uff08012\uff09345-678", "012\uff0d345\uff0e6789", "012\uff3f345\uff3f6789",
+                  "012\uff0c345\uff0c6789", "012\uff1a345\uff1a6789", "012\u3001345\u30016789"):
+            self.assertIn("PII_NUMBER", K.pii_codes(s), s)
+        for s in ("Milo is 2 years old.", "v5.6 demo", "\u732b\u54aa\u3002\u6b22\u8fce", "Since 2019, we help"):
+            self.assertEqual(K.pii_codes(s), set(), s)
+        f, files = K.render_pack(pb(copy__en__cta="Visit pet99.com today"))
+        self.assertEqual((K.codes(f), files), (["PII_URL"], None))
+
+    def test_i2_verifier_pii_view(self):
+        files = pack()
+        rep = K.verify_files(K._forge(files, "Milo", "pet99.com"))
+        self.assertIn("PII_URL", K.codes(rep))
+
+    # I-3 ----------------------------------------------------------------------------------------------------
+    def test_i3_ufdfa_bounded(self):
+        ids = K._synthetic_ids()
+        t = "\ufdfa" * 21800
+        self.assertEqual(len(t.translate(K._ID_MAP)), 21800)
+        self.assertEqual(len(K.pii_view(t)), 21800)
+        self.assertLess(_ms(lambda: K.id_hits(t, ids)), 25.0)
+        self.assertLess(_ms(lambda: K.pii_codes(t * 4)), 25.0)
+        self.assertLessEqual(max(len(K._id_char(chr(o))) for o in range(0x10000) if not 0xD800 <= o < 0xE000), 8)
+        self.assertLessEqual(max(len(K._pii_char(chr(o))) for o in range(0x10000) if not 0xD800 <= o < 0xE000), 8)
+
+    def test_i3_wrap_linear_and_unchanged(self):
+        t = "a " * 1999 + "a"
+        self.assertLess(_ms(lambda: K.wrap(t, 1, 100000, "en", 2)), 25.0)
+        self.assertEqual(K.wrap(t, 1, 100000, "en", 2), [t])
+        words = ["Milo", "", "a", "Supercat", "\u00e9t\u00e9", "x" * 20, "ab cd", "\u4e2d\u6587"]
+        for i in range(400):
+            text = " ".join(words[(i * 7 + j * 3) % len(words)] for j in range(i % 13 + 1))
+            for size, mw, ml in ((32, 300, 4), (64, 600, 2), (12, 90, 9)):
+                self.assertEqual(K.wrap(text, size, mw, "en", ml), _old_wrap_en(text, size, mw, ml), text)
+
+    def test_i3_bench_probes(self):
+        names = [p[0] for p in K._probes()]
+        for n in ("nfkc_ufdfa_21800_id_hits", "nfkc_ufdfa_64k_svg_verify", "wrap_en_2k_words_wide"):
+            self.assertIn(n, names)
+
+    # I-4 ----------------------------------------------------------------------------------------------------
+    def test_i4_rect_over_text(self):
+        files = pack()
+        en = "card_en_whatsapp_1x1.svg"
+        rep = K.verify_files(K._svg_edit(files, en, "</svg>", "<rect x=\"72\" y=\"72\" width=\"936\" height=\"936\" "
+                                                             "fill=\"#ffffff\"/>\n</svg>"))
+        self.assertIn("SVG_CONTRAST", K.codes(rep))
+
+    def test_i4_partial_rect(self):
+        files = pack()
+        en = "card_en_whatsapp_1x1.svg"
+        x, y, s, body = K._line_of(files, en, "pet")
+        r = "<rect x=\"%d\" y=\"%d\" width=\"%d\" height=\"%d\" fill=\"#ffffff\"/>" % (
+            x, y - s, K.text_width(body, s) - 1, s + s // 4)
+        anchor = "<text x=\"%d\" y=\"%d\"" % (x, y)
+        rep = K.verify_files(K._svg_edit(files, en, anchor, r + "\n" + anchor))
+        self.assertIn("SVG_CONTRAST", K.codes(rep))
+
+    def test_i4_forbidden_words_in_text_render_and_verify(self):
+        for body in ("Mention href at the shelter desk today", "See curl(1) shelter demo guide",
+                     "Ask about xlink: label at front desk", "Say url( and xlink: href at desk"):
+            files = pack(copy__en__body=body, copy__en__headline=body[:40])
+            rep = K.verify_files(files)
+            self.assertEqual(rep["status"], "SHARE_KIT_GO", (body, rep["findings"]))
+        files = pack()
+        en = "card_en_whatsapp_1x1.svg"
+        for old, new in (("<rect x=\"72\"", "<rect href=\"x\" x=\"72\""), ("</svg>", "<use href=\"#a\"/>\n</svg>"),
+                         ("<rect x=\"72\"", "<rect fill2=\"url(#a)\" x=\"72\""),
+                         ("</svg>", "<a xlink:href=\"x\">x</a>\n</svg>")):
+            self.assertIn("SVG_FORBIDDEN", K.codes(K.verify_files(K._svg_edit(files, en, old, new))), new)
+
+    def test_i4_zh_closing_run(self):
+        z = "\u732b" * 23 + "\uff09\u3002\u732b\u54aa"
+        ls = K.wrap(z, 38, 936, "zh", 6)
+        self.assertEqual("".join(ls), z)
+        self.assertFalse(any(x[0] in K._NO_LINE_START for x in ls), ls)
+        ls = K.wrap(z, 40, 960, "zh", 6)
+        self.assertEqual("".join(ls), z)
+        self.assertFalse(any(x[0] in K._NO_LINE_START for x in ls), ls)
+        self.assertIsNone(K.wrap("\uff09" * 40, 40, 400, "zh", 9))
+        files = pack(copy__zh__body=z)
+        self.assertEqual(K.verify_files(files)["status"], "SHARE_KIT_GO")
+        zh = "card_zh_instagram_4x5.svg"
+        bad = K._svg_edit(K._svg_edit(files, zh, "\u732b" * 22 + "</text>", "\u732b" * 23 + "\uff09</text>"), zh,
+                          ">\u732b\uff09\u3002", ">\u3002")
+        self.assertIn("SVG_LINE_BREAK", K.codes(K.verify_files(bad)))
+
+    # I-5 ----------------------------------------------------------------------------------------------------
+    def test_i5_exact_types(self):
+        files = pack()
+        for fn in (lambda d: d.update(synthetic=1), lambda d: d.update(synthetic=1.0),
+                   lambda d: d.update(item=754.0)):
+            self.assertIn("DECK_MALFORMED", K.codes(K.verify_files(K._deck_edit(files, fn))))
+        for fn in (lambda d: d["files"][K.DECK].update(bytes=float(d["files"][K.DECK]["bytes"])),
+                   lambda d: d["cards"][0].update(width=1080.0), lambda d: d.update(item=754.0),
+                   lambda d: d["native_review"].update(bm=1), lambda d: d.update(network=0.0),
+                   lambda d: d.update(margin_px=72.0)):
+            self.assertIn("MANIFEST_MISMATCH", K.codes(K.verify_files(K._man_edit(files, fn))))
+        bw = pack(palette={"background": "#000000", "foreground": "#ffffff", "accent": "#ffffff"})
+        rep = K.verify_files(K._man_edit(bw, lambda d: d.update(contrast={"text_on_background": 21,
+                                                                           "cta_on_accent": 21})))
+        self.assertIn("MANIFEST_MISMATCH", K.codes(rep))
+
+    def test_i5_unrounded_manifest_contrast(self):
+        self.assertLess(K.contrast("#617d6e", "#ffffff"), 4.5)
+        self.assertEqual(round(K.contrast("#617d6e", "#ffffff"), 3), 4.5)
+
+        def fn(d):
+            d["palette"] = {"background": "#ffffff", "foreground": "#617d6e", "accent": "#000000"}
+            d["contrast"] = K._contrast_summary(d["palette"])
+        rep = K.verify_files(K._man_edit(pack(), fn))
+        self.assertIn(("SVG_CONTRAST", K.MANIFEST), [(x["code"], x["file"]) for x in rep["findings"]])
+
+    def test_i5_pack_listing_not_suppressed(self):
+        files = pack()
+        d = self.sub("p")
+        for n, b in files.items():
+            self.put("p/" + n, b)
+        os.unlink(os.path.join(d, K.SUMS))
+        os.symlink(os.path.join(d, K.DECK), os.path.join(d, K.SUMS))
+        self.assertEqual(K.codes(K.verify_pack(d)), ["FILE_UNSAFE"])
+        self.put("p/evil.exe", b"x")
+        self.assertEqual(K.codes(K.verify_pack(d)), ["FILE_UNSAFE", "PACK_LISTING"])
+        os.unlink(os.path.join(d, "evil.exe"))
+        os.unlink(os.path.join(d, K.MANIFEST))
+        self.assertEqual(K.codes(K.verify_pack(d)), ["FILE_UNSAFE", "PACK_LISTING"])
+
+    # I-6 ----------------------------------------------------------------------------------------------------
+    def test_i6_api_fail_closed(self):
+        files = pack()
+        en = "card_en_whatsapp_1x1.svg"
+        ids = K._synthetic_ids()
+        calls = (
+            lambda: K.verify_files(None), lambda: K.verify_files({1: b"x", "a": b"y"}),
+            lambda: K.verify_files(files, {}), lambda: K.verify_files(files, {"cs": 1}),
+            lambda: K.verify_files(dict(("f%d" % i, b"") for i in range(65))),
+            lambda: K.check_svg(None, files[en]), lambda: K.check_svg(en, files[en], palette="bad"),
+            lambda: K.check_svg(en, files[en], palette={"background": "#0b3d2e", "foreground": []}),
+            lambda: K.check_svg(en, files[en], palette={"background": "#0b3d2e", "foreground": "#ffffff",
+                                                        "accent": "#FFD166"}),
+            lambda: K.contrast("nothex", "#ffffff"), lambda: K.luminance(None), lambda: K.luminance("#ABCDEF"),
+            lambda: K.pii_codes(None), lambda: K.pii_codes(b"x"), lambda: K.text_codes(123, 10),
+            lambda: K.text_codes("a", None), lambda: K.text_codes("a", -1), lambda: K.text_codes("a", True),
+            lambda: K.wrap(None, 1, 1, "en", 1), lambda: K.wrap("abc", 0, 100, "en", 1),
+            lambda: K.wrap("abc", 1, 0, "en", 1), lambda: K.wrap("abc", 1, 100, "en", 0),
+            lambda: K.wrap("abc", 1, 100, "fr", 1), lambda: K.wrap("abc", True, 100, "en", 1),
+            lambda: K.wrap("abc", 1.0, 100, "en", 1), lambda: K.id_hits(None, ids),
+            lambda: K.id_hits("abc", {}), lambda: K.id_hits("abc", None), lambda: K.esc(None),
+            lambda: K.esc(5), lambda: K.escape_ok(None),
+        )
+        for i, c in enumerate(calls):
+            with self.assertRaises(K.Refusal, msg=str(i)):
+                c()
+        self.assertEqual(K.check_svg(en, files[en], dict(K.sample_profile()["palette"]))[0], [])
+
+    # N-1 / N-2 ----------------------------------------------------------------------------------------------
+    def test_n1_docs_width_and_counts(self):
+        doc = os.path.join(os.path.dirname(HERE), "docs", "v56_shelter_share_kit.md")
+        with open(doc, "rb") as f:
+            text = f.read()
+        self.assertTrue(text.isascii())
+        self.assertLessEqual(max(len(x) for x in text.split(b"\n")), 120)
+        pure, _rc = K.simulate_matrix()
+        full, _rc = K.simulate_matrix(self.sub("fs"))
+        n_fs = full["scenarios"] - pure["scenarios"]
+        flat = b" ".join(text.split())
+        self.assertIn(b"%d pure scenarios (+%d file-system" % (pure["scenarios"], n_fs), flat)
+        self.assertIn(b"%d dual-GC timing probes" % len(K._probes()), flat)
+        self.assertIn(b"rc=2", flat)
+        self.assertIn(b"_listing_has", flat)
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
