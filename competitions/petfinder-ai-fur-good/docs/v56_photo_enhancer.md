@@ -105,6 +105,36 @@ Only the verifier, its tests and this note changed; the four page files are froz
 `simulate-matrix` gained 19 Delta-1 scenarios (72 in total) and `redos-bench` 13 Delta-1 probes (37 in total,
 still 20 ms per probe with GC on and off).
 
+## Delta-2 verifier hardening (Item 786 D1 re-review)
+
+Again only the verifier, its tests and this note changed; the four page files stay frozen byte for byte.
+
+- D1-I-1 JavaScript code view: strings are now tracked. With backslash and backtick banned, a single- or
+  double-quoted string simply ends at the next quote on its line, so the code view is cut at quote positions.
+  It is refused (`JS_PUNCT`) for an odd number of quotes, a string closed by the other quote kind, a string
+  holding a newline or a comment marker, or a comment that is unclosed or holds a quote. A regex literal such
+  as `/[/*]/` or a string such as `"/*"` therefore can no longer open a fake comment that hides live code.
+- D1-I-1 computed index: an index bracket is a `[` after an identifier character, `)`, `]` or `.` (whitespace
+  skipped; after a keyword such as `return` or `typeof` it is an array literal, unless the keyword is itself a
+  property name as in `x.of[...]`). Any quote or slash anywhere inside a balanced index bracket, at any depth,
+  is refused as `JS_SINK`, so `x[("a" + "b")]`, `x[0 || "k"]`, `x[1 ? "k" : "j"]`, `x[["k"][0]]` and
+  `x[/k/.source]` are all caught; unbalanced brackets are refused too.
+- Static-analysis boundary (stated on purpose): indirect variable keys such as `const k = ...; obj[k] = v` are
+  not traced, because the frozen page itself indexes with plain variables (`CROPS[key]`, `a[pair[0]]`). The
+  banned-name list still covers every sink name written out in full anywhere in the file.
+- D1-I-2 and D1-N-2 HTML shape: directly in `head` only `meta`, `link`, `title` and `script` may start; there
+  must be exactly one `html` and one `title`; no tag may sit outside `html`, between `head` and `body`, or after
+  `</html>`; and only whitespace text may appear outside `title` and `body`. Any of these is `HTML_HEAD`, so a
+  browser can never be pushed out of the head before the CSP meta.
+- D1-I-3 CSS hex escape: the six-digit at-sign escape is now one substring test (backslash plus `000040`), with
+  no split and no list, so a 128 KiB backslash flood stays far below the 20 ms limit on every Python.
+- D1-N-1 per-asset caps: `verify_files` refuses an app file over its own cap (`index.html` 16 KiB, `app.css`
+  8 KiB, `enhancer.js` 64 KiB, `MANIFEST.json` 4 KiB), and `scan_js` and `scan_css` return one finding without
+  scanning for text over their caps, matching `scan_html`.
+
+`simulate-matrix` gained 10 Delta-2 scenarios (82 in total) and `redos-bench` 10 Delta-2 probes (47 in total,
+still 20 ms per probe with GC on and off).
+
 ## Holds and identity
 
 Holds are unchanged: `MP4_HOLD_PENDING_KOKORO` (the only demo video stays the v5.2.2 baseline) and

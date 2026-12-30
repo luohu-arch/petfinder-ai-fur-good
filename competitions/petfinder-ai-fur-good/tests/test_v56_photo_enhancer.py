@@ -488,5 +488,121 @@ class Delta1Tests(unittest.TestCase):
             self.assertIn(n, probes)
 
 
+def head_insert(snippet):
+    t = page()
+    assert t.count("<head>\n") == 1
+    return t.replace("<head>\n", "<head>\n" + snippet, 1)
+
+
+def gc_median_ms(fn):
+    """Larger of the GC-on and GC-off median of 3 runs (each run the larger of wall and CPU time)."""
+    worst = 0.0
+    for off in (False, True):
+        was = pe.gc.isenabled()
+        if off:
+            pe.gc.disable()
+        try:
+            worst = max(worst, pe._median(fn))
+        finally:
+            if was:
+                pe.gc.enable()
+    return worst
+
+
+class Delta2Tests(unittest.TestCase):
+    """Item 786 D1 blind re-review D1-I-1..D1-I-3 and D1-N-1..D1-N-2: every method fails on the parent 67a6990347cb."""
+
+    SINK = ' = "<b>xss</b>";'
+
+    # D1-I-1 (a): comment markers inside string or regex literals
+    def test_d1i1_string_comment_smuggling(self):
+        js = js_insert('const h1 = "/*"; ui.note["inner" + "HTML"]' + self.SINK + ' const h2 = "*/";')
+        self.assertIsNone(pe.js_code_view(js))
+        self.assertEqual(js_codes(js), ["JS_FEATURE", "JS_PUNCT"])
+
+    def test_d1i1_regex_comment_smuggling(self):
+        js = js_insert('const r1 = /[/*]/; ui.note["inner" + "HTML"]' + self.SINK + ' const h2 = "*/";')
+        self.assertIsNone(pe.js_code_view(js))
+        self.assertEqual(js_codes(js), ["JS_FEATURE", "JS_PUNCT"])
+
+    def test_d1i1_line_comment_string_smuggling(self):
+        js = js_insert('const u = "//"; ui.note["inner" + "HTML"]' + self.SINK)
+        self.assertIsNone(pe.js_code_view(js))
+        self.assertIn("JS_PUNCT", js_codes(js))
+        for bad in ('a = "x\ny";', "a = 'x\"; b = \"y';", 'a = "x', "a /* it's */ b", "a // it's\nb",
+                    'a = "x"; /* "*/', "a\0b"):
+            self.assertIsNone(pe.js_code_view(bad), msg=repr(bad))
+        self.assertEqual(pe.js_code_view('a = "x y"; /* c */ b = \'z\';'), 'a = "x y";   b = \'z\';')
+
+    # D1-I-1 (b): computed index brackets that do not start with a quote
+    def test_d1i1_expression_index(self):
+        for key in ('("inner" + "HTML")', '(0, "inner" + "HTML")', '0 || "inner" + "HTML"',
+                    '1 ? "inner" + "HTML" : "x"', '["inner" + "HTML"][0]', "/inner/.source + 'HTML'"):
+            js = js_insert("ui.note[" + key + "]" + self.SINK)
+            self.assertEqual(js_codes(js), ["JS_SINK"], msg=key)
+        for code in ('x[("k")]', "x.of['k']", 'f()[0 || "k"]', 'a[b[c]]["k"]', "a[", "a]", 'a [ "k" ]'):
+            self.assertTrue(pe.js_string_index(code), msg=code)
+        for code in ('return ["a", "b"];', 'x = ["a"][0];', "a[b[c]]", 'f(["a"])', "typeof [1]"):
+            self.assertFalse(pe.js_string_index(code), msg=code)
+        self.assertTrue(pe.js_string_index("a[i / 2]"))
+        self.assertEqual(pe.scan_js(script()), [])
+
+    # D1-I-2: non-head elements or text inside head before the CSP meta
+    def test_d1i2_head_content(self):
+        for snippet in ("<p></p>\n", "x\n", "<div></div>\n", "<noscript><p>x</p></noscript>\n"):
+            self.assertIn("HTML_HEAD", page_codes(head_insert(snippet)), msg=snippet)
+        self.assertEqual(pe.scan_html(page(), PORTAL), [])
+
+    # D1-N-2: duplicate title / html, tags or text outside head and body
+    def test_d1n2_document_shape(self):
+        t = page()
+        for bad in (t.replace("</title>\n", "</title>\n<title>second</title>\n", 1),
+                    t + "<html><p>x</p></html>\n",
+                    t.replace("</head>\n<body>\n", "</head>\n<p>outside</p>\n<body>\n", 1),
+                    t + "<p>outside</p>\n",
+                    t + "x\n",
+                    t.replace("</head>\n<body>\n", "</head>\nx\n<body>\n", 1)):
+            self.assertIn("HTML_HEAD", page_codes(bad))
+
+    # D1-I-3: css-hex6 at-sign check is one substring test
+    def test_d1i3_hex6_flood_and_forms(self):
+        o = pe.OWN_CAP
+        probes = set(p[0] for p in pe._probes())
+        self.assertLessEqual({"d2_at_css_hex6_bs_start", "d2_at_css_hex6_bs_end"}, probes)
+        for flood in (BS + "00040a" + BS * (o - 7), BS * (o - 7) + BS + "00040a"):
+            self.assertEqual(len(flood), o)
+            self.assertLessEqual(gc_median_ms(lambda: pe.at_sign_hits(flood)), 20.0)
+        for f in (BS + "000040a", BS + "0000400"):
+            self.assertIn("css-hex6", pe.at_sign_hits("x " + f + " y"), msg=f)
+        for t in (BS + "00040a", BS + "0040ab"):
+            self.assertEqual(pe.at_sign_hits(t), [], msg=t)
+        for f in (BS + "40 ", BS + "040 ", BS + "0040 ", BS + "00040 "):
+            self.assertTrue(pe.at_sign_hits("x" + f + "y"), msg=f)
+
+    # D1-N-1: per-asset caps for direct callers
+    def test_d1n1_asset_caps(self):
+        for name, size in (("enhancer.js", 77674), ("app.css", 11315)):
+            files, trees = base_tree()
+            data = files[pe.APP + "/" + name]
+            files[pe.APP + "/" + name] = data + b"\n" * (size - len(data))
+            self.assertEqual(len(files[pe.APP + "/" + name]), size)
+            pe._reseal(files)
+            with self.assertRaises(pe.Refusal, msg=name):
+                pe.verify_files(files, trees)
+        self.assertEqual(pe.codes(pe.scan_js(script() + "\n" * pe.CAPS["enhancer.js"])), ["JS_PUNCT"])
+        self.assertEqual(pe.codes(pe.scan_css("a{}\n" * pe.CAPS["app.css"])), ["CSS_FORBIDDEN"])
+
+    def test_matrix_and_bench_cover_delta2(self):
+        names = set(s[0] for s in pe.scenarios())
+        for n in ("d2_js_string_comment", "d2_js_regex_comment", "d2_js_paren_index", "d2_js_ternary_index",
+                  "d2_head_p", "d2_head_text", "d2_head_noscript", "d2_second_title", "d2_tag_before_body",
+                  "d2_after_html"):
+            self.assertIn(n, names)
+        probes = set(p[0] for p in pe._probes())
+        for n in ("d2_js_string_flood", "d2_js_quote_pairs", "d2_js_nested_index", "d2_js_comment_quote",
+                  "d2_html_head_text", "d2_html_text_flood"):
+            self.assertIn(n, probes)
+
+
 if __name__ == "__main__":
     unittest.main()

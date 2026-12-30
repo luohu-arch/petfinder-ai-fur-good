@@ -105,6 +105,8 @@ HTML_TAGS = frozenset((
     "section", "label", "input", "button", "select", "option", "fieldset", "legend", "output", "div", "figure",
     "canvas", "figcaption", "table", "caption", "thead", "tbody", "tr", "th"))
 VOID_TAGS = frozenset(("meta", "link", "input"))
+HEAD_TAGS = ("meta", "link", "title", "script")  # the only start tags allowed directly in head
+_NO_TEXT_STACKS = ([], ["html"], ["html", "head"])  # open-element stacks where only whitespace text may appear
 HTML_ATTRS = frozenset((
     "lang", "charset", "http-equiv", "content", "name", "href", "rel", "src", "defer", "class", "id", "for", "type",
     "accept", "min", "max", "step", "value", "disabled", "aria-labelledby", "scope", "width", "height"))
@@ -382,17 +384,11 @@ def at_sign_hits(text):
     return hits
 
 
-def _css_hex6_hit(low, view):
-    """CSS Syntax Level 3 escape: a backslash and at most 6 hex digits; true when those digits (leading zeros
-    included, so a 6-digit escape followed by a hex letter counts) are the at-sign code point. Only runs when the
-    zero-dropped view holds a backslash-40 followed by a hex digit; every step is a C-level map."""
-    pre = "\\" + "40"
-    if not any(pre + c in view for c in _HEXD):
-        return False
-    heads = map(str.__getitem__, low.split("\\")[1:], itertools.repeat(slice(0, 6)))
-    stripped = list(map(str.lstrip, heads, itertools.repeat("0")))
-    rems = map(str.lstrip, stripped, itertools.repeat(_HEXD))
-    return any(map(str.__eq__, stripped, map("40".__add__, rems)))
+def _css_hex6_hit(low, view=None):
+    """CSS Syntax Level 3 escape: a backslash and at most 6 hex digits. The only at-sign escape that a further hex
+    digit may follow without changing the code point is the full 6-digit form backslash-000040 (shorter forms
+    followed by a non-hex character are AT_PATTERNS hits). One C-level substring test: no split, no list."""
+    return ("\\" + "000040") in low
 
 
 def words(text):
@@ -413,10 +409,15 @@ def js_identifiers(text):
     return frozenset(text.encode("ascii", "replace").translate(_JS_ID_BYTES).decode("ascii").split())
 
 
-def js_code_view(text):
-    """text with every block comment and line comment removed (a space left in place of each). Returns None for an
-    unclosed block comment. Not string-aware: a comment opener inside a string is cut too (fail closed, since the
-    full text is still scanned for URLs and sinks). Linear: each opener position is searched for once."""
+_JS_MARKERS = ("/*", "*/", "//", "\n")
+_JS_SENTINEL = "\0"
+_NON_QUOTE_BYTES = bytes(c for c in range(256) if c not in (34, 39))
+
+
+def _strip_comments(text):
+    """text with every block comment and line comment removed (a space left in place of each); None for an unclosed
+    block comment. Not string-aware (js_code_view only calls it on code outside string literals). Linear: each opener
+    position is searched for once."""
     parts, i, n = [], 0, len(text)
     nb, nl = text.find("/*"), text.find("//")
     while i < n:
@@ -441,24 +442,102 @@ def js_code_view(text):
     return "".join(parts)
 
 
+def js_code_view(text):
+    """text with every block comment and line comment removed (a space left in place of each); quoted strings are
+    kept. String-aware: backslash and backtick are banned (JS_FORBIDDEN), so a single- or double-quoted string ends
+    at the next quote on its line. Returns None (fail closed) for an odd number of quotes, a string closed by the
+    other quote kind (so neither kind may sit inside a string), a string holding a newline or a comment marker, or a
+    comment that is unclosed or holds a quote (a regex literal such as /[/*]/ then cannot open a fake comment that
+    hides live code up to a quoted comment closer). Given those rules the quote positions alone fix every string, so
+    every step is a C-level split, join, translate or find (comments: one find per comment)."""
+    if type(text) is not str:
+        raise Refusal("js_code_view needs a str")
+    if _JS_SENTINEL in text:
+        return None
+    parts = text.replace("'", '"').split('"')
+    if len(parts) % 2 == 0:
+        return None
+    qs = text.encode("ascii", "replace").translate(None, _NON_QUOTE_BYTES).decode("ascii")
+    if qs[0::2] != qs[1::2]:
+        return None
+    strings = _JS_SENTINEL.join(parts[1::2])
+    if any(m in strings for m in _JS_MARKERS):
+        return None
+    code = _strip_comments(_JS_SENTINEL.join(parts[0::2]))
+    if code is None or code.count(_JS_SENTINEL) != len(parts) // 2:
+        return None  # unclosed comment, or a comment that swallowed a quote
+    evens = code.split(_JS_SENTINEL)
+    body = itertools.chain.from_iterable(zip(evens, qs[0::2], parts[1::2], qs[1::2]))
+    return "".join(body) + evens[-1]
+
+
 _BRACKET_PREV = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_)].")
 
 
+_BRACKETS = frozenset("[]")
+_INDEX_BAD = (chr(34), chr(39), "/")  # quote, apostrophe, slash: never inside an index bracket
+_IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_")
+# A '[' after one of these keywords opens an array literal (return [a, b]), unless the keyword is a property name
+# (x.of[...] stays an index bracket).
+_JS_KEYWORDS = frozenset(("return", "typeof", "in", "of", "case", "void", "delete", "throw", "else", "do", "yield",
+                          "await", "new", "instanceof"))
+
+
+def _is_index_bracket(code, p):
+    """True when code[p] == '[' follows (whitespace skipped) an identifier character, ')', ']' or '.', and that
+    identifier is not a keyword. Back-scans stop at the previous non-identifier character, so a flood stays linear."""
+    k = p - 1
+    while k >= 0 and code[k] in _WS:
+        k -= 1
+    if k < 0 or code[k] not in _BRACKET_PREV:
+        return False
+    if code[k] not in _IDENT_CHARS:
+        return True
+    end = k + 1
+    while k >= 0 and code[k] in _IDENT_CHARS:
+        k -= 1
+    if code[k + 1:end] not in _JS_KEYWORDS:
+        return True
+    while k >= 0 and code[k] in _WS:
+        k -= 1
+    return k >= 0 and code[k] == "."
+
+
 def js_string_index(code):
-    """True when code (comments already removed) indexes something with a string literal: an identifier, ')', ']'
-    or '.' followed by '[' and a quote, whitespace ignored (computed member access such as x["key"])."""
-    compact = "".join(code.split())
-    for q in ('["', "['"):
-        segs = compact.split(q)[:-1]
-        last = map(str.__getitem__, segs, itertools.repeat(slice(-1, None)))
-        if any(map(_BRACKET_PREV.__contains__, last)):
-            return True
-    return False
+    """True (fail closed) when code (comments already removed) may index something with a computed string: an index
+    bracket is a '[' right after an identifier character, ')', ']' or '.' (whitespace ignored), and any quote or
+    slash anywhere inside a balanced index bracket counts, at any nesting depth -- x["k"], x[("a" + "b")],
+    x[0 || "k"], x[1 ? "k" : "j"], x[["k"][0]] and x[/k/.source] alike. Unbalanced brackets are also True. Indirect
+    variable keys (const k = ...; x[k]) are an explicit static-analysis boundary. One pass over the bracket
+    positions only (C-level filter); each outermost index region is then searched once for a quote or slash, so it
+    stays linear."""
+    if type(code) is not str:
+        raise Refusal("js_string_index needs a str")
+    stack, open_index, start = [], 0, -1
+    for p in itertools.compress(range(len(code)), map(_BRACKETS.__contains__, code)):
+        if code[p] == "[":
+            is_index = _is_index_bracket(code, p)
+            if is_index and not open_index:
+                start = p
+            stack.append(is_index)
+            open_index += is_index
+        else:
+            if not stack:
+                return True
+            open_index -= stack.pop()
+            if not open_index and start >= 0:
+                region = code[start:p]
+                if any(q in region for q in _INDEX_BAD):
+                    return True
+                start = -1
+    return bool(stack)
 
 
 def scan_js(text):
-    out = []
     rel = APP + "/enhancer.js"
+    if type(text) is not str or len(text) > CAPS["enhancer.js"]:
+        return [_f("JS_PUNCT", rel, "not a str or over the enhancer.js size cap")]
+    out = []
     for name in sorted(js_identifiers(text) & JS_BANNED):
         out.append(_f("JS_SINK", rel, name))
     low = text.lower()
@@ -467,7 +546,7 @@ def scan_js(text):
             out.append(_f("JS_URL" if tok in JS_URL_TOKENS else "JS_PUNCT", rel, tok))
     code = js_code_view(text)
     if code is None:
-        out.append(_f("JS_PUNCT", rel, "unclosed block comment"))
+        out.append(_f("JS_PUNCT", rel, "unclosed comment or string, comment marker in a string, quote in a comment"))
         code = ""
     elif js_string_index(code):
         out.append(_f("JS_SINK", rel, "computed string index"))
@@ -482,6 +561,8 @@ def scan_js(text):
 
 def scan_css(text):
     rel = APP + "/app.css"
+    if type(text) is not str or len(text) > CAPS["app.css"]:
+        return [_f("CSS_FORBIDDEN", rel, "not a str or over the app.css size cap")]
     low = text.lower()
     return [_f("CSS_FORBIDDEN", rel, tok) for tok in CSS_FORBIDDEN if tok in low]
 
@@ -553,7 +634,7 @@ def scan_html(text, present):
     if "<!--" in text:
         add("HTML_TAG", "comment")
     scripts, sheets, metas, stack = [], [], [], []
-    heads = bodies = 0
+    heads = bodies = htmls = titles = 0
     csp_at, first_res = -1, -1  # element index of the CSP meta and of the first link or script
     count = 0
     tclose = -2  # cached position of the next </title> (-1: none left, -2: not searched yet)
@@ -561,6 +642,8 @@ def scan_html(text, present):
     n = len(text)
     while True:
         lt = text.find("<", i)
+        if len(stack) <= 2 and stack in _NO_TEXT_STACKS and text[i:n if lt < 0 else lt].strip(_WS):
+            add("HTML_HEAD", "text outside title and body")
         if lt < 0:
             break
         gt = lt + 1
@@ -606,9 +689,21 @@ def scan_html(text, present):
                 add("HTML_STYLE", an)
             elif an not in HTML_ATTRS:
                 add("HTML_ATTR", "attribute " + an)
-        if name == "html" and stack:
-            add("HTML_HEAD", "nested html")
-        elif name == "head":
+        if name == "html":
+            htmls += 1
+            if stack or htmls != 1:
+                add("HTML_HEAD", "exactly one html, at the top")
+        elif not stack:
+            add("HTML_HEAD", name + " outside html")
+        elif stack == ["html", "head"] and name not in HEAD_TAGS:
+            add("HTML_HEAD", name + " inside head")
+        elif stack == ["html"] and name not in ("head", "body"):
+            add("HTML_HEAD", name + " between head and body")
+        if name == "title":
+            titles += 1
+            if titles != 1:
+                add("HTML_HEAD", "exactly one title")
+        if name == "head":
             heads += 1
             if stack != ["html"] or heads != 1 or bodies:
                 add("HTML_HEAD", "exactly one head, directly in html, before body")
@@ -616,7 +711,7 @@ def scan_html(text, present):
             bodies += 1
             if stack != ["html"] or heads != 1 or bodies != 1:
                 add("HTML_HEAD", "exactly one body, directly in html, after the closed head")
-        elif name in ("meta", "link", "title", "script") and stack != ["html", "head"]:
+        elif name in HEAD_TAGS and stack != ["html", "head"]:
             add("HTML_HEAD", name + " outside head")
         if name == "script":
             scripts.append(tuple(sorted(attrs, key=str)))
@@ -654,7 +749,7 @@ def scan_html(text, present):
             stack.append(name)
     if stack:
         add("HTML_TAG", "unclosed " + _safe(stack[-1]))
-    if heads != 1 or bodies != 1:
+    if heads != 1 or bodies != 1 or htmls != 1 or titles != 1:
         add("HTML_HEAD", "head and body count")
     if csp_at < 0 or (first_res >= 0 and first_res < csp_at):
         add("HTML_HEAD", "CSP meta must come before every link and script")
@@ -766,12 +861,17 @@ def check_frozen(files, trees):
 
 def verify_files(files, trees, ids=None):
     """files: {competition-relative path: bytes} for the 7 own files and the frozen files; trees: {dir: entries}.
-    -> findings (empty for GO). An own file over OWN_CAP is refused (never truncated)."""
+    -> findings (empty for GO). An own file over OWN_CAP, or an app asset over its CAPS entry, is refused (never
+    truncated)."""
     if type(files) is not dict or type(trees) is not dict:
         raise Refusal("verify_files needs a files dict and a trees dict")
     for rel in OWN:
         if type(files.get(rel)) is bytes and len(files[rel]) > OWN_CAP:
             raise Refusal("verify_files: own file over OWN_CAP")
+    for n, cap in sorted(CAPS.items()):
+        data = files.get(APP + "/" + n)
+        if type(data) is bytes and len(data) > cap:
+            raise Refusal("verify_files: %s over its %d byte cap" % (n, cap))
     out = []
     present = set()
     for d, ent in trees.items():
@@ -1236,6 +1336,20 @@ def scenarios():
         ("d1_manifest_masked_depth", _manifest(b'[[["]]]",[[[[1]]]],"[[["]]]\n'), ["MANIFEST_JSON"], False),
         ("d1_at_css_hex6", _html(b"<h1>AI Fur Good", b"<h1>AI " + b"\\" + b"000040a Fur Good"), ["AT_SIGN"], False),
         ("d1_at_spaced", _html(b"<h1>AI Fur Good", b"<h1>AI [ " + b"at ] Fur Good"), ["AT_SIGN"], False),
+        # Delta-2 (Item 786 D1 re-review D1-I-1, D1-I-2, D1-N-2)
+        ("d2_js_string_comment", _js(b'const h1 = "/*"; ui.note["inner" + "HTML"] = "<b>x</b>"; const h2 = "*/";'),
+         ["JS_FEATURE", "JS_PUNCT"], False),
+        ("d2_js_regex_comment", _js(b'const r1 = /[/*]/; ui.note["inner" + "HTML"] = "<b>x</b>"; const h2 = "*/";'),
+         ["JS_FEATURE", "JS_PUNCT"], False),
+        ("d2_js_paren_index", _js(b'ui.note[("inner" + "HTML")] = "<b>x</b>";'), ["JS_SINK"], False),
+        ("d2_js_ternary_index", _js(b'ui.note[1 ? "inner" + "HTML" : "x"] = "<b>x</b>";'), ["JS_SINK"], False),
+        ("d2_head_p", _html(b"<head>\n", b"<head>\n<p></p>\n"), ["HTML_HEAD"], False),
+        ("d2_head_text", _html(b"<head>\n", b"<head>\nx\n"), ["HTML_HEAD"], False),
+        ("d2_head_noscript", _html(b"<head>\n", b"<head>\n<noscript><p>x</p></noscript>\n"), ["HTML_HEAD"], False),
+        ("d2_second_title", _html(b"</title>\n", b"</title>\n<title>second</title>\n"), ["HTML_HEAD"], False),
+        ("d2_tag_before_body", _html(b"</head>\n<body>\n", b"</head>\n<p>x</p>\n<body>\n"), ["HTML_HEAD"], False),
+        ("d2_after_html", _html(b"</body>\n</html>\n", b"</body>\n</html>\n<html><p>x</p></html>\n"), ["HTML_HEAD"],
+         False),
     ]
 
 
@@ -1305,6 +1419,17 @@ def _probes():
         ("d1_js_unclosed_comment", lambda: "/*" + "*" * (j - 2), scan_js),
         ("d1_js_bracket_flood", lambda: 'a["' * (j // 3), scan_js),
         ("d1_js_space_flood", lambda: " " * j, scan_js),
+        # Delta-2 probes
+        ("d2_at_css_hex6_bs_start", lambda: "\\" + "00040a" + "\\" * (o - 7), at_sign_hits),
+        ("d2_at_css_hex6_bs_end", lambda: "\\" * (o - 7) + "\\" + "00040a", at_sign_hits),
+        ("d2_js_string_flood", lambda: '"a";' * (j // 4), scan_js),
+        ("d2_js_quote_pairs", lambda: "''" * (j // 2), scan_js),
+        ("d2_js_nested_index", lambda: "a[" * (j // 4) + "]" * (j // 4), scan_js),
+        ("d2_js_keyword_index", lambda: "return [" * (j // 8), scan_js),
+        ("d2_js_space_index", lambda: "a" + " " * (j - 2) + "[", scan_js),
+        ("d2_js_comment_quote", lambda: "/*" + "*" * (j - 5) + "'*/", scan_js),
+        ("d2_html_head_text", lambda: "<html><head>" + "x" * (h - 12), lambda t: scan_html(t, present)),
+        ("d2_html_text_flood", lambda: "<p>x" * (h // 4), lambda t: scan_html(t, present)),
     ]
 
 
