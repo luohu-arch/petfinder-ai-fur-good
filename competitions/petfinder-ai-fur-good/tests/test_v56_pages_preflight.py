@@ -597,5 +597,73 @@ class Item801DagTests(TreeCase):
         self.assertEqual(self.codes(), ["FROZEN_DRIFT", "SITE_MANIFEST"])
 
 
+# git tree id of web/v56_portal when index.html carries mode 100755 (what git and the layer-2 verifier compute).
+EXEC_TREE_PREFIX = "5623df427921"
+
+
+class Item801Delta1Tests(TreeCase):
+    """Item 801 Delta-1: R0 I-1 (portal tree modes and extra entries) and I-2 (exact-type portal helpers)."""
+
+    def portal(self):
+        return dict((n, real_text(P.PORTAL + "/" + n).encode("ascii")) for n in P.PORTAL_NAMES)
+
+    def test_i1_executable_index_holds_portal_tree(self):
+        os.chmod(self.p(P.PORTAL + "/index.html"), 0o755)
+        rep = P.verify_tree(self.root)
+        self.assertEqual(rep["codes"], ["PORTAL_TREE"])
+        self.assertEqual(rep["status"], "PAGES_PREFLIGHT_HOLD")
+        self.assertTrue(rep["portal_tree"].startswith(EXEC_TREE_PREFIX), rep["portal_tree"])
+        self.assertIs(rep["portal_tree_matches_layer2_pin"], False)
+
+    def test_i1_read_tree_records_portal_modes(self):
+        os.chmod(self.p(P.PORTAL + "/app.css"), 0o744)
+        modes = {}
+        fs, files = P.read_tree(self.root, modes)
+        self.assertEqual(fs, [])
+        self.assertEqual(modes, {"MANIFEST.json": False, "app.css": True, "index.html": False})
+        self.assertEqual(P.codes(P.check_portal_tree(files, modes)), ["PORTAL_TREE"])
+        self.assertEqual(P.check_portal_tree(files, dict.fromkeys(P.PORTAL_NAMES, False)), [])
+
+    def test_i1_extra_file_clears_portal_tree(self):
+        with open(self.p(P.PORTAL + "/extra.txt"), "wb") as f:
+            f.write(b"x\n")
+        rep = P.verify_tree(self.root)
+        self.assertEqual(rep["codes"], ["SITE_LISTING"])
+        self.assertIsNone(rep["portal_tree"])
+        self.assertIs(rep["portal_tree_matches_layer2_pin"], False)
+
+    def test_i1_extra_subdir_clears_portal_tree(self):
+        os.mkdir(self.p(P.PORTAL + "/sub"))
+        rep = P.verify_tree(self.root)
+        self.assertEqual(rep["codes"], ["SITE_LISTING"])
+        self.assertIsNone(rep["portal_tree"])
+        self.assertIs(rep["portal_tree_matches_layer2_pin"], False)
+
+    def test_i2_portal_tree_id_exact_types(self):
+        good = self.portal()
+        self.assertEqual(P.portal_tree_id(good, None), P.PORTAL_TREE)
+        self.assertEqual(P.portal_tree_id(good, dict.fromkeys(P.PORTAL_NAMES, False)), P.PORTAL_TREE)
+        self.assertTrue(P.portal_tree_id(good, {"index.html": True}).startswith(EXEC_TREE_PREFIX))
+        bad_portals = ({1: b"a", "app.css": b"b", "index.html": b"c"}, None, [], "x", list(good.items()),
+                       dict(good, **{"index.html": "text"}), dict((StrSub(k), v) for k, v in good.items()),
+                       dict(good, extra=b""), {"app.css": b"", "index.html": b""})
+        for portal in bad_portals:
+            self.assertIsNone(P.portal_tree_id(portal))
+        for modes in ([], {1: True}, {"index.html": 1}, {"index.html": IntSub(1)}, {"x.css": True},
+                      {StrSub("index.html"): True}, "index.html"):
+            self.assertIsNone(P.portal_tree_id(good, modes))
+
+    def test_i2_check_portal_tree_refuses_bad_input(self):
+        files = dict((P.PORTAL + "/" + n, b) for n, b in self.portal().items())
+        self.assertEqual(P.check_portal_tree(files), [])
+        for bad in (None, [], (), "web/v56_portal/index.html", list(files.items())):
+            with self.assertRaises(P.Refusal):
+                P.check_portal_tree(bad)
+        for modes in ([], {1: True}, {"index.html": 1}, {"x.css": False}, "index.html"):
+            with self.assertRaises(P.Refusal):
+                P.check_portal_tree(files, modes)
+        self.assertEqual(P.check_portal_tree({1: b"a", "x": b"b"}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

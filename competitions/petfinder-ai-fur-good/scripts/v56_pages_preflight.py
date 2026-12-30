@@ -21,6 +21,9 @@ public helpers, bare domains, 3-run median bench and a hard train.csv read cap. 
 D1-N-1..D1-N-2): an unterminated '<' never hides text from the tag-stripped view, honesty also reads the
 tag-stripped page and drops a 0x prefix, casefold/lower-case growth is capped, C-level phrase views, head before
 body, an exact-int CappedReader cap, parenthesised phones glued to a word, and an exact </code boundary.
+Item 801 Delta-1 (R0 I-1, I-2, N-1, N-3): the portal tree id carries each file's on-disk executable bit (100755 vs
+100644, as git and the layer-2 verifier do), an extra or unsafe entry in web/v56_portal clears portal_tree, and
+portal_tree_id / check_portal_tree check exact argument types (None or Refusal, never a built-in error).
 
 Commands (exit 0 GO, 1 HOLD with a JSON report on stdout, 2 refused: stdout empty, one ASCII error line on stderr):
   verify           [--root <abs competition dir>] [--train-csv <abs file>]
@@ -92,7 +95,8 @@ SUB_STATUS = {"web/v56_share_studio": {"video_status": MP4_HOLD, "translation_st
               "web/v56_photo_enhancer": {"video_status": MP4_HOLD, "translation_status": NATIVE_REVIEW}}
 # Manifests of the published sibling directories checked against their bytes (the portal one is checked apart).
 SITE_MANIFEST_DIRS = ("web/v56", "web/v56_share_studio", "web/v56_photo_enhancer")
-# Layer-1 portal tree as pinned by the layer-2 verifier (git tree object id of web/v56_portal; reported only).
+# Layer-1 portal tree as pinned by the layer-2 verifier (git tree object id of web/v56_portal, file modes included);
+# verify_tree enforces it on disk and holds with PORTAL_TREE on any drift.
 PORTAL_TREE = "83201fe1769247d291dc75814cb789723ddf14ad"
 LAUNCH_CARD = "docs/v521_launch_card.md"
 DEMO_SHA12 = "8e29b8774057"
@@ -813,7 +817,12 @@ def _norm_link(href):
 
 
 def verify_files(files, ids=None):
-    """Pure check of a {relpath: bytes} map (portal, the three site directories, frozen and own paths) -> findings."""
+    """Pure check of a {relpath: bytes} map (portal, the three site directories, frozen and own paths) -> findings.
+
+    It never emits PORTAL_TREE: an in-memory map has no file modes, and the 79 simulate-matrix rows reseal the
+    portal on purpose, so their expected codes would all gain PORTAL_TREE. The layer-1 tree pin is enforced on
+    disk by verify_tree (check_portal_tree with the real modes); report() on a verify_files result may therefore
+    show GO next to portal_tree_matches_layer2_pin false, and only verify_tree output is a publish decision."""
     if type(files) is not dict or not all(type(k) is str and type(v) is bytes for k, v in files.items()):
         raise Refusal("verify_files needs a {str: bytes} map")
     if ids is not None and not ids_ok(ids):
@@ -909,22 +918,42 @@ def codes(findings):
     return sorted(set(f["code"] for f in findings))
 
 
-def portal_tree_id(portal):
-    """Git tree object id of the flat portal directory ({name: bytes}, all 100644), or None if a file is missing."""
-    if type(portal) is not dict or sorted(portal) != sorted(PORTAL_NAMES):
+def modes_ok(modes):
+    """True for None or an exact {portal name: bool} map (executable bit per portal file; absent names = 100644)."""
+    return modes is None or (type(modes) is dict and all(type(k) is str and k in PORTAL_NAMES and type(v) is bool
+                                                         for k, v in modes.items()))
+
+
+def portal_tree_id(portal, modes=None):
+    """Git tree object id of the flat portal directory ({name: bytes}; a name marked True in modes is 100755, every
+    other one 100644, as git and the layer-2 verifier encode it). Never raises: None when portal is not an exact
+    {str: bytes} map of the three portal names or when modes is not None / an exact {portal name: bool} map."""
+    if type(portal) is not dict or len(portal) != len(PORTAL_NAMES) or not modes_ok(modes):
+        return None
+    if not all(type(k) is str and k in PORTAL_NAMES and type(v) is bytes for k, v in portal.items()):
         return None
     raw = b""
-    for n in sorted(PORTAL_NAMES):
+    for n in PORTAL_NAMES:
         b = portal[n]
-        if type(b) is not bytes:
-            return None
-        raw += b"100644 " + n.encode("ascii") + b"\0" + hashlib.sha1(b"blob %d\0" % len(b) + b).digest()
+        mode = b"100755 " if modes is not None and modes.get(n) is True else b"100644 "
+        raw += mode + n.encode("ascii") + b"\0" + hashlib.sha1(b"blob %d\0" % len(b) + b).digest()
     return hashlib.sha1(b"tree %d\0" % len(raw) + raw).hexdigest()
 
 
-def report(findings, files, ids):
+def _portal_entry_unsafe(findings):
+    """True when a SITE_LISTING / FILE_UNSAFE finding targets web/v56_portal itself or anything inside it."""
+    return any(f["code"] in ("SITE_LISTING", "FILE_UNSAFE") and (f["file"] == PORTAL or
+                                                               f["file"].startswith(PORTAL + "/"))
+               for f in findings)
+
+
+def report(findings, files, ids, portal_modes=None):
+    """JSON report. portal_tree uses portal_modes (the on-disk executable bits from verify_tree; None = all
+    100644) and is None whenever web/v56_portal has a missing, extra or unsafe entry, so the report never claims a
+    layer-2 tree match the disk does not have. PORTAL_TREE itself is only raised by verify_tree (see
+    verify_files): a report built from pure verify_files findings can show GO with the match false."""
     portal = dict((n, files[PORTAL + "/" + n]) for n in PORTAL_NAMES if PORTAL + "/" + n in files)
-    tree = portal_tree_id(portal)
+    tree = None if _portal_entry_unsafe(findings) else portal_tree_id(portal, portal_modes)
     rep = {
         "command": "verify", "schema": SCHEMA, "item": ITEM, "identity": IDENTITY,
         "status": "PAGES_PREFLIGHT_GO" if not findings else "PAGES_PREFLIGHT_HOLD",
@@ -1023,7 +1052,8 @@ def open_regular(p, flag, cap):
     return fd
 
 
-def _read_member(root, rel, cap, out, files):
+def _read_member(root, rel, cap, out, files, modes=None):
+    """Read one member into files[rel]; when modes is a dict, also record its executable bit as modes[rel]."""
     p = root + "/" + rel
     try:
         real_components_ok(p)
@@ -1039,6 +1069,7 @@ def _read_member(root, rel, cap, out, files):
         if st.st_size > cap:
             out.append(_f("FILE_OVERSIZE", rel))
             return
+        executable = bool(st.st_mode & 0o111)
         data = _read_capped(fd, cap)
     except OSError:
         out.append(_f("FILE_UNSAFE", rel, "unreadable"))
@@ -1049,10 +1080,15 @@ def _read_member(root, rel, cap, out, files):
         out.append(_f("FILE_OVERSIZE", rel))
         return
     files[rel] = data
+    if type(modes) is dict:
+        modes[rel] = executable
 
 
-def read_tree(root):
-    """-> (fs findings, files). Each published directory must list exactly its expected names (exact case)."""
+def read_tree(root, modes=None):
+    """-> (fs findings, files). Each published directory must list exactly its expected names (exact case).
+    When modes is a dict it receives {portal file name: executable bit} for every portal file read (the return
+    value is unchanged)."""
+    portal_modes = {}
     check_path(root, "--root")
     try:
         real_components_ok(root)
@@ -1079,29 +1115,42 @@ def read_tree(root):
             if n not in names:
                 out.append(_f("SITE_LISTING", d + "/" + n, "missing or wrong case"))
             else:
-                cap = CAPS[n] if d == PORTAL else FROZEN_CAP
-                _read_member(root, d + "/" + n, cap, out, files)
+                if d == PORTAL:
+                    _read_member(root, d + "/" + n, CAPS[n], out, files, portal_modes)
+                else:
+                    _read_member(root, d + "/" + n, FROZEN_CAP, out, files)
     for rel in sorted(FROZEN):
         if rel not in files and not any(rel.startswith(d + "/") for d in SITE_DIRS):
             _read_member(root, rel, FROZEN_CAP, out, files)
     for rel in OWN:
         _read_member(root, rel, OWN_CAP, out, files)
+    if type(modes) is dict:
+        for rel, executable in portal_modes.items():
+            modes[rel[len(PORTAL) + 1:]] = executable
     return out, files
 
 
-def check_portal_tree(files):
-    """Item 801 layer pin: the on-disk portal must hash to the git tree id pinned by the layer-2 verifier."""
+def check_portal_tree(files, modes=None):
+    """Item 801 layer pin: the on-disk portal (with its executable bits in modes, {portal name: bool}) must hash to
+    the git tree id pinned by the layer-2 verifier. Refusal unless files is a dict and modes is None or an exact
+    {portal name: bool} map."""
+    if type(files) is not dict:
+        raise Refusal("check_portal_tree needs a {relpath: bytes} map")
+    if not modes_ok(modes):
+        raise Refusal("check_portal_tree modes must be None or a {portal name: bool} map")
     portal = dict((n, files[PORTAL + "/" + n]) for n in PORTAL_NAMES if PORTAL + "/" + n in files)
-    if len(portal) == len(PORTAL_NAMES) and portal_tree_id(portal) != PORTAL_TREE:
+    if len(portal) == len(PORTAL_NAMES) and portal_tree_id(portal, modes) != PORTAL_TREE:
         return [_f("PORTAL_TREE", PORTAL, "git tree id drift from the layer-2 pin")]
     return []
 
 
 def verify_tree(root, ids=None):
-    """verify_files on the disk tree plus the layer-1 portal tree pin (kept out of verify_files so the in-memory
-    simulate-matrix mutations keep their exact expected codes)."""
-    fs, files = read_tree(root)
-    return report(_uniq(fs + verify_files(files, ids) + check_portal_tree(files)), files, ids)
+    """verify_files on the disk tree plus the layer-1 portal tree pin with the on-disk executable bits (kept out
+    of verify_files so the in-memory simulate-matrix mutations keep their exact expected codes)."""
+    modes = {}
+    fs, files = read_tree(root, modes)
+    findings = _uniq(fs + verify_files(files, ids) + check_portal_tree(files, modes))
+    return report(findings, files, ids, modes)
 
 
 class CappedReader(io.RawIOBase):

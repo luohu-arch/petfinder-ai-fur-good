@@ -147,8 +147,9 @@ files of Item 786 D6 (`MANIFEST.json` `649 B` `825fc1d03652`, `app.css` `2,315 B
 byte-for-byte unchanged, 4 deploy plus 4 preserved routes stay well under `MAX_ROUTES`, and no scanner exemption
 was added: `JS_AT_FILE` is still only `web/v56_share_studio/share_studio.js`. This is the top layer of the pin
 graph (layer 0 pages, layer 1 portal, layer 2 photo enhancer verifier, layer 3 portal preflight, layer 4 this
-file); no other verifier pins this file. Three Item 801 unit tests check the route table, the resealed portal
-blob and that the photo enhancer pins agree with the layer-3 preflight (read with `ast`).
+file); no other verifier pins this file. Four Item 801 unit tests check the route table, the resealed portal
+blob, that the photo enhancer pins agree with the layer-3 preflight (read with `ast`) and the unified writeup
+budget and gate (`test_unified_writeup_budget_and_gate`).
 
 ## Limits
 

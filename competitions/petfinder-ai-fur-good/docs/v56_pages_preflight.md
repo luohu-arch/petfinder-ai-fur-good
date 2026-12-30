@@ -112,6 +112,27 @@ The `PORTAL_TREE` gate runs in `verify_tree` only, so the in-memory `simulate-ma
 Layer 4 (`scripts/v56_pages_release_reconcile.py`) pins upward and is not pinned here. `simulate-matrix` gained 7
 Item 801 rows (79 in total); `redos-bench` is unchanged.
 
+Item 801 Delta-1 (R0 `I-1`, `I-2`, `N-1`, `N-3`):
+
+- File modes. `read_tree` records each portal file's executable bit (`st_mode & 0o111`) and `verify_tree` passes
+  those modes to `check_portal_tree` and to the report, so `portal_tree_id` encodes `100755` for an executable
+  file and `100644` otherwise, exactly as git and the layer-2 verifier do. A `chmod 0o755` on
+  `web/v56_portal/index.html` gives tree `5623df427921...`, `portal_tree_matches_layer2_pin` false and a
+  `PORTAL_TREE` hold (the layer-2 verifier holds with `FROZEN_TREE` on the same disk).
+- Extra entries. When any `SITE_LISTING` or `FILE_UNSAFE` finding targets `web/v56_portal` or a path inside it
+  (an extra file, a subdirectory, a symlink, a missing or wrong-case file), the report sets `portal_tree` to
+  `null` and `portal_tree_matches_layer2_pin` to false: the three portal files alone no longer describe the
+  directory's git tree.
+- Exact types. `portal_tree_id(portal, modes=None)` never raises: it returns `null` unless `portal` is an exact
+  `dict` of the three portal names (exact `str` keys) to `bytes` and `modes` is `None` or an exact
+  `{portal name: bool}` map. `check_portal_tree(files, modes=None)` raises `Refusal` when `files` is not a
+  `dict` or `modes` is not `None` / such a map.
+- Pure vs disk. `verify_files` is a pure in-memory check and never emits `PORTAL_TREE`: a `{path: bytes}` map has
+  no file modes, and the 79 `simulate-matrix` rows reseal the portal on purpose, so every row would also gain
+  `PORTAL_TREE`. The layer-1 pin is enforced on disk by `verify_tree` only. A report built directly from
+  `verify_files` findings can therefore read `PAGES_PREFLIGHT_GO` next to `portal_tree_matches_layer2_pin`
+  false; only `verify` (that is, `verify_tree`) output is a publish decision.
+
 ## Publish runbook
 
 1. `verify --train-csv <abs path to train.csv>` twice: both `PAGES_PREFLIGHT_GO`, identical output.
