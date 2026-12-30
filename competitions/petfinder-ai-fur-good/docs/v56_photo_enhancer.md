@@ -208,6 +208,39 @@ token-level invariants on the code view, not a JavaScript parser.
 `simulate-matrix` gained 5 Delta-4 scenarios (94 in total) and `redos-bench` 12 Delta-4 probes (74 in total, all
 64 KiB inputs, still 20 ms per probe with GC on and off).
 
+## Delta-5 verifier hardening (Item 786 D4 re-review)
+
+Only the verifier, its tests and this note changed; the four static files under `web/v56_photo_enhancer/` are
+byte-for-byte the Delta-4 files.
+
+- D4-I-1 `for await (...)`: in `for await (const x of y) /r/` the word before the header `(` is `await`, not
+  `for`, so the `)` was not marked as a header close. `await` is now in `_PAREN_HEADER_KEYWORDS`, which closes
+  the regex-comment and quote-parity smuggling forms. Any `await (x) / 2` is refused too (fail closed; the
+  frozen page has no `await`).
+- D4-I-2 multiline block comments: ECMA-262 12.4 treats a block comment that holds a line terminator (LF, CR,
+  U+2028, U+2029) as a line terminator for ASI. `_strip_comments()` now leaves a newline, not a space, in place
+  of such a comment, so `break lbl /*<newline>*/ /r/` and the `continue` form keep the newline in front of the
+  `/`, and `_division_only()` refuses it. The frozen page has one multiline block comment (the file header);
+  its code view still has 37 slashes and passes.
+- Line comments (found while fixing D4-I-2): a line comment now ends at the first LF, CR, U+2028 or U+2029,
+  not only at LF, so a direct `scan_js()` call can no longer hide live code after a CR or U+2028 inside a line
+  comment. Through `verify`, `hygiene()` already refuses CR and non-ASCII bytes.
+- D4-N-1 vertical tab: VT is now whitespace for the paren pass (`_ALL_WS_B`), the `]:` / `](` squeeze
+  (`_WS_BYTES`) and the bracket scans (new `_JS_WS`). `_HWS_B` stays space and tab, so a VT right before a `/`
+  is still refused. The HTML parser keeps `_WS` without VT, because VT is not HTML whitespace; this deviates
+  from the letter of the Delta-5 spec, which asked for VT in `_WS` as well. Through `verify`, `hygiene()`
+  already refuses VT; this makes direct `scan_js()` calls self-contained.
+- D4-N-2 non-claim: an uninitialised computed class field such as `class C { ["k"]; }` is not refused. It
+  only defines an own property whose value is `undefined` on each new instance. It cannot assign to a DOM sink
+  or reach `Function`, and refusing every `];` would also refuse plain array literals such as
+  `const a = ["x"];`. This is a stated static-analysis boundary.
+- Cost: the block comment body is scanned once per terminator, and each line-comment terminator position is
+  searched for once and cached until passed, so both stay linear. When the text holds no CR, U+2028 or U+2029
+  (three C-level scans up front), LF is the only terminator and the Delta-4 single-find path is used.
+
+`redos-bench` gained 10 Delta-5 probes (84 in total, all 64 KiB inputs, still 20 ms per probe with GC on and
+off). `simulate-matrix` is unchanged.
+
 ## Holds and identity
 
 Holds are unchanged: `MP4_HOLD_PENDING_KOKORO` (the only demo video stays the v5.2.2 baseline) and

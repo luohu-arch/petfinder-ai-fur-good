@@ -817,5 +817,80 @@ class Delta4Tests(unittest.TestCase):
             self.assertIn(n, probes)
 
 
+class Delta5Tests(unittest.TestCase):
+    """Item 786 D4 blind re-review D4-I-1, D4-I-2 and D4-N-1: every method fails on the parent dcfc05cc055c."""
+
+    MID = 'ui.note[/inner/.source + /HTML/.source] = xss;'
+    PRE = 'const xss = "<b>xss</b>"; '
+    RCE = 'const zr = [].filter[/con/.source + /structor/.source](/return 42/.source)();'
+
+    def assert_hold(self, snippet):
+        js = js_insert(self.PRE + snippet)
+        self.assertIsNone(pe.js_code_view(js), msg=snippet)
+        files, trees = base_tree()
+        files[pe.APP + "/enhancer.js"] = js.encode("ascii")
+        pe._reseal(files)
+        findings = pe.verify_files(files, trees)
+        self.assertIn("JS_PUNCT", pe.codes(findings), msg=snippet)
+        self.assertEqual(pe.report(findings, files, trees, None)["status"], "PHOTO_ENHANCER_HOLD", msg=snippet)
+
+    def assert_scan_refused(self, snippet):
+        js = js_insert(self.PRE + snippet)
+        self.assertIsNone(pe.js_code_view(js), msg=repr(snippet))
+        self.assertIn("JS_PUNCT", [f["code"] for f in pe.scan_js(js)], msg=repr(snippet))
+
+    # D4-I-1: for await (...) puts await, not for, right before the header '('
+    def test_d4i1_for_await_header_regex_refused(self):
+        m = self.MID
+        for snippet in ("async function zf() { if (0) for await (const zx of []) /a[/*]/; " + m + " /a[*/]/g; } zf();",
+                        "async function zf() { if (0) for await (const zx of []) /a[/*]/; " + self.RCE
+                        + " /a[*/]/g; return zr; } zf();",
+                        "async function zf() { if (0) for await (const zx of []) /=a[/*]/; " + m
+                        + " /=a[*/]/g; } zf();",
+                        'async function zf() { if (0) for await (const x of []) /a"a/g; let s = "b";'
+                        ' if (0) for await (const y of []) /a"a/g; }'):
+            self.assert_hold(snippet)
+        self.assertIn("await", pe._PAREN_HEADER_KEYWORDS)
+
+    # D4-I-2: a block comment holding a line terminator is a line terminator for ASI
+    def test_d4i2_multiline_comment_asi_refused(self):
+        m = self.MID
+        loop = "lbl: for (let zi = 0; zi < 1; zi += 1) { if (0) "
+        for snippet in (loop + "break lbl /*\n*/ /a[/*]/; " + m + " /a[*/]/g; }",
+                        loop + "continue lbl /*\n*/ /a[/*]/; " + self.RCE + " /a[*/]/g; }",
+                        loop + 'break lbl /*\n*/ /a"a/g; let zs = "b"; /a"a/g; }'):
+            self.assert_hold(snippet)
+        for lt in ("\r", "\u2028", "\u2029"):
+            self.assert_scan_refused(loop + "break lbl /*" + lt + "*/ /a[/*]/; " + m + " /a[*/]/g; }")
+            self.assertEqual(pe._strip_comments("a /*" + lt + "*/ b"), "a \n b")
+            self.assertEqual(pe._strip_comments("a // c" + lt + "b"), "a  " + lt + "b")
+            self.assertIsNone(pe.js_code_view("x = 1; // c" + lt + "ui.note = /a/;"))
+        self.assertEqual(pe._strip_comments("a /* c */ b"), "a   b")
+        self.assertEqual(pe._strip_comments("a // c\nb"), "a  \nb")
+        self.assertEqual(pe.scan_js(script()), [])
+
+    # D4-N-1: vertical tab is whitespace for the paren and bracket passes of a direct scan_js call
+    def test_d4n1_vertical_tab_direct_scan(self):
+        self.assertEqual(pe.scan_js(js_insert('const a = ["x"];')), [])
+        self.assertFalse(pe.js_string_index('const a = ["x"];'))
+        self.assert_scan_refused("if\x0b(1) /a[/*]/; " + self.MID + " /a[*/]/g;")
+        self.assertTrue(pe.js_string_index('a\x0b["k"]'))
+        self.assertIsNone(pe.js_code_view("a\x0b/ b"))
+        self.assertEqual(pe._HWS_B, b" \t")
+
+    def test_d5_floods_linear(self):
+        j = pe.CAPS["enhancer.js"]
+        floods = ("for await (x) /b" * (j // 16), "for await (x of y) z / b;" * (j // 25), "/*\n*/" * (j // 6),
+                  "/*\u2028*/ a / b" * (j // 13), "/*" + "x" * (j - 5) + "\u2029*/", "a\x0b[0]" * (j // 5),
+                  "//\n" * (j // 3), "// a\u2028" * (j // 5))
+        for flood in floods:
+            self.assertLessEqual(len(flood), j)
+            self.assertLessEqual(gc_median_ms(lambda: pe.scan_js(flood)), 20.0, msg=repr(flood[:12]))
+        probes = set(p[0] for p in pe._probes())
+        for n in ("d5_js_for_await_flood", "d5_js_for_await_direct", "d5_js_multiline_comment_flood",
+                  "d5_js_ls_comment_flood", "d5_js_long_comment_tail_lt", "d5_js_vt_index_flood"):
+            self.assertIn(n, probes)
+
+
 if __name__ == "__main__":
     unittest.main()

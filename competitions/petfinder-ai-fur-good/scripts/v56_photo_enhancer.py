@@ -177,7 +177,8 @@ _ALNUM_DEL = bytes(c for c in range(256) if not (48 <= c < 58 or 65 <= c < 91 or
 _JS_ID_BYTES = bytes(c if (48 <= c < 58 or 65 <= c < 91 or 97 <= c < 123 or c in (36, 95)) else 32
                      for c in range(256))
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
-_WS = " \t\n\f\r"
+_WS = " \t\n\f\r"  # HTML whitespace (VT is not HTML whitespace)
+_JS_WS = " \t\n\x0b\f\r"  # JS whitespace subset used by the bracket scans (D4-N-1 adds VT)
 
 
 class Refusal(Exception):
@@ -414,14 +415,23 @@ def js_identifiers(text):
 _JS_MARKERS = ("/*", "*/", "//", "\n")
 _JS_SENTINEL = "\0"
 _NON_QUOTE_BYTES = bytes(c for c in range(256) if c not in (34, 39))
+_JS_LINE_TERMINATORS = ("\n", "\r", "\u2028", "\u2029")  # ECMA-262 12.3 LineTerminator
 
 
 def _strip_comments(text):
     """text with every block comment and line comment removed (a space left in place of each); None for an unclosed
-    block comment. Not string-aware (js_code_view only calls it on code outside string literals). Linear: each opener
-    position is searched for once."""
+    block comment. A block comment whose body holds an ECMA-262 LineTerminator (LF, CR, U+2028, U+2029) is replaced
+    by '\\n' instead of a space (ECMA-262 12.4: such a comment counts as a line terminator for ASI, so break lbl
+    /*<LF>*/ /r/ keeps the newline that _division_only refuses). A line comment ends at the first of those four
+    terminators, which is kept in place (D5 self-found sibling of D4-I-2: ending only at LF would hide live code
+    after a CR, U+2028 or U+2029 in a direct scan_js call). Not string-aware (js_code_view only calls it on code
+    outside string literals). Linear: each opener and terminator position is searched for once (cached until passed)
+    and each block comment body is scanned once per terminator."""
     parts, i, n = [], 0, len(text)
     nb, nl = text.find("/*"), text.find("//")
+    # Fast path: with no CR, U+2028 or U+2029 anywhere, LF is the only terminator (three C-level scans up front).
+    terms = _JS_LINE_TERMINATORS if any(t in text for t in _JS_LINE_TERMINATORS[1:]) else ("\n",)
+    lt = [0] * len(terms)
     while i < n:
         if 0 <= nb < i:
             nb = text.find("/*", i)
@@ -435,12 +445,21 @@ def _strip_comments(text):
             if end < 0:
                 return None
             parts.append(text[i:nb])
+            seg = text[nb + 2:end]
+            parts.append("\n" if any(t in seg for t in terms) else " ")
             i = end + 2
         else:
-            end = text.find("\n", nl + 2)
             parts.append(text[i:nl])
-            i = n if end < 0 else end
-        parts.append(" ")
+            parts.append(" ")
+            if len(terms) == 1:
+                end = text.find("\n", nl + 2)
+                i = n if end < 0 else end
+                continue
+            for k, t in enumerate(terms):
+                if 0 <= lt[k] < nl + 2:
+                    lt[k] = text.find(t, nl + 2)
+            ends = [p for p in lt if p >= 0]
+            i = min(ends) if ends else n
     return "".join(parts)
 
 
@@ -451,7 +470,8 @@ def _byte_map(keep, space=b"", other=b"#"):
 
 _IDENT_B = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_"
 _HWS_B = b" \t"
-_ALL_WS_B = b" \t\n\f\r"
+# Vertical tab (D4-N-1) is whitespace for the paren pass; _HWS_B stays b" \t" so a '\x0b' right before '/' is refused.
+_ALL_WS_B = b" \t\n\x0b\f\r"
 # Slash pass: identifier bytes, '(', ')', ']', '/' and '=' stay, space and tab become ' ', everything else (newline,
 # operators, braces, the string sentinel, '?' from non-ASCII) becomes '#'.
 _DIV_MAP = _byte_map(_IDENT_B + b"()]/=", _HWS_B)
@@ -489,10 +509,11 @@ def _division_only(code):
     next character must be an identifier/number character or '(' and, for a word, the word must not be in
     _JS_DIV_KEYWORDS. Anything else (operator, '[', '{', '}', a string, a newline, start or end of text) is refused.
     Parens: when code holds a '/', one linear stack pass over the '(' and ')' positions refuses unbalanced parens;
-    when a header keyword (_PAREN_HEADER_KEYWORDS: if, while, for, with, switch, catch) is a word of code, each '('
-    whose preceding word (any whitespace skipped) is a header keyword is marked as a header open, each ')' whose next
-    non-whitespace character is '/' is marked, and a marked ')' that closes a header open is refused. Linear: C-level
-    translate, split, strip, join, replace and substring tests, plus one Python loop over the paren bytes only."""
+    when a header keyword (_PAREN_HEADER_KEYWORDS: if, while, for, with, switch, catch, await) is a word of code,
+    each '(' whose preceding word (any whitespace skipped) is a header keyword is marked as a header open, each ')'
+    whose next non-whitespace character is '/' is marked, and a marked ')' that closes a header open is refused
+    (await covers for await (...)). Linear: C-level translate, split, strip, join, replace and substring tests, plus
+    one Python loop over the paren bytes only."""
     if "/" not in code:
         return True
     b = code.encode("ascii", "replace")
@@ -573,10 +594,11 @@ _JS_DIV_KEYWORDS = _JS_KEYWORDS | frozenset((
     "debugger", "enum", "extends", "finally", "function", "let", "static", "super", "switch", "try", "var", "while",
     "with", "if", "for", "catch"))
 # A ')' closing the paren of one of these headers ends a statement head: a '/' after it opens a regex literal.
-_PAREN_HEADER_KEYWORDS = frozenset(("if", "while", "for", "with", "switch", "catch"))
+# await is listed for for await (...) (D4-I-1): there the word before '(' is await, not for.
+_PAREN_HEADER_KEYWORDS = frozenset(("if", "while", "for", "with", "switch", "catch", "await"))
 _JS_DIV_KEYWORDS_B = tuple(sorted(w.encode("ascii") for w in _JS_DIV_KEYWORDS))
 _PAREN_HEADER_KEYWORDS_B = frozenset(w.encode("ascii") for w in _PAREN_HEADER_KEYWORDS)
-_WS_BYTES = b" \t\n\f\r"
+_WS_BYTES = b" \t\n\x0b\f\r"
 
 
 def _is_index_bracket(code, p):
@@ -584,7 +606,7 @@ def _is_index_bracket(code, p):
     quote, and that identifier is not a keyword. Back-scans stop at the previous non-identifier character, so a
     flood stays linear."""
     k = p - 1
-    while k >= 0 and code[k] in _WS:
+    while k >= 0 and code[k] in _JS_WS:
         k -= 1
     if k < 0 or code[k] not in _BRACKET_PREV:
         return False
@@ -595,7 +617,7 @@ def _is_index_bracket(code, p):
         k -= 1
     if code[k + 1:end] not in _JS_KEYWORDS:
         return True
-    while k >= 0 and code[k] in _WS:
+    while k >= 0 and code[k] in _JS_WS:
         k -= 1
     return k >= 0 and code[k] == "."
 
@@ -642,7 +664,7 @@ def js_string_index(code):
                     start = -1
                 continue
             k = p + 1
-            while k < n and code[k] in _WS:
+            while k < n and code[k] in _JS_WS:
                 k += 1
             if k < n and code[k] == "=" and code[k + 1:k + 2] != "=":
                 if bad is None:
@@ -1599,6 +1621,17 @@ def _probes():
         ("d4_js_bracket_assign_flood", lambda: '[""]=' * (j // 5), scan_js),
         ("d4_js_bracket_assign_direct", lambda: '[""] = ' * (j // 7), js_string_index),
         ("d4_js_nested_assign_direct", lambda: "[" * (j // 4) + '"' + "]=" * (j // 4), js_string_index),
+        # Delta-5 probes (64 KiB each)
+        ("d5_js_for_await_flood", lambda: "for await (x) /b" * (j // 16), scan_js),
+        ("d5_js_for_await_direct", lambda: "for await (x) /b" * (j // 16), _division_only),
+        ("d5_js_for_await_balanced", lambda: "for await (x of y) z / b;" * (j // 25), scan_js),
+        ("d5_js_multiline_comment_flood", lambda: "/*\n*/" * (j // 6), scan_js),
+        ("d5_js_ls_comment_flood", lambda: "/*\u2028*/ a / b" * (j // 13), scan_js),
+        ("d5_js_long_comment_no_lt", lambda: "/*" + "x" * (j - 4) + "*/", scan_js),
+        ("d5_js_long_comment_tail_lt", lambda: "/*" + "x" * (j - 5) + "\u2029*/", scan_js),
+        ("d5_js_vt_index_flood", lambda: "a\x0b[0]" * (j // 5), scan_js),
+        ("d5_js_line_comment_flood", lambda: "//\n" * (j // 3), scan_js),
+        ("d5_js_line_comment_ls_flood", lambda: "// a\u2028" * (j // 5), scan_js),
     ]
 
 
