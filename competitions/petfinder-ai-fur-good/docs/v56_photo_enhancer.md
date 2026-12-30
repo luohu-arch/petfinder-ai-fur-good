@@ -168,6 +168,46 @@ token-level invariants on the code view, not a JavaScript parser.
 `simulate-matrix` gained 7 Delta-3 scenarios (89 in total) and `redos-bench` 15 Delta-3 probes (62 in total, all
 64 KiB inputs, still 20 ms per probe with GC on and off).
 
+## Delta-4 verifier hardening (Item 786 D3 re-review)
+
+Only the verifier, its tests and this note changed; the four page files stay frozen byte for byte. Still
+token-level invariants on the code view, not a JavaScript parser.
+
+- D3-I-1 and D3-I-2 division-only slash, both operands: `_division_only()` now checks each `/` on both sides.
+  Left: only spaces and tabs are skipped. A newline before the `/` is refused, so every ASI shape (`break`,
+  `continue`, `do {} while (0)` or a plain name, then a newline, then `/r/`) is refused. The character found
+  must be `]`, a `)` that does not close a statement header, or an identifier or number character whose whole
+  word is not in `_JS_DIV_KEYWORDS`. Right: after one optional `=` (for `/=`), only spaces and tabs are skipped,
+  and the next character must be an identifier or number character or `(`. A word there must not be in
+  `_JS_DIV_KEYWORDS` either. So `[`, a quote, `/`, `;`, `)`, `]`, `}`, a newline or the end of the text after a
+  slash are all refused.
+- `_JS_DIV_KEYWORDS` is the array-literal list plus `of`, `await`, `yield`, `break`, `continue`, `default`,
+  `export`, `import`, `async`, `class`, `const`, `debugger`, `enum`, `extends`, `finally`, `function`, `let`,
+  `static`, `super`, `switch`, `try`, `var`, `while`, `with`, `if`, `for` and `catch`. So `await /r/`,
+  `yield /r/` and `for (x of /r/)` are refused, and so are `of / 2` and `await / 2`, which were accepted in
+  Delta-3 (fail closed). The index-bracket list `_JS_KEYWORDS` is unchanged: `of[...]` and `await[...]` are
+  still index brackets.
+- Header parens: when the code holds a `/`, one stack pass over the `(` and `)` positions refuses unbalanced
+  parens. When `if`, `while`, `for`, `with`, `switch` or `catch` is a word of the code, each `(` whose
+  preceding word (any whitespace, newlines included, skipped) is one of them is a header open. A `)` whose next
+  non-whitespace character is `/` and that closes a header open is refused. That closes `if (1) /[/*]/`,
+  `while (0) /r/`, `for (;0;) /r/` and `if (1) /"a/`. Any `x.if(...)` method call also counts as a header
+  (fail closed), and `if (x) (y) / 2` still passes, because the `)` before the `/` closes a plain paren.
+- D3-N-1 computed methods and class fields: `js_string_index()` now also refuses any `]` whose next
+  non-whitespace character is `(` (a computed method `{ ["k"]() {} }`). It also refuses a non-index `[...]`
+  that holds a quote or slash when the next non-whitespace character after it is a single `=`, not `==` (a
+  computed class field `class C { ["k"] = v }`). The `](` test runs on the whole code view with whitespace
+  deleted, so a call on an indexed value such as `a[0](x)` is refused too (fail closed; the frozen page has no
+  `](`). `lut[v] = ...`, `a[0] = 1` and plain `[a, b] = [b, a]` destructuring stay clean.
+- Cost: the operand checks are C-level translate, split, strip, join, replace and substring tests. The paren
+  pass is one Python loop over the paren bytes only. The `[...] =` test uses a bisect over the quote and slash
+  positions, built once on first need. Every 64 KiB flood stays under 20 ms.
+- Still not claimed: the limits listed for Delta-3, plus regex literals or ASI forms that these token rules do
+  not model. Such forms are refused only when they also break one of the rules above.
+
+`simulate-matrix` gained 5 Delta-4 scenarios (94 in total) and `redos-bench` 12 Delta-4 probes (74 in total, all
+64 KiB inputs, still 20 ms per probe with GC on and off).
+
 ## Holds and identity
 
 Holds are unchanged: `MP4_HOLD_PENDING_KOKORO` (the only demo video stays the v5.2.2 baseline) and

@@ -21,7 +21,7 @@ import v56_photo_enhancer as pe  # noqa: E402
 AT = chr(ord("A") - 1)
 AMP = "&" + "#"
 BS = "\\"
-STDLIB = {"csv", "gc", "hashlib", "io", "itertools", "json", "os", "stat", "sys", "time"}
+STDLIB = {"bisect", "csv", "gc", "hashlib", "io", "itertools", "json", "os", "stat", "sys", "time"}
 
 
 def cli(argv):
@@ -631,12 +631,14 @@ class Delta3Tests(unittest.TestCase):
         self.assertEqual(rep["status"], "PHOTO_ENHANCER_HOLD")
 
     def test_d2n1_division_rule(self):
-        for code in ("a / b", "f(x) / 2", "a[0] / 2", "x1 /= 2", "$ / _", "100/4", "a\n/\nb", "of / 2",
-                     "await / 2", "a /* c */ b", 'x = "a/b";', "x = 'a/b' + y;"):
+        # Delta-4 (D3-I-1 / D3-I-2): a newline next to the slash, and of / await before it, are now refused.
+        for code in ("a / b", "f(x) / 2", "a[0] / 2", "x1 /= 2", "$ / _", "100/4", "a /* c */ b", 'x = "a/b";',
+                     "x = 'a/b' + y;"):
             self.assertIsNotNone(pe.js_code_view(code), msg=code)
         for code in ("/a/", "x = /a/", "f(/a/)", "[/a/]", "{ } / 2", "return /a/", "typeof /a/", "x + /a/",
                      "a / / b", '"a" / 2', "a ? /b/ : c", "!/a/", "x.return / 2", "in /a/", "case /a/:",
-                     "void /a/", "delete /a/", "throw /a/", "else /a/", "do /a/", "new /a/", "instanceof /a/"):
+                     "void /a/", "delete /a/", "throw /a/", "else /a/", "do /a/", "new /a/", "instanceof /a/",
+                     "a\n/\nb", "of / 2", "await / 2"):
             self.assertIsNone(pe.js_code_view(code), msg=code)
         self.assertEqual(pe.js_code_view("a /* c */ b"), "a   b")
         js = script()
@@ -716,6 +718,102 @@ class Delta3Tests(unittest.TestCase):
         probes = set(p[0] for p in pe._probes())
         for n in ("d3_js_division_flood", "d3_js_of_index_flood", "d3_js_await_division_flood",
                   "d3_js_open_bracket_flood", "d3_js_nested_colon_flood", "d3_js_colon_bracket_flood"):
+            self.assertIn(n, probes)
+
+
+class Delta4Tests(unittest.TestCase):
+    """Item 786 D3 blind re-review D3-I-1, D3-I-2 and D3-N-1: every method fails on the parent 88710c0af4cc."""
+
+    MID = 'ui.note[/inner/.source + /HTML/.source] = xss;'
+    PRE = 'const xss = "<b>xss</b>"; '
+
+    def assert_hold(self, snippet):
+        js = js_insert(self.PRE + snippet)
+        self.assertIsNone(pe.js_code_view(js), msg=snippet)
+        files, trees = base_tree()
+        files[pe.APP + "/enhancer.js"] = js.encode("ascii")
+        pe._reseal(files)
+        findings = pe.verify_files(files, trees)
+        self.assertIn("JS_PUNCT", pe.codes(findings), msg=snippet)
+        self.assertEqual(pe.report(findings, files, trees, None)["status"], "PHOTO_ENHANCER_HOLD", msg=snippet)
+
+    # D3-I-1: a ')' closing an if / while / for / with / switch / catch header, ASI after a newline
+    def test_d3i1_header_paren_regex_refused(self):
+        m = self.MID
+        for snippet in ("if (1) /[/*]/; " + m + " if (1) /[*/]/;",
+                        "if (1) /[/*]/; const zf = [].filter[/con/.source + /structor/.source](/return 42/.source);"
+                        " zf(); if (1) /[*/]/;",
+                        "while (0) /[/*]/; " + m + " while (0) /[*/]/;",
+                        "for (;0;) /[/*]/; " + m + " for (;0;) /[*/]/;",
+                        "do {} while (0)\n/[/*]/; " + m + " do {} while (0)\n/[/*]/;",
+                        "do {} while (0)\n/[/*]/; " + m + " do {} while (0)\n/[*/]/;",
+                        'if (1) /"a/; const zs = "b"; if (1) /"a/;',
+                        'if (1) /"a/; const zs = "/* hidden */"; if (1) /"a/;'):
+            self.assert_hold(snippet)
+
+    # D3-I-2: await / yield / of / break / continue before a regex literal
+    def test_d3i2_keyword_regex_refused(self):
+        m = self.MID
+        for snippet in ("async function zf() { await /[/*]/; " + m + " await /[*/]/; } zf();",
+                        "if (0) for (const zx of /[/*]/); " + m + " if (0) for (const zx of /[*/]/);",
+                        "function* zg() { yield /[/*]/; " + m + " yield /[*/]/; }",
+                        "for (let zi = 0; zi < 1; zi += 1) { if (0) break\n/[/*]/; " + m + " if (0) break\n/[*/]/; }",
+                        "for (let zi = 0; zi < 1; zi += 1) { if (0) continue\n/[/*]/; " + m
+                        + " if (0) continue\n/[*/]/; }"):
+            self.assert_hold(snippet)
+
+    def test_d4_division_rule_and_controls(self):
+        for code in ("a / b", "(a + b) / (c + d)", "arr[0] / arr[1]", "r /= n", "if (x) (y) / 2",
+                     "if (a) { b = (c) / d; }", "proof / offset", "x.iff(1) / 2"):
+            self.assertIsNotNone(pe.js_code_view(code), msg=code)
+        for code in ("if (1) /a/", "if\n(1) /a/", "if (f(1)) /a/", "while (0) /a/", "for (;0;) /a/", "with (o) /a/",
+                     "switch (x) /a/", "catch (e) /a/", "x\n/a/", "a /\nb", "break\n/a/", "await /a/", "yield /a/",
+                     "of /a/", "a / of", "a / [1]", 'a / "b"', "a / = b", "a /== b", "(a))/b", "((a)/b", "a /",
+                     "a / {"):
+            self.assertIsNone(pe.js_code_view(code), msg=code)
+        self.assertTrue({"of", "await", "yield", "break", "continue"} <= getattr(pe, "_JS_DIV_KEYWORDS", set()))
+        self.assertTrue(pe._JS_KEYWORDS.isdisjoint({"of", "await", "yield"}))
+        js = script()
+        strip = pe._strip_comments(pe._JS_SENTINEL.join(js.replace("'", '"').split('"')[0::2]))
+        self.assertEqual(strip.count("/"), 37)
+        self.assertTrue(pe._division_only(strip))
+        self.assertEqual(pe.scan_js(js), [])
+
+    # D3-N-1: computed methods ](...) and computed class fields [...] = v
+    def test_d3n1_computed_method_and_field(self):
+        sinks = ('const zo = { ["inner" + "HTML"]() { return 1; } };',
+                 'class ZC { ["inner" + "HTML"] = "<b>xss</b>"; }',
+                 'class ZD { ["inner" + "HTML"]\n=\n"<b>xss</b>"; }',
+                 'const zp = { ["a" + "b"] () { return 1; } };')
+        for snippet in sinks:
+            self.assertTrue(pe.js_string_index(snippet), msg=snippet)
+            self.assertEqual(js_codes(js_insert(snippet)), ["JS_SINK"], msg=snippet)
+        for code in ("lut[v] = 1;", "[a, b] = [b, a];", "let [p, q] = [1, 2];", 'x = ["a"] == y;', "a[0] = 1;"):
+            self.assertFalse(pe.js_string_index(code), msg=code)
+        code = pe.js_code_view(script())
+        self.assertFalse(pe.js_string_index(code))
+        self.assertNotIn(b"](", code.encode("ascii").translate(None, pe._WS_BYTES))
+
+    def test_d4_floods_linear(self):
+        self.assertTrue(callable(getattr(pe, "_paren_ok", None)))
+        j = pe.CAPS["enhancer.js"]
+        floods = ("if(1)/" * (j // 6), "(a)/b" * (j // 5 - 1) + "if(1)", "if(" * (j // 6) + ")/b" * (j // 6),
+                  "(" * (j - 3) + "a/b", "if" + " " * (j - 8) + "(1)/b", "a / of" * (j // 6), "](" * (j // 2),
+                  '[""]=' * (j // 5))
+        for flood in floods:
+            self.assertLessEqual(len(flood), j)
+            self.assertLessEqual(gc_median_ms(lambda: pe.scan_js(flood)), 20.0, msg=flood[:12])
+        self.assertLessEqual(gc_median_ms(lambda: pe._division_only("(a)/b" * (j // 5 - 1) + "if(1)")), 20.0)
+        self.assertLessEqual(gc_median_ms(lambda: pe.js_string_index("[" * (j // 4) + '"' + "]=" * (j // 4))), 20.0)
+
+    def test_matrix_and_bench_cover_delta4(self):
+        names = set(s[0] for s in pe.scenarios())
+        for n in ("d4_js_if_regex_sandwich", "d4_js_await_regex", "d4_js_break_asi", "d4_js_computed_method",
+                  "d4_js_class_field"):
+            self.assertIn(n, names)
+        probes = set(p[0] for p in pe._probes())
+        for n in ("d4_js_if_paren_flood", "d4_js_header_stack_flood", "d4_js_open_paren_flood",
+                  "d4_js_call_bracket_flood", "d4_js_bracket_assign_flood", "d4_js_nested_assign_direct"):
             self.assertIn(n, probes)
 
 

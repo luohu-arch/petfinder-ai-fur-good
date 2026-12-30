@@ -24,6 +24,7 @@ Commands (exit 0 GO, 1 HOLD with a JSON report on stdout, 2 refused: stdout empt
 There is no --help.
 """
 
+import bisect
 import csv
 import gc
 import hashlib
@@ -443,26 +444,81 @@ def _strip_comments(text):
     return "".join(parts)
 
 
-# Division check map: identifier characters stay, ')' and ']' become ')', '/' stays, whitespace becomes ' ', every
-# other byte (operators, '}', the string sentinel, '?' from non-ASCII) becomes '#'.
-_SLASH_BYTES = bytes(c if (48 <= c < 58 or 65 <= c < 91 or 97 <= c < 123 or c in (36, 47, 95))
-                     else 41 if c in (41, 93) else 32 if c in (9, 10, 12, 13, 32) else 35 for c in range(256))
+def _byte_map(keep, space=b"", other=b"#"):
+    """A 256-byte translate table: bytes in keep map to themselves, bytes in space to ' ', the rest to other."""
+    return bytes(c if c in keep else 32 if c in space else other[0] for c in range(256))
+
+
+_IDENT_B = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_"
+_HWS_B = b" \t"
+_ALL_WS_B = b" \t\n\f\r"
+# Slash pass: identifier bytes, '(', ')', ']', '/' and '=' stay, space and tab become ' ', everything else (newline,
+# operators, braces, the string sentinel, '?' from non-ASCII) becomes '#'.
+_DIV_MAP = _byte_map(_IDENT_B + b"()]/=", _HWS_B)
+# Operand classes: on the left of '/' identifier bytes, ')' and ']' are fine; on the right identifier bytes and '('.
+_LEFT_MAP = bytes(47 if c == 47 else 97 if c in _IDENT_B + b")]" else 35 for c in range(256))
+_RIGHT_MAP = bytes(47 if c == 47 else 97 if c in _IDENT_B + b"(" else 35 for c in range(256))
+_WORD_MAP = _byte_map(_IDENT_B + b"/", b"", b" ")
+# Paren pass: identifier bytes, '(', ')' and '/' stay, all whitespace becomes ' ', everything else '#'.
+_PAREN_MAP = _byte_map(_IDENT_B + b"()/", _ALL_WS_B)
+_PAREN_EVENTS = bytes(c for c in range(256) if c not in b"()!^")
+_PAREN_ONLY = bytes(c for c in range(256) if c not in b"()")
+
+
+def _paren_ok(b, headers):
+    """Paren stack over b (bytes; '(' / '^' open, ')' / '!' close). False when unbalanced, or when headers is true and
+    a '!' (a ')' followed, whitespace skipped, by '/') closes a '^' (a header open)."""
+    stack = []
+    for c in b.translate(None, _PAREN_EVENTS if headers else _PAREN_ONLY):
+        if c == 40 or c == 94:
+            stack.append(c == 94)
+        elif not stack:
+            return False
+        elif stack.pop() and c == 33:
+            return False
+    return not stack
 
 
 def _division_only(code):
     """True when every '/' in code (comments removed, each string literal replaced by the sentinel) is binary
-    division: the nearest preceding non-whitespace character is ')' or ']', or an identifier/number character whose
-    whole preceding word is not a keyword in _JS_KEYWORDS. Anything else (operator, '(', '=', ',', '{', '}', '/',
-    a string, start of text, return/typeof/...) could open a regex literal, so it is refused. Linear: one C-level
-    translate and split, then one rstrip per '/' over disjoint pieces."""
-    t = code.encode("ascii", "replace").translate(_SLASH_BYTES).decode("ascii")
-    if "/" not in t:
+    division. For each '/':
+    left operand -- only spaces and tabs are skipped (a newline before the '/' is refused, so ASI cases such as
+    break, continue, do {} while (0) or x followed by a newline and /r/ are all refused); the character found must be
+    ']', a ')' that does not close a statement header paren, or an identifier/number character whose whole word is
+    not in _JS_DIV_KEYWORDS. right operand -- after an optional '=' (for '/='), only spaces and tabs are skipped; the
+    next character must be an identifier/number character or '(' and, for a word, the word must not be in
+    _JS_DIV_KEYWORDS. Anything else (operator, '[', '{', '}', a string, a newline, start or end of text) is refused.
+    Parens: when code holds a '/', one linear stack pass over the '(' and ')' positions refuses unbalanced parens;
+    when a header keyword (_PAREN_HEADER_KEYWORDS: if, while, for, with, switch, catch) is a word of code, each '('
+    whose preceding word (any whitespace skipped) is a header keyword is marked as a header open, each ')' whose next
+    non-whitespace character is '/' is marked, and a marked ')' that closes a header open is refused. Linear: C-level
+    translate, split, strip, join, replace and substring tests, plus one Python loop over the paren bytes only."""
+    if "/" not in code:
         return True
-    tails = [p.rstrip(" ") for p in t.split("/")[:-1]]
-    if "#" in "".join([x[-1:] or "#" for x in tails]):
+    b = code.encode("ascii", "replace")
+    t = b.translate(_DIV_MAP).replace(b"/=", b"/")
+    pieces = t.split(b"/")
+    left = b"/".join([x.rstrip(b" ") for x in pieces[:-1]]) + b"/"
+    right = b"/" + b"/".join([x.lstrip(b" ") for x in pieces[1:]])
+    lm = b"#" + left.translate(_LEFT_MAP)
+    rm = right.translate(_RIGHT_MAP) + b"#"
+    if b"#/" in lm or b"//" in lm or b"/#" in rm or b"//" in rm:
         return False
-    words = [x.replace(")", " ").replace("#", " ").rsplit(" ", 1)[-1] for x in tails if x[-1] != ")"]
-    return _JS_KEYWORDS.isdisjoint(words)
+    lw = b" " + left.translate(_WORD_MAP).replace(b"/", b"/ ")
+    rw = right.translate(_WORD_MAP).replace(b"/", b" /") + b" "
+    for kw in _JS_DIV_KEYWORDS_B:
+        if b" " + kw + b"/" in lw or b"/" + kw + b" " in rw:
+            return False
+    s = b.translate(_PAREN_MAP)
+    if _PAREN_HEADER_KEYWORDS_B.isdisjoint(s.translate(_WORD_MAP).replace(b"/", b" ").split()):
+        return _paren_ok(s, False)
+    s = b")".join([x.lstrip(b" ") for x in s.split(b")")]).replace(b")/", b"!/")
+    s = b" " + b"(".join([x.rstrip(b" ") for x in s.split(b"(")])
+    for ch in (b"(", b")", b"!", b"/", b"#"):
+        s = s.replace(ch, ch + b" ")
+    for kw in _PAREN_HEADER_KEYWORDS_B:
+        s = s.replace(b" " + kw + b"(", b" " + kw + b"^")
+    return _paren_ok(s, True)
 
 
 def js_code_view(text):
@@ -509,6 +565,17 @@ _IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01
 # yield are left out because a strict-mode non-async script may bind of and await (of[...] is then an index).
 _JS_KEYWORDS = frozenset(("return", "typeof", "in", "case", "void", "delete", "throw", "else", "do", "new",
                           "instanceof"))
+# A '/' after (or before) one of these words is refused by _division_only: it may open a regex literal (await /r/,
+# yield /r/, for (x of /r/)) or the word is a statement keyword. Wider than _JS_KEYWORDS, which stays the
+# index-bracket set (of[...] and await[...] are still index brackets there).
+_JS_DIV_KEYWORDS = _JS_KEYWORDS | frozenset((
+    "of", "await", "yield", "break", "continue", "default", "export", "import", "async", "class", "const",
+    "debugger", "enum", "extends", "finally", "function", "let", "static", "super", "switch", "try", "var", "while",
+    "with", "if", "for", "catch"))
+# A ')' closing the paren of one of these headers ends a statement head: a '/' after it opens a regex literal.
+_PAREN_HEADER_KEYWORDS = frozenset(("if", "while", "for", "with", "switch", "catch"))
+_JS_DIV_KEYWORDS_B = tuple(sorted(w.encode("ascii") for w in _JS_DIV_KEYWORDS))
+_PAREN_HEADER_KEYWORDS_B = frozenset(w.encode("ascii") for w in _PAREN_HEADER_KEYWORDS)
 _WS_BYTES = b" \t\n\f\r"
 
 
@@ -540,31 +607,48 @@ def js_string_index(code):
     x[("a" + "b")], x[0 || "k"], x[1 ? "k" : "j"], x[["k"][0]], x[/k/.source], f(){}["k"] and ""["k"] alike.
     Unbalanced brackets are also True, and so is any ']' whose next non-whitespace character is ':' (a computed
     object key { [k]: v }, refused whatever k is; a ternary a ? b[0] : c is refused too, and so is ']:' inside a
-    string literal -- fail closed). Indirect variable keys (const k = ...; x[k]) are an explicit static-analysis
-    boundary. The ']:' test is one C-level whitespace delete and substring find; then one pass over the bracket
-    positions only (C-level filter); each outermost index region is then searched once for a quote or slash, so it
-    stays linear."""
+    string literal -- fail closed). Any ']' whose next non-whitespace character is '(' is True as well (a computed
+    method { ["k"]() {} }; a call on an indexed value such as a[0](x) is refused too -- fail closed). A non-index
+    bracket [...] that holds a quote or slash and whose next non-whitespace character is a single '=' (not '==') is
+    True (a computed class field class C { ["k"] = v }); lut[v] = ... and [a, b] = [b, a] stay clean. Indirect
+    variable keys (const k = ...; x[k]) are an explicit static-analysis boundary. The ']:' and '](' tests are one
+    C-level whitespace delete and two substring finds; then one pass over the bracket positions only (C-level
+    filter); each outermost index region is then searched once for a quote or slash, and the '[...] =' test uses a
+    bisect over the quote and slash positions (built once, on first need), so it stays linear (n log n at most)."""
     if type(code) is not str:
         raise Refusal("js_string_index needs a str")
-    if b"]:" in code.encode("ascii", "replace").translate(None, _WS_BYTES):
+    squeezed = code.encode("ascii", "replace").translate(None, _WS_BYTES)
+    if b"]:" in squeezed or b"](" in squeezed:
         return True
-    stack, open_index, start = [], 0, -1
-    for p in itertools.compress(range(len(code)), map(_BRACKETS.__contains__, code)):
+    bad = None
+    stack, open_index, start, n = [], 0, -1, len(code)
+    for p in itertools.compress(range(n), map(_BRACKETS.__contains__, code)):
         if code[p] == "[":
             is_index = _is_index_bracket(code, p)
             if is_index and not open_index:
                 start = p
-            stack.append(is_index)
+            stack.append(p if not is_index else -1)
             open_index += is_index
         else:
             if not stack:
                 return True
-            open_index -= stack.pop()
-            if not open_index and start >= 0:
-                region = code[start:p]
-                if any(q in region for q in _INDEX_BAD):
-                    return True
-                start = -1
+            opened = stack.pop()
+            if opened < 0:
+                open_index -= 1
+                if not open_index:  # an outermost index bracket closed (start >= 0 here)
+                    region = code[start:p]
+                    if any(q in region for q in _INDEX_BAD):
+                        return True
+                    start = -1
+                continue
+            k = p + 1
+            while k < n and code[k] in _WS:
+                k += 1
+            if k < n and code[k] == "=" and code[k + 1:k + 2] != "=":
+                if bad is None:
+                    bad = [q for q in itertools.compress(range(n), map(_INDEX_BAD.__contains__, code))]
+                if bisect.bisect_left(bad, opened) < bisect.bisect_left(bad, p):
+                    return True  # [<quote or slash>] = ...: computed class field or destructuring key
     return bool(stack)
 
 
@@ -1396,6 +1480,15 @@ def scenarios():
         ("d3_js_function_ctor", _js(b'const f = function () {}["con" + "structor"]("return 42"); f();'),
          ["JS_SINK"], False),
         ("d3_js_object_assign", _js(b"Object.assign(ui.note, { a: 1 });"), ["JS_SINK"], False),
+        ("d4_js_if_regex_sandwich", _js(b'if (1) /[/*]/; ui.note[/inner/.source + /HTML/.source] = "<b>x</b>";'
+                                        b" if (1) /[*/]/;"), ["JS_FEATURE", "JS_PUNCT"], False),
+        ("d4_js_await_regex", _js(b"async function zf() { await /[/*]/; ui.note[/inner/.source + /HTML/.source] ="
+                                  b' "<b>x</b>"; await /[*/]/; } zf();'), ["JS_FEATURE", "JS_PUNCT"], False),
+        ("d4_js_break_asi", _js(b"for (let zi = 0; zi < 1; zi += 1) { if (0) break\n/[/*]/; ui.note[/inner/.source"
+                                b' + /HTML/.source] = "<b>x</b>"; if (0) break\n/[*/]/; }'), ["JS_FEATURE", "JS_PUNCT"],
+         False),
+        ("d4_js_computed_method", _js(b'const zo = { ["inner" + "HTML"]() { return 1; } };'), ["JS_SINK"], False),
+        ("d4_js_class_field", _js(b'class ZC { ["inner" + "HTML"] = "<b>x</b>"; }'), ["JS_SINK"], False),
     ]
 
 
@@ -1485,6 +1578,7 @@ def _probes():
         ("d3_js_regex_flood", lambda: "=/a/" * (j // 4), scan_js),
         ("d3_js_keyword_slash_flood", lambda: "return /" * (j // 8), scan_js),
         ("d3_js_of_index_flood", lambda: "of[0]" * (j // 5), scan_js),
+        # await before '/' is refused since Delta-4 (D3-I-1: await /r/ is a regex); the flood stays a timing probe.
         ("d3_js_await_division_flood", lambda: "await/" * (j // 6), scan_js),
         ("d3_js_open_bracket_flood", lambda: "[" * j, scan_js),
         ("d3_js_nested_colon_flood", lambda: "a" + "[" * (j // 2 - 2) + "]" * (j // 2 - 2) + ":", scan_js),
@@ -1492,6 +1586,19 @@ def _probes():
         ("d3_js_close_brace_index", lambda: "}[0]" * (j // 4), scan_js),
         ("d3_js_index_direct", lambda: "a[" * (j // 4) + "]" * (j // 4), js_string_index),
         ("d3_js_division_direct", lambda: "a /" * (j // 3), _division_only),
+        # Delta-4 probes (64 KiB each)
+        ("d4_js_if_paren_flood", lambda: "if(1)/" * (j // 6), scan_js),
+        ("d4_js_header_stack_flood", lambda: "(a)/b" * (j // 5 - 1) + "if(1)", scan_js),
+        ("d4_js_header_stack_direct", lambda: "(a)/b" * (j // 5 - 1) + "if(1)", _division_only),
+        ("d4_js_nested_header_flood", lambda: "if(" * (j // 6) + ")/b" * (j // 6), scan_js),
+        ("d4_js_open_paren_flood", lambda: "(" * (j - 3) + "a/b", scan_js),
+        ("d4_js_spaced_header_flood", lambda: "if" + " " * (j - 8) + "(1)/b", scan_js),
+        ("d4_js_div_keyword_flood", lambda: "a / of" * (j // 6), scan_js),
+        ("d4_js_call_bracket_flood", lambda: "](" * (j // 2), scan_js),
+        ("d4_js_call_bracket_direct", lambda: "a[0] (" * (j // 6), js_string_index),
+        ("d4_js_bracket_assign_flood", lambda: '[""]=' * (j // 5), scan_js),
+        ("d4_js_bracket_assign_direct", lambda: '[""] = ' * (j // 7), js_string_index),
+        ("d4_js_nested_assign_direct", lambda: "[" * (j // 4) + '"' + "]=" * (j // 4), js_string_index),
     ]
 
 
