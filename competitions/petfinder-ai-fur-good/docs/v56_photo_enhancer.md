@@ -77,6 +77,34 @@ weakening, encoded at-signs, commercial words, train IDs, MANIFEST tampering, fr
 to be caught with its exact finding codes. `redos-bench` times every scanner on adversarial inputs at its size cap
 (median of three runs, GC on and off) against a 20 ms limit.
 
+## Delta-1 verifier hardening (Item 786 R0 review)
+
+Only the verifier, its tests and this note changed; the four page files are frozen byte for byte.
+
+- I-1 HTML structure: exactly one `head` directly inside `html`, closed before exactly one `body`; every `meta`,
+  `link`, `title` and `script` must sit directly in `head` (not in `body`, `noscript` or `title`); the CSP meta
+  must come before the stylesheet link and the script; the title text may hold no markup. New code `HTML_HEAD`.
+- I-2 MANIFEST JSON: the bracket-depth pre-scan now tracks string and escape state and refuses a closing bracket
+  below depth 0, and the parsed tree depth is checked again (iteratively). `cap` must be an `int` in
+  `(0, OWN_CAP]` (a `bool` is refused).
+- I-3 JavaScript: more banned names (`defaultView`, `ownerDocument`, `setHTMLUnsafe`, `parseHTMLUnsafe`,
+  `crypto`, `BroadcastChannel`, `MessageChannel`, `Request`, `Response`, `Headers`, `FontFace`, `Audio`,
+  `Navigation`, `HTMLElement`, `Element`, `Node`, `Document`). Required features and `"use strict";` are now
+  looked for in a code-only view with block and line comments removed (an unclosed block comment is refused),
+  while sinks, URLs, encoded at-signs, commercial words and train IDs are still searched in the full text. A
+  computed member access with a string literal (an identifier, `)`, `]` or `.` followed by `[` and a quote,
+  whitespace ignored) is refused as `JS_SINK`.
+- N-1 at-sign forms: a CSS escape is read as at most six hex digits with leading zeros kept, so a six-digit
+  escape followed by a hex letter is caught; the eight-digit Python escape, the zero-padded octal escape and
+  the bracketed word with spaces or newlines inside the brackets are caught too.
+- N-2 direct API: `verify_files(files, trees, ids=None)` has no unused flag and refuses an own file over
+  `OWN_CAP` (no silent truncation); `ids_ok` refuses a negative count and more than 16 ID lengths;
+  `scan_html` refuses `src` on a link, needs a set of present paths and returns one finding, without
+  parsing, for text over the 16 KiB `index.html` cap.
+
+`simulate-matrix` gained 19 Delta-1 scenarios (72 in total) and `redos-bench` 13 Delta-1 probes (37 in total,
+still 20 ms per probe with GC on and off).
+
 ## Holds and identity
 
 Holds are unchanged: `MP4_HOLD_PENDING_KOKORO` (the only demo video stays the v5.2.2 baseline) and

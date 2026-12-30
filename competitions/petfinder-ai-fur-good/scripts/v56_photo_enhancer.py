@@ -124,7 +124,9 @@ JS_BANNED = frozenset((
     "setTimeout", "setInterval", "atob", "btoa", "fromCharCode", "fromCodePoint", "unescape", "escape",
     "decodeURI", "decodeURIComponent", "window", "globalThis", "self", "top", "parent", "frames", "Reflect",
     "Proxy", "constructor", "prototype", "__proto__", "navigator", "RTCPeerConnection", "Image", "debugger",
-    "XMLSerializer", "WebAssembly"))
+    "XMLSerializer", "WebAssembly", "defaultView", "ownerDocument", "setHTMLUnsafe", "parseHTMLUnsafe", "crypto",
+    "BroadcastChannel", "MessageChannel", "Request", "Response", "Headers", "FontFace", "Audio", "Navigation",
+    "HTMLElement", "Element", "Node", "Document"))
 JS_URL_TOKENS = ("//", "http", "www.", "data:", "blob:", "javascript", "vbscript", "mailto:", "ftp:", "wss:", "ws:",
                  "cdn", "googleapis", "unpkg", "jsdelivr", "cloudflare")
 JS_FORBIDDEN = ("\\", "`", "${") + JS_URL_TOKENS
@@ -154,9 +156,11 @@ _HEXD = "0123456789abcdef"
 AT_PATTERNS = (
     (_AMP + "64", _DEC), (_AMP + "x40", _HEXD), ("%" + "40", ""), ("%" + "2540", ""), ("\\" + "x40", ""),
     ("\\" + "u{40}", ""), ("\\" + "40", _HEXD), ("&" + "commat", ""), ("[" + "at]", ""), ("(" + "at)", ""),
-    ("{" + "at}", ""),
+    ("{" + "at}", ""), ("\\" + "100", ""),
 )
-AT_RAW = (AT_SIGN, "\\" + "u0040", "\\" + "100", chr(0xFF20), chr(0xFE6B))
+AT_RAW = (AT_SIGN, "\\" + "u0040", "\\" + "100", chr(0xFF20), chr(0xFE6B), "\\" + "u00000040")
+# Bracketed word forms also searched in a whitespace-free view (spaced brackets).
+AT_SPACED = ("[" + "at]", "(" + "at)", "{" + "at}")
 MAX_ID_CANDIDATES = 1024
 MAX_ID_LENGTHS = 16
 MAX_ID_LEN = 64
@@ -217,10 +221,56 @@ def _int(s):
     return int(s)
 
 
+def _json_scan_depth(data):
+    """Max bracket depth outside JSON string literals (string and backslash-escape state tracked). A closing bracket
+    below depth 0 or an unterminated string raises ValueError."""
+    depth = top = 0
+    in_str = esc = False
+    for c in data:
+        if in_str:
+            if esc:
+                esc = False
+            elif c == 92:
+                esc = True
+            elif c == 34:
+                in_str = False
+        elif c == 34:
+            in_str = True
+        elif c == 91 or c == 123:
+            depth += 1
+            if depth > top:
+                top = depth
+        elif c == 93 or c == 125:
+            depth -= 1
+            if depth < 0:
+                raise ValueError("unbalanced brackets")
+    if in_str:
+        raise ValueError("unterminated string")
+    return top
+
+
+def _tree_depth(obj):
+    """Nesting depth of a parsed JSON value (iterative; a scalar is 0, [] or {} is 1)."""
+    top, todo = 0, [(obj, 0)]
+    while todo:
+        v, d = todo.pop()
+        if type(v) is dict:
+            v = list(v.values())
+        if type(v) is list:
+            d += 1
+            if d > top:
+                top = d
+            todo.extend((x, d) for x in v)
+    return top
+
+
 def strict_json(data, cap=CAPS[MANIFEST]):
-    """Parse ASCII JSON bytes fail-closed: size cap, bracket depth and node caps (counted over the raw bytes, so a
-    bracket inside a string also counts: conservative), duplicate keys, NaN/Infinity, any float (1e309 included)
-    and integers over JSON_MAX_INT_DIGITS digits raise ValueError."""
+    """Parse ASCII JSON bytes fail-closed: cap must be an int in (0, OWN_CAP]; size cap; node cap (counted over the
+    raw bytes, so punctuation inside a string also counts: conservative); bracket depth both in a string-aware
+    pre-scan (a bracket below depth 0 is refused) and again on the parsed tree; duplicate keys, NaN/Infinity, any
+    float (1e309 included) and integers over JSON_MAX_INT_DIGITS digits raise ValueError."""
+    if type(cap) is not int or not 0 < cap <= OWN_CAP:
+        raise ValueError("cap must be an int in (0, OWN_CAP]")
     if type(data) is not bytes:
         raise ValueError("bytes required")
     if len(data) > cap:
@@ -230,13 +280,13 @@ def strict_json(data, cap=CAPS[MANIFEST]):
     opens = data.count(b"[") + data.count(b"{")
     if opens + data.count(b":") + data.count(b",") > JSON_MAX_NODES:
         raise ValueError("too many nodes")
-    depth = 0
-    for c in data.translate(None, bytes(c for c in range(256) if c not in b"[]{}")):
-        depth += 1 if c in b"[{" else -1
-        if depth > JSON_MAX_DEPTH:
-            raise ValueError("too deep")
-    return json.loads(data.decode("ascii"), object_pairs_hook=_pairs, parse_constant=_bad_const,
-                      parse_float=_bad_float, parse_int=_int)
+    if _json_scan_depth(data) > JSON_MAX_DEPTH:
+        raise ValueError("too deep")
+    obj = json.loads(data.decode("ascii"), object_pairs_hook=_pairs, parse_constant=_bad_const,
+                     parse_float=_bad_float, parse_int=_int)
+    if _tree_depth(obj) > JSON_MAX_DEPTH:
+        raise ValueError("too deep")
+    return obj
 
 
 def manifest_obj(files):
@@ -325,7 +375,24 @@ def at_sign_hits(text):
         n = view.count(pat)
         if n and n > sum(view.count(pat + c) for c in stop):
             hits.append(pat)
+    if _css_hex6_hit(low, view):
+        hits.append("css-hex6")
+    nows = "".join(low.split())
+    hits.extend("spaced " + p for p in AT_SPACED if p in nows and p not in low)
     return hits
+
+
+def _css_hex6_hit(low, view):
+    """CSS Syntax Level 3 escape: a backslash and at most 6 hex digits; true when those digits (leading zeros
+    included, so a 6-digit escape followed by a hex letter counts) are the at-sign code point. Only runs when the
+    zero-dropped view holds a backslash-40 followed by a hex digit; every step is a C-level map."""
+    pre = "\\" + "40"
+    if not any(pre + c in view for c in _HEXD):
+        return False
+    heads = map(str.__getitem__, low.split("\\")[1:], itertools.repeat(slice(0, 6)))
+    stripped = list(map(str.lstrip, heads, itertools.repeat("0")))
+    rems = map(str.lstrip, stripped, itertools.repeat(_HEXD))
+    return any(map(str.__eq__, stripped, map("40".__add__, rems)))
 
 
 def words(text):
@@ -346,6 +413,49 @@ def js_identifiers(text):
     return frozenset(text.encode("ascii", "replace").translate(_JS_ID_BYTES).decode("ascii").split())
 
 
+def js_code_view(text):
+    """text with every block comment and line comment removed (a space left in place of each). Returns None for an
+    unclosed block comment. Not string-aware: a comment opener inside a string is cut too (fail closed, since the
+    full text is still scanned for URLs and sinks). Linear: each opener position is searched for once."""
+    parts, i, n = [], 0, len(text)
+    nb, nl = text.find("/*"), text.find("//")
+    while i < n:
+        if 0 <= nb < i:
+            nb = text.find("/*", i)
+        if 0 <= nl < i:
+            nl = text.find("//", i)
+        if nb < 0 and nl < 0:
+            parts.append(text[i:])
+            break
+        if nl < 0 or 0 <= nb < nl:
+            end = text.find("*/", nb + 2)
+            if end < 0:
+                return None
+            parts.append(text[i:nb])
+            i = end + 2
+        else:
+            end = text.find("\n", nl + 2)
+            parts.append(text[i:nl])
+            i = n if end < 0 else end
+        parts.append(" ")
+    return "".join(parts)
+
+
+_BRACKET_PREV = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$_)].")
+
+
+def js_string_index(code):
+    """True when code (comments already removed) indexes something with a string literal: an identifier, ')', ']'
+    or '.' followed by '[' and a quote, whitespace ignored (computed member access such as x["key"])."""
+    compact = "".join(code.split())
+    for q in ('["', "['"):
+        segs = compact.split(q)[:-1]
+        last = map(str.__getitem__, segs, itertools.repeat(slice(-1, None)))
+        if any(map(_BRACKET_PREV.__contains__, last)):
+            return True
+    return False
+
+
 def scan_js(text):
     out = []
     rel = APP + "/enhancer.js"
@@ -355,11 +465,17 @@ def scan_js(text):
     for tok in JS_FORBIDDEN:
         if tok in low:
             out.append(_f("JS_URL" if tok in JS_URL_TOKENS else "JS_PUNCT", rel, tok))
-    ids = js_identifiers(text)
+    code = js_code_view(text)
+    if code is None:
+        out.append(_f("JS_PUNCT", rel, "unclosed block comment"))
+        code = ""
+    elif js_string_index(code):
+        out.append(_f("JS_SINK", rel, "computed string index"))
+    ids = js_identifiers(code)
     for need in JS_REQUIRED:
         if need not in ids:
             out.append(_f("JS_FEATURE", rel, need))
-    if not text.startswith("/*") or '"use strict";' not in text:
+    if not text.startswith("/*") or '"use strict";' not in code:
         out.append(_f("JS_FEATURE", rel, "header or use strict"))
     return out
 
@@ -419,6 +535,10 @@ def _parse_attrs(s, i, end, add):
 def scan_html(text, present):
     """present: set of competition-relative paths that exist (for link resolution)."""
     rel = APP + "/index.html"
+    if type(present) not in (set, frozenset):
+        raise Refusal("scan_html needs a set of present paths")
+    if type(text) is not str or len(text) > CAPS["index.html"]:
+        return [_f("HTML_TAG", rel, "not a str or over the index.html size cap")]
     out = []
 
     def add(code, detail):
@@ -433,6 +553,10 @@ def scan_html(text, present):
     if "<!--" in text:
         add("HTML_TAG", "comment")
     scripts, sheets, metas, stack = [], [], [], []
+    heads = bodies = 0
+    csp_at, first_res = -1, -1  # element index of the CSP meta and of the first link or script
+    count = 0
+    tclose = -2  # cached position of the next </title> (-1: none left, -2: not searched yet)
     i = text.find(">") + 1 if text.startswith("<!DOCTYPE") else 0
     n = len(text)
     while True:
@@ -474,6 +598,7 @@ def scan_html(text, present):
             continue
         attrs = _parse_attrs(body, j, len(body), add)
         amap = dict(attrs)
+        count += 1
         for an, av in attrs:
             if an.startswith("on"):
                 add("HTML_HANDLER", an)
@@ -481,25 +606,58 @@ def scan_html(text, present):
                 add("HTML_STYLE", an)
             elif an not in HTML_ATTRS:
                 add("HTML_ATTR", "attribute " + an)
+        if name == "html" and stack:
+            add("HTML_HEAD", "nested html")
+        elif name == "head":
+            heads += 1
+            if stack != ["html"] or heads != 1 or bodies:
+                add("HTML_HEAD", "exactly one head, directly in html, before body")
+        elif name == "body":
+            bodies += 1
+            if stack != ["html"] or heads != 1 or bodies != 1:
+                add("HTML_HEAD", "exactly one body, directly in html, after the closed head")
+        elif name in ("meta", "link", "title", "script") and stack != ["html", "head"]:
+            add("HTML_HEAD", name + " outside head")
         if name == "script":
             scripts.append(tuple(sorted(attrs, key=str)))
-            close = text.find("</script>", i)
-            if close != i:
+            if not text.startswith("</script>", i):
                 add("HTML_SCRIPT", "inline script body")
+            if first_res < 0:
+                first_res = count
         elif name == "link":
             sheets.append(tuple(sorted(attrs, key=str)))
+            if first_res < 0:
+                first_res = count
         elif name == "meta":
             metas.append(tuple(sorted(attrs, key=str)))
+            if amap.get("http-equiv") == "Content-Security-Policy" and csp_at < 0:
+                csp_at = count
+        elif name == "title":
+            if -1 != tclose < i:  # search each region once (a title flood stays linear)
+                tclose = text.find("</title>", i)
+            close = tclose
+            if close < 0:
+                add("HTML_HEAD", "unterminated title")
+            else:
+                if "<" in text[i:close]:
+                    add("HTML_HEAD", "markup inside title")
+                i = close
         elif name == "a":
             target = LINKS.get(amap.get("href") or "")
             if target is None or target[0] + "/" + target[1] not in present:
                 add("HTML_HREF", _safe((amap.get("href") or "")[:60]))
+            if "src" in amap:
+                add("HTML_ATTR", "src on a")
         elif "href" in amap or "src" in amap:
             add("HTML_ATTR", "href/src on " + name)
         if name not in VOID_TAGS:
             stack.append(name)
     if stack:
         add("HTML_TAG", "unclosed " + _safe(stack[-1]))
+    if heads != 1 or bodies != 1:
+        add("HTML_HEAD", "head and body count")
+    if csp_at < 0 or (first_res >= 0 and first_res < csp_at):
+        add("HTML_HEAD", "CSP meta must come before every link and script")
     if scripts != [(("defer", None), ("src", "enhancer.js"))]:
         add("HTML_SCRIPT", "exactly one deferred enhancer.js script")
     if sheets != [(("href", "app.css"), ("rel", "stylesheet"))]:
@@ -541,6 +699,8 @@ def ids_ok(ids):
             return False
         bl, (m, pre), n = ids["by_len"], ids["pf"], ids["n"]
         if type(bl) is not dict or type(pre) is not frozenset or type(m) is not int or type(n) is not int:
+            return False
+        if n < 0 or len(bl) > MAX_ID_LENGTHS:
             return False
         for k, group in bl.items():
             if type(k) is not int or not 0 < k <= MAX_ID_LEN or type(group) is not set or not group:
@@ -604,9 +764,14 @@ def check_frozen(files, trees):
 
 # ------------------------------------------------------------------------------------------------ verify
 
-def verify_files(files, trees, listing_ok=True, ids=None):
+def verify_files(files, trees, ids=None):
     """files: {competition-relative path: bytes} for the 7 own files and the frozen files; trees: {dir: entries}.
-    -> findings (empty for GO)."""
+    -> findings (empty for GO). An own file over OWN_CAP is refused (never truncated)."""
+    if type(files) is not dict or type(trees) is not dict:
+        raise Refusal("verify_files needs a files dict and a trees dict")
+    for rel in OWN:
+        if type(files.get(rel)) is bytes and len(files[rel]) > OWN_CAP:
+            raise Refusal("verify_files: own file over OWN_CAP")
     out = []
     present = set()
     for d, ent in trees.items():
@@ -623,7 +788,7 @@ def verify_files(files, trees, listing_ok=True, ids=None):
         for h in commercial_hits(text):
             out.append(_f("COMMERCIAL", rel, h))
         if ids is not None:
-            k = id_hits(text[:OWN_CAP], ids)
+            k = id_hits(text, ids)
             if k:
                 out.append(_f("TRAIN_ID", rel, str(k)))
     get = lambda n: files.get(APP + "/" + n)  # noqa: E731
@@ -924,6 +1089,30 @@ def _html(old, new):
     return _edit("index.html", old, new)
 
 
+CSP_META = (b'<meta http-equiv="Content-Security-Policy"\ncontent="' + CSP.encode("ascii") + b'">\n')
+
+
+def _move_csp(anchor, before=False):
+    """Cut the CSP meta out of head and paste it right after (or before) anchor in index.html."""
+    def mut(files, trees):
+        key = APP + "/index.html"
+        data = files[key]
+        if data.count(CSP_META) != 1 or data.count(anchor) < 1:
+            raise AssertionError("matrix anchor missing: CSP meta")
+        data = data.replace(CSP_META, b"", 1)
+        new = CSP_META + anchor if before else anchor + CSP_META
+        files[key] = data.replace(anchor, new, 1)
+        _reseal(files)
+    return mut
+
+
+def _set_js(new):
+    def mut(files, trees):
+        files[APP + "/enhancer.js"] = new
+        _reseal(files)
+    return mut
+
+
 def _manifest(new):
     def mut(files, trees):
         files[APP + "/" + MANIFEST] = new
@@ -1025,6 +1214,28 @@ def scenarios():
         ("frozen_script", _flip_file("scripts/v56_verify.py"), ["FROZEN_FILE"], False),
         ("frozen_writeup", _flip_file("writeup/WRITEUP_V521_DRAFT.md"), ["FROZEN_FILE"], False),
         ("own_doc_missing", _drop("docs/v56_photo_enhancer.md"), ["FILE_MISSING"], False),
+        # Delta-1 (Item 786 R0 I-1..I-3, N-1, N-2)
+        ("d1_csp_in_body", _move_csp(b"<body>\n"), ["HTML_HEAD"], False),
+        ("d1_csp_in_noscript", _move_csp(b"<noscript>"), ["HTML_HEAD"], False),
+        ("d1_csp_in_title", _move_csp(b"<title>"), ["HTML_CSP", "HTML_HEAD"], False),
+        ("d1_csp_after_script", _move_csp(b"</head>\n", before=True), ["HTML_HEAD"], False),
+        ("d1_second_head", _html(b"<body>\n", b"<body>\n<head></head>\n"), ["HTML_HEAD"], False),
+        ("d1_body_before_head", _html(b"<head>\n", b"<body></body>\n<head>\n"), ["HTML_HEAD"], False),
+        ("d1_a_src", _html(b' <a href="../v56_portal/index.html">', b'\n<a src="x" href="../v56_portal/index.html">'),
+         ["HTML_ATTR"], False),
+        ("d1_js_default_view", _js(b'document.defaultView["fe" + "tch"]("/steal");'), ["JS_SINK"], False),
+        ("d1_js_computed_inner", _js(b'ui.note["inner" + "HTML"] = "x";'), ["JS_SINK"], False),
+        ("d1_js_computed_single", _js(b"ui.note ['inner' + 'HTML'] = 1;"), ["JS_SINK"], False),
+        ("d1_js_set_html_unsafe", _js(b'ui.note.setHTMLUnsafe("x");'), ["JS_SINK"], False),
+        ("d1_js_crypto", _js(b"crypto.getRandomValues(new Uint32Array(1));"), ["JS_SINK"], False),
+        ("d1_js_broadcast", _js(b'new BroadcastChannel("x");'), ["JS_SINK"], False),
+        ("d1_js_required_in_comment", _set_js(b"/*\n" + b"\n".join(t.encode("ascii") for t in JS_REQUIRED)
+                                              + b'\n*/\n"use strict";\nui.go();\n'), ["JS_FEATURE"], False),
+        ("d1_js_unclosed_comment", _js(b"/* unclosed"), ["JS_FEATURE", "JS_PUNCT"], False),
+        ("d1_manifest_string_brackets", _manifest(b'{"a":"}}}}}}","b":[[[[[[1]]]]]]}\n'), ["MANIFEST_JSON"], False),
+        ("d1_manifest_masked_depth", _manifest(b'[[["]]]",[[[[1]]]],"[[["]]]\n'), ["MANIFEST_JSON"], False),
+        ("d1_at_css_hex6", _html(b"<h1>AI Fur Good", b"<h1>AI " + b"\\" + b"000040a Fur Good"), ["AT_SIGN"], False),
+        ("d1_at_spaced", _html(b"<h1>AI Fur Good", b"<h1>AI [ " + b"at ] Fur Good"), ["AT_SIGN"], False),
     ]
 
 
@@ -1080,12 +1291,34 @@ def _probes():
         ("json_long_int", lambda: b"1" * CAPS[MANIFEST], _safe_json),
         ("json_string_flood", lambda: b'"' + b"a" * (CAPS[MANIFEST] - 3) + b'"\n', _safe_json),
         ("git_tree_big", lambda: [("x", 0o100644, b"a" * FROZEN_CAP)], git_tree_id),
+        # Delta-1 probes
+        ("d1_html_title_flood", lambda: "<title>" * (h // 7), lambda t: scan_html(t, present)),
+        ("d1_html_head_flood", lambda: "<head>" * (h // 6), lambda t: scan_html(t, present)),
+        ("d1_html_meta_flood", lambda: "<meta>" * (h // 6), lambda t: scan_html(t, present)),
+        ("d1_html_over_cap", lambda: "<>" * (2 * h), lambda t: scan_html(t, present)),
+        ("d1_json_string_brackets", lambda: b'{"a":"' + b"}" * (CAPS[MANIFEST] - 9) + b'"}', _safe_json),
+        ("d1_json_escape_flood", lambda: b'"' + b"\\" * (CAPS[MANIFEST] - 2) + b'"', _safe_json),
+        ("d1_json_own_cap_scan", lambda: b'"' + b"a" * (o - 2) + b'"', lambda b: _safe_json_cap(b, o)),
+        ("d1_at_css_hex6_flood", lambda: ("\\" + "00040a") * (o // 7), at_sign_hits),
+        ("d1_at_spaced_flood", lambda: "[ ax ] " * (o // 7), at_sign_hits),
+        ("d1_js_block_comment_flood", lambda: "/**/" * (j // 4), scan_js),
+        ("d1_js_unclosed_comment", lambda: "/*" + "*" * (j - 2), scan_js),
+        ("d1_js_bracket_flood", lambda: 'a["' * (j // 3), scan_js),
+        ("d1_js_space_flood", lambda: " " * j, scan_js),
     ]
 
 
 def _safe_json(b):
     try:
         strict_json(b)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    return None
+
+
+def _safe_json_cap(b, cap):
+    try:
+        strict_json(b, cap=cap)
     except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     return None

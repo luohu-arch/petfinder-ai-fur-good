@@ -300,5 +300,193 @@ class CliTests(unittest.TestCase):
             pe.redos_bench(limit_ms=True)
 
 
+CSP_META = '<meta http-equiv="Content-Security-Policy"\ncontent="' + pe.CSP + '">\n'
+PORTAL = {"web/v56_portal/index.html"}
+
+
+def base_tree():
+    fs, files, trees = pe.read_tree(ROOT)
+    assert fs == [], fs
+    return dict(files), dict(trees)
+
+
+def page():
+    with open(os.path.join(ROOT, pe.APP, "index.html"), encoding="ascii") as fh:
+        return fh.read()
+
+
+def script():
+    with open(os.path.join(ROOT, pe.APP, "enhancer.js"), encoding="ascii") as fh:
+        return fh.read()
+
+
+def move_csp(text, anchor, before=False):
+    assert text.count(CSP_META) == 1 and anchor in text
+    text = text.replace(CSP_META, "", 1)
+    return text.replace(anchor, CSP_META + anchor if before else anchor + CSP_META, 1)
+
+
+def page_codes(text):
+    """Codes from verify_files after swapping in a new index.html (MANIFEST resealed)."""
+    files, trees = base_tree()
+    files[pe.APP + "/index.html"] = text.encode("ascii")
+    pe._reseal(files)
+    return pe.codes(pe.verify_files(files, trees))
+
+
+def js_codes(text):
+    files, trees = base_tree()
+    files[pe.APP + "/enhancer.js"] = text.encode("ascii")
+    pe._reseal(files)
+    return pe.codes(pe.verify_files(files, trees))
+
+
+def js_insert(snippet):
+    anchor = "  setValues(DEFAULTS);\n"
+    js = script()
+    assert anchor in js
+    return js.replace(anchor, "  " + snippet + "\n" + anchor, 1)
+
+
+class Delta1Tests(unittest.TestCase):
+    """Item 786 R0 I-1..I-3 and N-1..N-2 repros: every method fails on the parent e691cca92f08."""
+
+    # I-1: CSP meta placement and head/body structure
+    def test_i1_csp_in_body(self):
+        self.assertEqual(page_codes(move_csp(page(), "<body>\n")), ["HTML_HEAD"])
+
+    def test_i1_csp_in_noscript(self):
+        self.assertEqual(page_codes(move_csp(page(), "<noscript>")), ["HTML_HEAD"])
+
+    def test_i1_csp_in_title(self):
+        self.assertEqual(page_codes(move_csp(page(), "<title>")), ["HTML_CSP", "HTML_HEAD"])
+
+    def test_i1_csp_after_script(self):
+        self.assertEqual(page_codes(move_csp(page(), "</head>\n", before=True)), ["HTML_HEAD"])
+
+    def test_i1_head_body_structure(self):
+        t = page()
+        for bad in (t.replace("<body>\n", "<body>\n<head></head>\n", 1),
+                    t.replace("<head>\n", "<body></body>\n<head>\n", 1),
+                    t.replace("[simulated]</title>", "[simulated] <p></p></title>", 1),
+                    t.replace("</head>\n<body>\n", "<body>\n", 1).replace("</body>\n", "</body>\n</head>\n", 1)):
+            self.assertIn("HTML_HEAD", page_codes(bad))
+
+    # I-2: strict_json depth masking and cap type
+    def test_i2_string_brackets_depth7(self):
+        with self.assertRaises(ValueError):
+            pe.strict_json(b'{"a":"}}}}}}","b":[[[[[[1]]]]]]}')
+
+    def test_i2_string_brackets_depth51(self):
+        data = b'{"a":"' + b"}" * 55 + b'","b":' + b"[" * 50 + b"1" + b"]" * 50 + b"}"
+        with self.assertRaises(ValueError):
+            pe.strict_json(data, cap=pe.OWN_CAP)
+
+    def test_i2_masked_depth_and_escapes(self):
+        for data in (b'[[["]]]",[[[[1]]]],"[[["]]]', b'["' + b"\\" + b'"]]]]",[[[[[1]]]]]]', b'["x'):
+            with self.assertRaises(ValueError, msg=data):
+                pe.strict_json(data)
+        self.assertEqual(pe.strict_json(b'{"a": "]]}}", "b": [[1]]}'), {"a": "]]}}", "b": [[1]]})
+
+    def test_i2_cap_type(self):
+        for cap in (True, 0, -1, 1.5, pe.OWN_CAP + 1, "4096"):
+            with self.assertRaises(ValueError, msg=repr(cap)):
+                pe.strict_json(b"1", cap=cap)
+        self.assertEqual(pe.strict_json(b"1", cap=1), 1)
+
+    # I-3: scan_js sinks, comments and computed string keys
+    def test_i3_default_view_computed_fetch(self):
+        self.assertEqual(js_codes(js_insert('document.defaultView["fe" + "tch"]("/steal");')), ["JS_SINK"])
+
+    def test_i3_computed_inner_html(self):
+        self.assertEqual(js_codes(js_insert('ui.note["inner" + "HTML"] = "x";')), ["JS_SINK"])
+        self.assertEqual(js_codes(js_insert("ui.note ?. [ 'inner' + 'HTML' ] = 1;")), ["JS_SINK"])
+
+    def test_i3_set_html_unsafe(self):
+        self.assertEqual(js_codes(js_insert('ui.note.setHTMLUnsafe("x");')), ["JS_SINK"])
+
+    def test_i3_crypto(self):
+        self.assertEqual(js_codes(js_insert("crypto.getRandomValues(new Uint32Array(1));")), ["JS_SINK"])
+
+    def test_i3_broadcast_channel(self):
+        self.assertEqual(js_codes(js_insert('new BroadcastChannel("x");')), ["JS_SINK"])
+
+    def test_i3_required_only_in_comment(self):
+        js = "/*\n" + "\n".join(pe.JS_REQUIRED) + "\n*/\n" + '"use strict";\nui.go();\n'
+        self.assertEqual(js_codes(js), ["JS_FEATURE"])
+        js2 = "/*\n" + '"use strict";' + "\n*/\n" + script()[script().index("(function"):]
+        self.assertIn("JS_FEATURE", js_codes(js2))
+
+    def test_i3_unclosed_comment(self):
+        self.assertEqual(js_codes(js_insert("/* unclosed")), ["JS_FEATURE", "JS_PUNCT"])
+
+    def test_i3_banned_names_and_frozen_js_clean(self):
+        new = {"defaultView", "ownerDocument", "setHTMLUnsafe", "parseHTMLUnsafe", "crypto", "BroadcastChannel",
+               "MessageChannel", "Request", "Response", "Headers", "FontFace", "Audio", "Navigation",
+               "HTMLElement", "Element", "Node", "Document"}
+        self.assertLessEqual(new, pe.JS_BANNED)
+        js = script()
+        self.assertEqual(pe.scan_js(js), [])
+        self.assertFalse(pe.js_string_index(pe.js_code_view(js)))
+        self.assertIsNone(pe.js_code_view("a /* b"))
+        self.assertEqual(pe.js_code_view("a/* x */b// y\nc"), "a b \nc")
+
+    # N-1: at-sign edge forms
+    def test_n1_css_hex6(self):
+        for f in (BS + "000040a", BS + "0000400", BS + "000040", BS + "040 "):
+            self.assertTrue(pe.at_sign_hits("x " + f + " y"), msg=repr(f))
+        for t in (BS + "40a", BS + "0040ab", BS + "000400", BS + "0000041"):
+            self.assertEqual(pe.at_sign_hits(t), [], msg=t)
+
+    def test_n1_unicode8_octal_spaced(self):
+        for f in (BS + "U00000040", BS + "u00000040", BS + "0100", "[ " + "at ]", "( " + "AT )", "{ " + "at  }",
+                  "[\n" + "at\n]"):
+            self.assertTrue(pe.at_sign_hits("x " + f + " y"), msg=repr(f))
+        for t in ("[ a ] t", "look at this", "(a) (t)"):
+            self.assertEqual(pe.at_sign_hits(t), [], msg=t)
+
+    # N-2: direct public API hygiene
+    def test_n2_verify_files_api(self):
+        files, trees = base_tree()
+        with self.assertRaises(TypeError):
+            pe.verify_files(files, trees, listing_ok=True)
+        big = dict(files)
+        big["docs/v56_photo_enhancer.md"] = b"x\n" * (pe.OWN_CAP // 2) + b"qz" + b"p" * 7 + b"\n"
+        with self.assertRaises(pe.Refusal):
+            pe.verify_files(big, trees, ids=pe.build_ids([pe.SYN_IDS[1]], [pe.SYN_IDS[0]]))
+        with self.assertRaises(pe.Refusal):
+            pe.verify_files([], trees)
+
+    def test_n2_ids_ok(self):
+        ids = pe.build_ids(["ab" + "c" * 30], ["ab" + "d" * 7])
+        self.assertTrue(pe.ids_ok(ids))
+        neg = dict(ids, n=-1)
+        self.assertFalse(pe.ids_ok(neg))
+        wide = {"by_len": dict((k, {"a" * k}) for k in range(1, pe.MAX_ID_LENGTHS + 2)),
+                "pf": (1, frozenset({"a"})), "n": pe.MAX_ID_LENGTHS + 1}
+        self.assertFalse(pe.ids_ok(wide))
+
+    def test_n2_scan_html_a_src_and_cap(self):
+        t = page().replace(' <a href="../v56_portal/index.html">', '\n<a src="x" href="../v56_portal/index.html">', 1)
+        self.assertIn("HTML_ATTR", pe.codes(pe.scan_html(t, PORTAL)))
+        got = pe.scan_html("<>" * 32768, PORTAL)
+        self.assertEqual(pe.codes(got), ["HTML_TAG"])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(pe.scan_html(page(), PORTAL), [])
+        with self.assertRaises(pe.Refusal):
+            pe.scan_html(page(), ["web/v56_portal/index.html"])
+
+    def test_matrix_and_bench_cover_delta1(self):
+        names = set(s[0] for s in pe.scenarios())
+        for n in ("d1_csp_in_body", "d1_csp_in_noscript", "d1_csp_in_title", "d1_csp_after_script",
+                  "d1_js_default_view", "d1_js_required_in_comment", "d1_manifest_string_brackets",
+                  "d1_at_css_hex6", "d1_at_spaced", "d1_a_src"):
+            self.assertIn(n, names)
+        probes = set(p[0] for p in pe._probes())
+        for n in ("d1_html_title_flood", "d1_html_over_cap", "d1_json_string_brackets", "d1_at_css_hex6_flood",
+                  "d1_js_block_comment_flood", "d1_js_bracket_flood"):
+            self.assertIn(n, probes)
+
+
 if __name__ == "__main__":
     unittest.main()
