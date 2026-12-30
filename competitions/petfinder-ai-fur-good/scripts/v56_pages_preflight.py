@@ -10,7 +10,11 @@ relative links that resolve to listed files, strict CSP / zero JavaScript / zero
 external URLs or CDNs, ASCII/LF/max_col <= 120, zero e-mail/phone/payment tokens, no commercial identity handle,
 honesty labels (MP4_HOLD_PENDING_KOKORO, NEEDS_NATIVE_REVIEW) and a v5.2.2 demo claim backed by the frozen launch
 card, and 0 train IDs when --train-csv is given. Paths must be absolute and normalised; symlinks, wrong-case names,
-non-regular files and hard links are refused, and every open uses O_NOFOLLOW | O_NONBLOCK (FIFO-safe).
+non-regular files and hard links are refused, and every open uses O_NOFOLLOW | O_NONBLOCK (FIFO-safe). A parent
+directory that cannot be listed is refused (exact case unprovable). Delta-1 (R0 I-1..I-5, N-1..N-3): balanced tags,
+meta whitelist, bound link/a roles, duplicate attributes, CSS whitespace/non-ASCII gates, case-free hex pins,
+parenthesised/slash/LF phones, tag-stripped and folded phrase views, capped linear honesty and id_hits, exact-type
+public helpers, bare domains, 3-run median bench and a hard train.csv read cap.
 
 Commands (exit 0 GO, 1 HOLD with a JSON report on stdout, 2 refused: stdout empty, one ASCII error line on stderr):
   verify           [--root <abs competition dir>] [--train-csv <abs file>]
@@ -25,6 +29,7 @@ import hashlib
 import io
 import itertools
 import json
+import operator
 import os
 import stat
 import sys
@@ -99,7 +104,13 @@ HTML_ATTRS = frozenset(("lang", "charset", "http-equiv", "content", "name", "hre
 ENTITIES = ("&amp;", "&lt;", "&gt;", "&quot;")
 URL_TOKENS = ("://", "//", "http", "www.", "data:", "file:", "ftp:", "mailto:", "tel:", "sms:", "whatsapp:",
               "blob:", "javascript", "vbscript", "youtu.be", "youtube.com", "cdn", "googleapis", "unpkg",
-              "jsdelivr", "cloudflare", ".com/", ".net/", ".org/", ".io/", ".my/")
+              "jsdelivr", "cloudflare", ".com", ".net", ".org", ".io/", ".my/", ".me/", "t.me", "wa.me",
+              "vimeo", "bit.ly")
+# The only <meta> tags the portal may carry (the CSP meta is checked separately against CSP_LINE).
+META_ALLOWED = ((("charset", "utf-8"),), (("name", "referrer"), ("content", "no-referrer")),
+                (("name", "viewport"), ("content", "width=device-width, initial-scale=1")))
+HEAD_ONLY = frozenset(("meta", "link", "title"))
+MAX_DEPTH = 32
 PAYMENT_TOKENS = ("paypal", "duitnow", "touchngo", "touch 'n go", "grabpay", "venmo", "cashapp", "iban",
                   "bank account", "credit card", "donate now", "pay now")
 COMMERCIAL_HANDLES = ("uhoulux"[::-1],)
@@ -109,20 +120,36 @@ HONESTY_TAMPER = ("mp4_ready", "video ready", "video is ready", "now on youtube"
                   "translation approved", "translations approved", "real donation", "live payment",
                   "verified shelter")
 CSS_FORBIDDEN = ("url(", "import", "expression", "behavior", "binding", "javascript", "\\", "font-face", "<", ">",
-                 "//", "http", "src", "content:", "attr(", "var(")
+                 "//", "http", "src", "content", "attr(", "var(", "image-set", "image(", "cross-fade", "element(")
 AT_SIGN = chr(0x40)
-AT_REFS = ("&" "#64", "&" "#x40", "&" "#0", "&" "#x0", "%" "40")
+AT_REFS = ("&" "#64", "&" "#x40", "&" "#0", "&" "#x0", "%" "40", "&" "commat")
+HEX_PIN_LEN = 12
+MAX_ID_CANDIDATES = 1024       # windows sharing a train-ID prefix before id_hits stops (fail closed)
+MAX_ID_LENGTHS = 16
+MAX_ID_LEN = 64
 
 _PRINTABLE_LF = bytes(range(32, 127)) + b"\n"
 _HEX = frozenset("0123456789abcdef")
 _O_RD = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 # Phone scan alphabet: digits -> "0", phone separators -> "s", letters -> "a", everything else -> " ".
+# Parentheses are dropped before the scan, so a parenthesised area code joins the digit run.
 _PHONE_MAP = dict((c, "0") for c in range(48, 58))
-_PHONE_MAP.update((c, "s") for c in b" -.()+")
+_PHONE_MAP.update((c, "s") for c in b" -.+/\n")
 _PHONE_MAP.update((c, "a") for c in range(65, 91))
 _PHONE_MAP.update((c, "a") for c in range(97, 123))
 _PHONE_TABLE = "".join(_PHONE_MAP.get(c, " ") for c in range(128))
 PHONE_DIGITS = 9
+# Hex token alphabet: hex digits (either case) -> lower-case hex, other letters -> "g", everything else -> " ".
+_HEX_MAP = dict((c, chr(c)) for c in b"0123456789abcdef")
+_HEX_MAP.update((c, chr(c + 32)) for c in b"ABCDEF")
+_HEX_MAP.update((c, "g") for c in b"GHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz")
+_HEX_TABLE = "".join(_HEX_MAP.get(c, " ") for c in range(128))
+_HEX_CHARS = "0123456789abcdef"
+_THIRD = operator.itemgetter(2)
+_NOT_BRACES = bytes(c for c in range(256) if c not in (123, 125))
+_NON_ALNUM = bytes(c for c in range(256) if not (48 <= c < 58 or 97 <= c < 123))
+# Phrase view: letters and digits kept (lower case), every other ASCII byte becomes one space.
+_WORD_TABLE = "".join(chr(c).lower() if chr(c).isalnum() else " " for c in range(128))
 
 
 class Refusal(Exception):
@@ -143,8 +170,17 @@ def _f(code, where, detail=""):
 
 # ------------------------------------------------------------------------------------------------ manifests
 
+def _need(value, kind, what):
+    """Exact-type guard for the public helpers (subclasses and bool-for-int are refused)."""
+    if type(value) is not kind:
+        raise Refusal("%s must be %s" % (what, kind.__name__))
+    return value
+
+
 def manifest_obj(files):
     """Expected portal MANIFEST object for a {name: bytes} map holding the two portal assets."""
+    if type(files) is not dict or not all(type(files.get(n)) is bytes for n in ASSETS):
+        raise Refusal("manifest_obj needs a {name: bytes} map with both portal assets")
     return {
         "files": dict((n, {"bytes": len(files[n]), "sha256": sha256(files[n])}) for n in ASSETS),
         "identity": IDENTITY,
@@ -221,6 +257,10 @@ def check_site_manifests(files):
 def hygiene(name, data, allow_long=()):
     """ASCII, LF only, no TAB/NUL/CR/other control byte, exactly one trailing LF, every line <= 120 columns (except
     the exact lines in allow_long). Linear, C-level passes only."""
+    _need(name, str, "hygiene name")
+    _need(data, bytes, "hygiene data")
+    if type(allow_long) is not tuple or not all(type(x) is str for x in allow_long):
+        raise Refusal("hygiene allow_long must be a tuple of str")
     if not data.isascii():
         return [_f("HYGIENE", name, "non-ASCII byte")]
     out = []
@@ -239,9 +279,12 @@ def compact(low):
 
 
 def phone_like(text):
-    """True when a run of >= 9 digits joined only by phone separators (space - . ( ) +) stands free of letters
-    on both sides. Digits glued to a letter (hex digests such as 8e29b8774057) never count. Linear."""
-    t = (text if text.isascii() else text.encode("ascii", "replace").decode("ascii")).translate(_PHONE_TABLE)
+    """True when a run of >= 9 digits joined only by single phone separators (space - . + / LF; parentheses are
+    dropped first) stands free of letters on both sides. Digits glued to a letter (hex digests such as
+    8e29b8774057) never count. Linear."""
+    _need(text, str, "phone_like text")
+    t = text if text.isascii() else text.encode("ascii", "replace").decode("ascii")
+    t = t.replace("(", "").replace(")", "").translate(_PHONE_TABLE)
     if t.count("0") < PHONE_DIGITS:
         return False
     for chunk in t.split(" "):
@@ -271,23 +314,59 @@ def _longest_group(piece):
     return best
 
 
+def strip_tags(text):
+    """text with every '<...>' span removed (so 'Pay<code>Pal</code>' reads 'PayPal'); text after a '<' with no
+    closing '>' is dropped from this view (the raw text is always scanned too). C-level map passes only."""
+    parts = text.split("<")
+    return parts[0] + "".join(map(_THIRD, map(str.partition, parts[1:], itertools.repeat(">"))))
+
+
+def words(text):
+    """Phrase view: ASCII letters/digits lower-cased, every other ASCII run (spaces, LF, hyphens, underscores,
+    punctuation) collapsed to one space, wrapped in single spaces."""
+    return " " + " ".join(text.translate(_WORD_TABLE).split()) + " "
+
+
+def alnum(low):
+    """Only the ASCII letters and digits of a lower-cased text (C-level)."""
+    return low.encode("ascii", "ignore").translate(None, _NON_ALNUM).decode("ascii")
+
+
+def _phrase_hit(tokens, views, compact_views):
+    for t in tokens:
+        w = words(t).strip()
+        c = alnum(t)
+        if any(t in v or w in v for v in views) or (len(c) >= 6 and any(c in v for v in compact_views)):
+            return t
+    return None
+
+
 def scan_common(name, text, web):
-    """PII, identity, payment and honesty-tamper gates shared by portal and own files."""
+    """PII, identity, payment and honesty-tamper gates shared by portal and own files. Phrases are matched on the
+    raw text, on a tag-stripped copy, on the collapsed word view of both (LF, hyphens, underscores and double
+    spaces fold to one space) and, for phrases of 6+ letters and the identity handle, on the letters-and-digits-only
+    view."""
+    _need(name, str, "scan_common name")
+    _need(text, str, "scan_common text")
+    _need(web, bool, "scan_common web")
     out = []
     low = text.lower()
-    if AT_SIGN in text or any(r in low for r in AT_REFS):
+    bare = strip_tags(low)
+    if AT_SIGN in text or any(r in low or r in bare for r in AT_REFS):
         out.append(_f("PII", name, "at sign or encoded at sign"))
-    if phone_like(text):
+    if phone_like(text) or phone_like(bare):
         out.append(_f("PII", name, "phone-like digit run"))
-    if any(h in compact(low) for h in COMMERCIAL_HANDLES):
+    packed = (alnum(low), alnum(bare))
+    if any(h in v for h in COMMERCIAL_HANDLES for v in packed + (compact(low),)):
         out.append(_f("IDENTITY_LEAK", name, "commercial identity handle"))
     if web:
-        hit = [t for t in PAYMENT_TOKENS if t in low]
+        views = (low, bare, words(low), words(bare))
+        hit = _phrase_hit(PAYMENT_TOKENS, views, packed)
         if hit:
-            out.append(_f("PAYMENT", name, hit[0]))
-        hit = [t for t in HONESTY_TAMPER if t in low]
+            out.append(_f("PAYMENT", name, hit))
+        hit = _phrase_hit(HONESTY_TAMPER, views, packed)
         if hit:
-            out.append(_f("HONESTY", name, "tamper phrase " + hit[0]))
+            out.append(_f("HONESTY", name, "tamper phrase " + hit))
     return out
 
 
@@ -298,6 +377,7 @@ def _parse_attrs(rest, name, out, seen):
     -> [(attr, value)] or None after recording one HTML_SYNTAX finding. One left-to-right pass: every find() is
     bounded by the next delimiter, so the whole tag body is read O(1) times."""
     attrs = []
+    keys = set()
     i, n = 0, len(rest)
     why = None
     while i < n:
@@ -315,7 +395,12 @@ def _parse_attrs(rest, name, out, seen):
         if k < 0:
             why = "unterminated value"
             break
-        attrs.append((rest[i + 1:j].lower(), rest[j + 2:k]))
+        key = rest[i + 1:j].lower()
+        if key in keys:
+            why = "duplicate attribute"
+            break
+        keys.add(key)
+        attrs.append((key, rest[j + 2:k]))
         i = k + 1
     if why is None:
         return attrs
@@ -329,8 +414,14 @@ def _parse_attrs(rest, name, out, seen):
 def scan_html(text):
     """Whitelist parse of the portal page: known tags and attributes only, no handlers, no styles, no scripts,
     exact CSP, exact relative links. Linear: every '<' is visited once and each tag body is scanned once."""
+    _need(text, str, "scan_html text")
+    return _scan_html(text)[0]
+
+
+def _scan_html(text):
+    """-> (findings, the hrefs of the <a> tags in page order)."""
     if len(text) > CAPS["index.html"]:
-        return [_f("FILE_OVERSIZE", "index.html", "scan refused over the size cap")]
+        return [_f("FILE_OVERSIZE", "index.html", "scan refused over the size cap")], []
     out = []
     if not text.startswith(DOCTYPE):
         out.append(_f("HTML_SYNTAX", "index.html", "must start with <!DOCTYPE html>"))
@@ -339,12 +430,17 @@ def scan_html(text):
         body_from = len(DOCTYPE)
     if text.count("<!") != (1 if body_from else 0):
         out.append(_f("HTML_TAG", "index.html", "comment, CDATA or extra doctype"))
-    if text.count(CSP_LINE) != 1 or text.count("Content-Security-Policy") != 1:
+    if text.count(CSP_LINE) != 1 or text.lower().count("content-security-policy") != 1:
         out.append(_f("CSP", "index.html", "exact CSP meta line missing or repeated"))
     amp = text.count("&")
     if amp != sum(text.count(e) for e in ENTITIES):
         out.append(_f("HTML_ENTITY", "index.html", "character reference other than amp/lt/gt/quot"))
-    hrefs = []
+    a_hrefs = []
+    sheets = 0
+    metas = [0] * len(META_ALLOWED)
+    tops = {"html": 0, "head": 0, "body": 0}
+    stack = []
+    broken = False
     tags = 0
     seen = set()
 
@@ -370,54 +466,134 @@ def scan_html(text):
             body = body[1:]
         sp = body.find(" ")
         name = (body if sp < 0 else body[:sp]).lower()
+        i = nxt
         if name not in HTML_TAGS:
             add("HTML_TAG", "<%s>" % _safe(name[:24]))
-        elif closing and (sp >= 0 or name in VOID_TAGS):
-            add("HTML_SYNTAX", "</%s> with attributes or void" % name)
-        elif not closing:
-            attrs = _parse_attrs(body[len(name):], name, out, seen)
-            for attr, val in attrs or ():
-                if attr.startswith("on"):
-                    add("HTML_HANDLER", "<%s %s>" % (name, _safe(attr[:24])))
-                elif attr not in HTML_ATTRS:
-                    add("HTML_ATTR", "<%s %s>" % (name, _safe(attr[:24])))
-                elif attr == "href":
-                    if name not in ("a", "link") or val not in HREFS:
-                        add("HTML_HREF", _safe(val[:60]))
-                    hrefs.append(val)
-                if ">" in val or "\\" in val:
-                    add("HTML_SYNTAX", "markup inside an attribute value")
-        i = nxt
+            continue
+        if closing:
+            if sp >= 0 or name in VOID_TAGS:
+                add("HTML_SYNTAX", "</%s> with attributes or void" % name)
+            elif not broken:
+                if stack and stack[-1] == name:
+                    stack.pop()
+                else:
+                    add("HTML_SYNTAX", "unbalanced tags at </%s>" % name)
+                    broken = True
+            continue
+        parent = stack[-1] if stack else None
+        if name in tops:
+            tops[name] += 1
+            if not broken and parent != (None if name == "html" else "html"):
+                add("HTML_SYNTAX", "<%s> in the wrong place" % name)
+        elif not broken and name in HEAD_ONLY and parent != "head" and name != "meta":
+            add("HTML_SYNTAX", "<%s> outside <head>" % name)
+        elif not broken and name not in HEAD_ONLY and "body" not in stack:
+            add("HTML_SYNTAX", "<%s> outside <body>" % name)
+        attrs = _parse_attrs(body[len(name):], name, out, seen)
+        for attr, val in attrs or ():
+            if attr.startswith("on"):
+                add("HTML_HANDLER", "<%s %s>" % (name, _safe(attr[:24])))
+            elif attr not in HTML_ATTRS:
+                add("HTML_ATTR", "<%s %s>" % (name, _safe(attr[:24])))
+            elif attr == "href":
+                if (name, val) != ("link", "app.css") and (name != "a" or val not in LINKS):
+                    add("HTML_HREF", _safe(val[:60]))
+                if name == "a":
+                    a_hrefs.append(val)
+            if ">" in val or "\\" in val:
+                add("HTML_SYNTAX", "markup inside an attribute value")
+        if name == "meta" and attrs is not None:
+            _check_meta(attrs, parent, metas, add)
+        elif name == "link" and attrs is not None:
+            if sorted(attrs) == [("href", "app.css"), ("rel", "stylesheet")]:
+                sheets += 1
+            else:
+                add("HTML_LINKS", "<link> must be exactly rel=stylesheet href=app.css")
+        if name not in VOID_TAGS and not broken:
+            if len(stack) >= MAX_DEPTH:
+                add("HTML_SYNTAX", "nesting too deep")
+                broken = True
+            else:
+                stack.append(name)
+    if not broken and stack:
+        out.append(_f("HTML_SYNTAX", "index.html", "unclosed <%s>" % stack[-1]))
+    if any(v != 1 for v in tops.values()):
+        out.append(_f("HTML_SYNTAX", "index.html", "html, head and body must each appear exactly once"))
+    if any(v != 1 for v in metas):
+        out.append(_f("HTML_META", "index.html", "charset, referrer and viewport meta must each appear once"))
     if tags > 2048:
         out.append(_f("HTML_SYNTAX", "index.html", "too many tags"))
-    if hrefs.count("app.css") != 1:
+    if sheets != 1:
         out.append(_f("HTML_LINKS", "index.html", "stylesheet link must appear exactly once"))
     for ln in LINKS:
-        if hrefs.count(ln) != 1:
+        if a_hrefs.count(ln) != 1:
             out.append(_f("HTML_LINKS", "index.html", "%s must appear exactly once" % ln))
     low = text.replace(CSP_LINE, "", 1).lower()
     hit = [t for t in URL_TOKENS if t in low]
     if hit:
         out.append(_f("URL", "index.html", hit[0]))
-    return out
+    return out, a_hrefs
+
+
+def _check_meta(attrs, parent, metas, add):
+    """A <meta> must sit in <head> and be the CSP meta or one of META_ALLOWED, exactly."""
+    keys = [a for a, _ in attrs]
+    if "http-equiv" in keys:
+        if parent != "head":
+            add("CSP", "CSP meta outside <head>")
+        if dict(attrs).get("http-equiv") != "Content-Security-Policy" or keys != ["http-equiv", "content"]:
+            add("HTML_META", "only the exact CSP http-equiv meta is allowed")
+        return
+    if parent != "head":
+        add("HTML_META", "<meta> outside <head>")
+    t = tuple(attrs)
+    if t in META_ALLOWED:
+        metas[META_ALLOWED.index(t)] += 1
+    else:
+        add("HTML_META", "<meta> not on the whitelist")
 
 
 def code_values(text):
-    """Contents of every <code>...</code> span, in order (one pass)."""
+    """Stripped contents of every <code ...>...</code> span (tag names in any case, attributes allowed), in
+    order. One pass over a lower-cased copy."""
+    _need(text, str, "code_values text")
+    low = text.lower()
     vals = []
-    i = text.find("<code>")
+    i = low.find("<code")
     while i >= 0:
-        j = text.find("</code>", i + 6)
-        if j < 0:
+        k = low.find(">", i + 5)
+        if k < 0:
             break
-        vals.append(text[i + 6:j])
-        i = text.find("<code>", j + 7)
+        if k == i + 5 or low[i + 5] == " ":
+            j = low.find("</code", k + 1)
+            if j < 0:
+                break
+            vals.append(text[k + 1:j].strip())
+            i = low.find("<code", j + 6)
+        else:
+            i = low.find("<code", i + 5)
     return vals
 
 
+def hex_tokens(text):
+    """Lower-cased hex runs of 12 or more characters that stand free of other letters and digits. Linear."""
+    t = text if text.isascii() else text.encode("ascii", "replace").decode("ascii")
+    return set(w for w in t.translate(_HEX_TABLE).split() if len(w) >= HEX_PIN_LEN and not w.strip(_HEX_CHARS))
+
+
 def honesty(html, card):
-    """Labels present, demo facts present and backed by the frozen launch card, every 12-hex code span backed."""
+    """Labels present, demo facts present and backed by the frozen launch card, and every free-standing hex run of
+    12+ characters anywhere on the page (code spans included; any case, padded or not) is a 12-hex pin backed by
+    the card or the model slice pin. O(|html| + |card|): both are capped and the card's hex pins are read once."""
+    _need(html, str, "honesty html")
+    if card is not None:
+        _need(card, str, "honesty card")
+    if len(html) > CAPS["index.html"]:
+        return [_f("FILE_OVERSIZE", "index.html", "honesty refused over the size cap")]
     out = []
+    if card is not None and len(card) > FROZEN_CAP:
+        out.append(_f("HONESTY", "index.html", "launch card over the size cap"))
+        card = None
     for lab in (MP4_HOLD, NATIVE_REVIEW):
         if html.count(lab) < 1:
             out.append(_f("HONESTY", "index.html", "missing " + lab))
@@ -426,32 +602,38 @@ def honesty(html, card):
             out.append(_f("HONESTY", "index.html", "missing demo fact " + fact))
         elif card is not None and fact != LAUNCH_CARD and fact not in card:
             out.append(_f("HONESTY", "index.html", "demo fact not in launch card " + fact))
-    for v in code_values(html):
-        if len(v) == 12 and set(v) <= _HEX:
-            if v != MODEL_SLICE[2][:12] and (card is None or v not in card):
-                out.append(_f("HONESTY", "index.html", "unbacked hash " + v))
+    backed = set(w[:HEX_PIN_LEN] for w in hex_tokens(card)) if card is not None else set()
+    backed.add(MODEL_SLICE[2][:HEX_PIN_LEN])
+    for v in sorted(hex_tokens(html)):
+        if len(v) != HEX_PIN_LEN or v not in backed:
+            out.append(_f("HONESTY", "index.html", "unbacked hash " + _safe(v[:24])))
     return out
 
 
 # ------------------------------------------------------------------------------------------------ CSS
 
 def scan_css(text):
+    """Offline stylesheet gate: ASCII only, no comments, no forbidden token (also checked with all whitespace
+    removed, so 'content :' or 'url (' cannot hide), no at-rules, balanced braces at most two deep. Linear."""
+    _need(text, str, "scan_css text")
     if len(text) > CAPS["app.css"]:
         return [_f("FILE_OVERSIZE", "app.css", "scan refused over the size cap")]
     out = []
+    if not text.isascii():
+        out.append(_f("CSS", "app.css", "non-ASCII character"))
     low = text.lower()
-    body = low
-    if "/*" in low:
+    tight = "".join(low.split())
+    if "/*" in tight:
         out.append(_f("CSS", "app.css", "comments are not allowed"))
-    hit = [t for t in CSS_FORBIDDEN if t in body]
+    hit = [t for t in CSS_FORBIDDEN if t in low or t in tight]
     if hit:
         out.append(_f("CSS", "app.css", "forbidden token " + hit[0]))
-    if AT_SIGN in body:
+    if AT_SIGN in low:
         out.append(_f("CSS", "app.css", "at-rule"))
     depth = 0
     bad = False
-    for ch in body.translate(dict.fromkeys(c for c in range(128) if chr(c) not in "{}")):
-        depth += 1 if ch == "{" else -1
+    for ch in low.encode("ascii", "ignore").translate(None, _NOT_BRACES):
+        depth += 1 if ch == 123 else -1
         if depth < 0 or depth > 2:
             bad = True
             break
@@ -467,7 +649,8 @@ def _slices(text, ln):
 
 
 def build_ids(resc, pets):
-    """Casefolded ID table {"by_len": {len: set}, "pf": (m, prefixes), "n": count}. Refusal on bad input."""
+    """Casefolded ID table {"by_len": {len: set}, "pf": (m, prefixes), "n": count}. Refusal on bad input
+    (non-str members, IDs longer than 64 characters or more than 16 distinct lengths)."""
     for seq in (resc, pets):
         if type(seq) not in (list, tuple, set, frozenset) or not all(type(i) is str and i for i in seq):
             raise Refusal("build_ids needs collections of non-empty str")
@@ -476,36 +659,68 @@ def build_ids(resc, pets):
     by_len = {}
     for i in allids:
         by_len.setdefault(len(i), set()).add(i)
+    if len(by_len) > MAX_ID_LENGTHS or any(k > MAX_ID_LEN for k in by_len):
+        raise Refusal("build_ids: too many ID lengths or an ID that is too long")
     m = min(by_len) if by_len else 0
     pf = frozenset(i[:m] for group in by_len.values() for i in group)
     return {"by_len": by_len, "pf": (m, pf), "n": len(set(resc) | set(pets))}
 
 
 def ids_ok(ids):
-    if type(ids) is not dict or sorted(ids) != ["by_len", "n", "pf"] or type(ids["n"]) is not int or ids["n"] < 0:
+    """True only for a table exactly as build_ids makes it (never raises): exact key set, exact types, non-empty
+    sets of casefolded str of their key length, and pf equal to the exact prefix set."""
+    try:
+        return _ids_ok(ids)
+    except Exception:
         return False
-    bl, pf = ids["by_len"], ids["pf"]
-    if type(bl) is not dict or type(pf) is not tuple or len(pf) != 2 or type(pf[1]) is not frozenset:
+
+
+def _ids_ok(ids):
+    if type(ids) is not dict or len(ids) != 3 or set(ids.keys()) != {"by_len", "n", "pf"}:
         return False
-    if type(pf[0]) is not int or not all(type(k) is int and k > 0 and type(v) is set for k, v in bl.items()):
+    bl, pf, n = ids["by_len"], ids["pf"], ids["n"]
+    if type(n) is not int or type(bl) is not dict or type(pf) is not tuple or len(pf) != 2:
         return False
-    return pf[0] == (min(bl) if bl else 0) and bool(pf[1]) == bool(bl)
+    m, pre = pf
+    if type(m) is not int or type(pre) is not frozenset or len(bl) > MAX_ID_LENGTHS:
+        return False
+    total = 0
+    for k, group in bl.items():
+        if type(k) is not int or not 0 < k <= MAX_ID_LEN or type(group) is not set or not group:
+            return False
+        for s in group:
+            if type(s) is not str or len(s) != k or s != s.casefold():
+                return False
+        total += len(group)
+    if m != (min(bl) if bl else 0) or n < total:
+        return False
+    return pre == frozenset(s[:m] for group in bl.values() for s in group)
 
 
 def id_hits(text, ids):
-    """Casefolded windows of text that are train IDs (one C-level prefix pass, then each length at those starts)."""
+    """Casefolded windows of text that are train IDs. text is capped at OWN_CAP. One lazy C-level prefix pass; it
+    stops after MAX_ID_CANDIDATES + 1 windows share a train-ID prefix and then returns MAX_ID_CANDIDATES + 1
+    (fail closed: a prefix flood is reported as a leak). Each ID length is then one C-level pass over the
+    candidate starts."""
     if type(text) is not str or not ids_ok(ids):
         raise Refusal("id_hits needs a str and a table from build_ids")
+    return _id_hits(text, ids)
+
+
+def _id_hits(text, ids):
+    if len(text) > OWN_CAP:
+        raise Refusal("id_hits text over the size cap")
     m, prefixes = ids["pf"]
     t = text.casefold()
     if not prefixes or len(t) < m:
         return 0
-    starts = itertools.compress(range(len(t) - m + 1), map(prefixes.__contains__, _slices(t, m)))
+    hits = itertools.compress(range(len(t) - m + 1), map(prefixes.__contains__, _slices(t, m)))
+    starts = list(itertools.islice(hits, MAX_ID_CANDIDATES + 1))
+    if len(starts) > MAX_ID_CANDIDATES:
+        return MAX_ID_CANDIDATES + 1
     n = 0
-    for i in starts:
-        for ln, group in ids["by_len"].items():
-            if t[i:i + ln] in group:
-                n += 1
+    for ln, group in ids["by_len"].items():
+        n += sum(map(group.__contains__, map(t.__getitem__, map(slice, starts, map(ln.__add__, starts)))))
     return n
 
 
@@ -586,16 +801,17 @@ def verify_files(files, ids=None):
     if "index.html" in texts:
         html = texts["index.html"]
         out.extend(scan_common("index.html", html, True))
-        out.extend(scan_html(html))
+        found, a_hrefs = _scan_html(html)
+        out.extend(found)
         card = files.get(LAUNCH_CARD)
         out.extend(honesty(html, card.decode("ascii", "replace") if card is not None else None))
-        for ln in LINKS:
+        for ln in sorted(set(a_hrefs)):
             target = _norm_link(ln)
-            if ln in html and (target is None or target not in files):
+            if ln in LINKS and (target is None or target not in files):
                 out.append(_f("LINK_TARGET", "index.html", ln))
     if ids is not None:
         for name, t in sorted(texts.items()):
-            h = id_hits(t, ids)
+            h = _id_hits(t, ids)
             if h:
                 out.append(_f("TRAIN_ID_LEAK", name, "%d window(s)" % h))
     return _uniq(out)
@@ -665,7 +881,9 @@ def listing(d):
 
 
 def real_components_ok(p):
-    """Every component exists, is not a symlink, non-leaves are directories, and each has the exact listed case."""
+    """Every component exists, is not a symlink, non-leaves are directories, and each has the exact listed case.
+    Fail closed: a parent that cannot be listed (no read permission, or more than MAX_LISTING entries) is refused,
+    because the exact case of the component below it cannot be proven."""
     cur = ""
     parts = p[1:].split("/")
     for idx, part in enumerate(parts):
@@ -677,7 +895,9 @@ def real_components_ok(p):
         if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
             raise OSError("non-directory component")
         names = listing(parent)
-        if names is not None and part not in names:
+        if names is None:
+            raise OSError("unlistable parent")
+        if part not in names:
             raise OSError("wrong case")
 
 
@@ -781,36 +1001,57 @@ def verify_tree(root, ids=None):
     return report(_uniq(fs + verify_files(files, ids)), files, ids)
 
 
+class CappedReader(io.RawIOBase):
+    """Raw reader over an open fd that refuses (Refusal) as soon as more than cap bytes have been read, so a file
+    that grows after fstat cannot be read past its cap. It never closes the fd."""
+
+    def __init__(self, fd, cap):
+        super().__init__()
+        self.fd, self.cap, self.got = fd, cap, 0
+
+    def readable(self):
+        return True
+
+    def readinto(self, buf):
+        data = os.read(self.fd, min(len(buf), READ_CHUNK, self.cap + 1 - self.got))
+        self.got += len(data)
+        if self.got > self.cap:
+            raise Refusal("--train-csv is over the size cap")
+        buf[:len(data)] = data
+        return len(data)
+
+
 def load_train_ids(path, counts=TRAIN_ID_COUNTS):
-    """RescuerID + PetID sets from a train.csv (O_NOFOLLOW|O_NONBLOCK regular one-link file)."""
+    """RescuerID + PetID sets from a train.csv (O_NOFOLLOW|O_NONBLOCK regular one-link file, streamed through a
+    CappedReader with a hard CSV_CAP byte cap). counts must be a tuple of two exact non-negative int."""
+    if type(counts) is not tuple or len(counts) != 2 or not all(type(c) is int and c >= 0 for c in counts):
+        raise Refusal("--train-csv: counts must be a tuple of two non-negative int")
     fd = open_regular(path, "--train-csv", CSV_CAP)
     resc, pets = set(), set()
+    limit = csv.field_size_limit(1048576)
     try:
-        with io.TextIOWrapper(os.fdopen(fd, "rb", closefd=True), encoding="utf-8", newline="") as t:
-            fd = None
-            limit = csv.field_size_limit(1048576)
-            try:
-                rows = csv.reader(t)
-                head = next(rows, None)
-                if type(head) is not list or "RescuerID" not in head or "PetID" not in head:
-                    raise Refusal("--train-csv: RescuerID/PetID missing")
-                ri, pi = head.index("RescuerID"), head.index("PetID")
-                need = max(ri, pi)
-                for r in rows:
-                    if len(r) <= need:
-                        raise Refusal("--train-csv: short row")
-                    resc.add(r[ri].strip())
-                    pets.add(r[pi].strip())
-            finally:
-                csv.field_size_limit(limit)
+        rows = csv.reader(io.TextIOWrapper(io.BufferedReader(CappedReader(fd, CSV_CAP)), encoding="utf-8",
+                                           newline=""))
+        head = next(rows, None)
+        if type(head) is not list or "RescuerID" not in head or "PetID" not in head:
+            raise Refusal("--train-csv: RescuerID/PetID missing")
+        ri, pi = head.index("RescuerID"), head.index("PetID")
+        need = max(ri, pi)
+        for r in rows:
+            if len(r) <= need:
+                raise Refusal("--train-csv: short row")
+            resc.add(r[ri].strip())
+            pets.add(r[pi].strip())
     except (csv.Error, UnicodeDecodeError, ValueError):
         raise Refusal("--train-csv is not valid UTF-8 CSV") from None
+    except OSError:
+        raise Refusal("--train-csv is unreadable") from None
     finally:
-        if fd is not None:
-            os.close(fd)
+        csv.field_size_limit(limit)
+        os.close(fd)
     resc.discard("")
     pets.discard("")
-    if (len(resc), len(pets)) != tuple(counts):
+    if (len(resc), len(pets)) != counts:
         raise Refusal("--train-csv: unexpected ID counts")
     return build_ids(resc, pets)
 
@@ -875,6 +1116,8 @@ def _flip(rel, at):
 
 ANCHOR_BODY = "<main class=\"layout\">"
 ANCHOR_LINK = "<a href=\"../v56_share_studio/index.html\">"
+ANCHOR_V56 = "<a href=\"../v56/index.html\">"
+ANCHOR_SHEET = "<link rel=\"stylesheet\" href=\"app.css\">"
 
 
 def scenarios():
@@ -949,11 +1192,38 @@ def scenarios():
          ["HYGIENE"]),
         ("train_id_html", _html("Privacy</h2>", "Privacy " + SYN_IDS[0] + "</h2>"), ["TRAIN_ID_LEAK"]),
         ("own_doc_missing", _drop(OWN[0]), ["OWN_MISSING"]),
+        ("link_href_swapped", _html(ANCHOR_SHEET, "<link rel=\"stylesheet\" href=\"../v56/index.html\">"),
+         ["HTML_HREF", "HTML_LINKS"]),
+        ("a_href_to_css", _html(ANCHOR_V56, "<a href=\"app.css\">"), ["HTML_HREF", "HTML_LINKS"]),
+        ("link_without_rel", _html(ANCHOR_SHEET, "<link href=\"app.css\">"), ["HTML_LINKS"]),
+        ("duplicate_attr", _html(ANCHOR_V56, "<a href=\"../v56/index.html\" href=\"x\">"),
+         ["HTML_LINKS", "HTML_SYNTAX"]),
+        ("meta_referrer_unsafe", _html("content=\"no-referrer\"", "content=\"unsafe-url\""), ["HTML_META"]),
+        ("meta_http_equiv_extra", _html("<meta charset=\"utf-8\">", "<meta charset=\"utf-8\">\n<meta "
+                                        "http-equiv=\"refresh\" content=\"0\">"), ["HTML_META", "URL"]),
+        ("csp_moved_to_body", lambda fs: _reseal(_edit(_edit(fs, s + h, CSP_LINE + "\n", ""), s + h, "<body>\n",
+                                                       "<body>\n" + CSP_LINE + "\n")), ["CSP"]),
+        ("main_unclosed", _html("</main>\n", ""), ["HTML_SYNTAX"]),
+        ("css_content_spaced", _css("body { margin: 0; }", "body { margin: 0; content : \"x\"; }"), ["CSS"]),
+        ("css_image_set", _css("body { margin: 0; }", "body { margin: 0; background: image-set(\"x.png\" 1x); }"),
+         ["CSS"]),
+        ("upper_code_hash", _html("<code>bf84f90a4bc8</code>", "<CODE>0123456789AB</CODE>"), ["HONESTY"]),
+        ("attr_padded_code_hash", _html("<code>bf84f90a4bc8</code>; nothing was retrained for v5.6.",
+                                        "<code class=\"x\"> 0123456789ab </code>."), ["HONESTY"]),
+        ("paren_phone", _html("Privacy</h2>", "Privacy +1 (555) 12" "3-4567</h2>"), ["PII"]),
+        ("slash_phone", _html("Privacy</h2>", "Privacy 012/34" "5/6789</h2>"), ["PII"]),
+        ("tag_split_payment", _html("Privacy</h2>", "Privacy Pay<code>Pal</code></h2>"), ["PAYMENT"]),
+        ("wrapped_tamper", _html("there is no narrated", "the video\nis ready, no"), ["HONESTY"]),
+        ("star_handle", _html("Privacy</h2>", "Privacy " + COMMERCIAL_HANDLES[0][:2] + "*"
+                              + COMMERCIAL_HANDLES[0][2:] + "</h2>"), ["IDENTITY_LEAK"]),
+        ("named_at_entity", _html("Privacy</h2>", "Privacy &" "commat;x</h2>"), ["HTML_ENTITY", "PII"]),
+        ("bare_domain", _html("Privacy</h2>", "Privacy example.com</h2>"), ["URL"]),
     ]
 
 
 def simulate_matrix(root=None):
-    root = root or default_root()
+    """Only None means the default root; any other value must pass check_path (so "" or False is refused)."""
+    root = default_root() if root is None else check_path(root, "--root")
     fs, files = read_tree(root)
     if fs:
         return {"command": "simulate-matrix", "schema": SCHEMA, "item": ITEM, "status": "MATRIX_HOLD",
@@ -982,6 +1252,12 @@ K256 = 262144
 def _probes():
     """Each probe runs at (or far beyond) the size cap its scanner can ever see."""
     ids = build_ids([SYN_IDS[1]], [SYN_IDS[0]])
+    f28 = build_ids(["p" * 32], ["p" * 9])
+    short = build_ids(["a"], ["ab"])
+    nohit = build_ids(["p" * 9 + "q" * 23], ["abcdefghi"])
+    # 20,588 synthetic hex IDs with the real lengths (32 and 9); none of them is a real train ID.
+    real = build_ids(["%032x" % ((i + 1) * 104729) for i in range(TRAIN_ID_COUNTS[0])],
+                     ["%09x" % (i * 40503 + 7) for i in range(TRAIN_ID_COUNTS[1])])
     h, c, o = CAPS["index.html"], CAPS["app.css"], OWN_CAP
     return [
         ("html_lt_flood", lambda: "<" * h, scan_html),
@@ -1017,7 +1293,35 @@ def _probes():
         ("id_prefix_flood", lambda: "qz" * (o // 2), lambda t: id_hits(t, ids)),
         ("id_near_miss_flood", lambda: ("qz" + "p" * 6 + "x") * (o // 9), lambda t: id_hits(t, ids)),
         ("id_hit_flood", lambda: SYN_IDS[0] * (o // 9), lambda t: id_hits(t, ids)),
+        ("id_cap_edge_1024_hits", lambda: (SYN_IDS[0] + " " * (o // 1024 - 9)) * 1024, lambda t: id_hits(t, ids)),
+        ("id_20588_hex_text", lambda: "0123456789abcdef" * (o // 16), lambda t: id_hits(t, real)),
+        ("id_prefix_flood_no_full_hit", lambda: "p" * o, lambda t: id_hits(t, nohit)),
+        ("f07_id_hits_128k_short_m1_all_hit", lambda: "a" * o, lambda t: id_hits(t, short)),
+        ("f27_honesty_16k_codes_vs_256k_a_card", lambda: "<code>abcdef012345</code>" * (h // 25),
+         lambda t: honesty(t, "a" * K256)),
+        ("f28_id_hits_128k_overlap_9char_all_hit", lambda: "p" * o, lambda t: id_hits(t, f28)),
+        ("honesty_distinct_codes_vs_hex_card", lambda: "".join("<code>%012x</code>" % (i * 7919) for i in
+                                                                range(h // 25)),
+         lambda t: honesty(t, "ab" * (K256 // 2))),
+        ("honesty_oversize_refused", lambda: "<code>abcdef012345</code>" * (K256 // 25), _honesty_refused),
+        ("html_distinct_attr_flood", lambda: "<p" + "".join(" a%d=\"x\"" % i for i in range(h // 10)) + ">",
+         scan_html),
+        ("html_deep_nesting", lambda: "<html><body>" + "<main>" * (h // 6), scan_html),
+        ("html_close_flood", lambda: "</p>" * (h // 4), scan_html),
+        ("html_meta_flood", lambda: "<html><head>" + "<meta name=\"x\" content=\"y\">" * (h // 28), scan_html),
+        ("css_space_flood", lambda: " " * c, scan_css),
+        ("css_non_ascii_brace_flood", lambda: "{\xe9" * (c // 2), scan_css),
+        ("common_tag_flood", lambda: "<>" * (o // 2), lambda t: scan_common("index.html", t, True)),
+        ("common_open_tag_flood", lambda: "<a" * (o // 2), lambda t: scan_common("index.html", t, True)),
+        ("common_phrase_flood", lambda: "pay -\n" * (o // 6), lambda t: scan_common("index.html", t, True)),
+        ("phone_paren_flood", lambda: "(1) " * (o // 4), phone_like),
+        ("phone_slash_lf_flood", lambda: "12/3\n" * (o // 5), phone_like),
     ]
+
+
+def _honesty_refused(t):
+    if codes(honesty(t, "")) != ["FILE_OVERSIZE"]:
+        raise AssertionError("oversize honesty input was not refused")
 
 
 def _safe_json(b):
@@ -1034,16 +1338,27 @@ def _time(fn):
     return max(time.perf_counter() - w, time.process_time() - c) * 1000.0
 
 
+BENCH_RUNS = 3
+
+
+def _median(fn):
+    return sorted(_time(fn) for _ in range(BENCH_RUNS))[BENCH_RUNS // 2]
+
+
 def redos_bench(limit_ms=25.0):
+    """Every probe: median of BENCH_RUNS runs with GC on and median of BENCH_RUNS runs with GC off; the larger of
+    the two (each run is the larger of wall and CPU time) must be <= limit_ms."""
+    if type(limit_ms) not in (int, float) or not 0 < limit_ms <= 1000:
+        raise Refusal("redos_bench limit_ms must be an int or float in (0, 1000]")
     rows = []
     was = gc.isenabled()
     try:
         for name, build, run in _probes():
             data = build()
             gc.enable()
-            on = _time(lambda: run(data))
+            on = _median(lambda: run(data))
             gc.disable()
-            off = _time(lambda: run(data))
+            off = _median(lambda: run(data))
             rows.append({"probe": name, "ms": round(max(on, off), 3)})
             del data
     finally:

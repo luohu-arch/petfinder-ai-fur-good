@@ -37,7 +37,7 @@ stdout empty, one `error:` line on stderr). There is no `--help`.
 |---|---|---|
 | `verify` | `[--root <abs dir>] [--train-csv <abs file>]` | `PAGES_PREFLIGHT_GO`, same digest on every run |
 | `simulate-matrix` | `[--root <abs dir>]` | `MATRIX_GO`: every mutation is caught with exactly the expected codes |
-| `redos-bench` | none | `REDOS_OK`: every probe `<= 25.0 ms` wall and CPU, GC on and off |
+| `redos-bench` | none | `REDOS_OK`: every probe `<= 25.0 ms` (median of 3 runs, GC on and off, wall and CPU) |
 
 `--root` defaults to the competition directory that holds the script. `--train-csv` must be the real
 `train.csv` (RescuerID and PetID, 20,588 IDs); it is read in place and never copied.
@@ -51,14 +51,40 @@ stdout empty, one `error:` line on stderr). There is no `--help`.
    portal manifest is exactly the canonical bytes for the portal files.
 3. Listings: each of the three published directories lists exactly its expected names, exact case. Paths must be
    absolute and normalised; symlinked components, wrong-case names, non-regular files (FIFOs, devices) and hard
-   links are refused, and every open uses `O_NOFOLLOW | O_NONBLOCK`.
+   links are refused, and every open uses `O_NOFOLLOW | O_NONBLOCK`. The exact case of every path component is
+   proven from its parent's listing; a parent that cannot be listed (no read permission, or more than 4,096
+   entries) is refused (`FILE_UNSAFE`, `SITE_LISTING`, or exit `2` for `--root` / `--train-csv`).
 4. Portal HTML: whitelisted tags and attributes only, no `on*` handlers, no `style`, no `<script>`, no comments,
-   the exact CSP line once, both relative links exactly once and resolving to listed files, no external URLs or
-   CDN names, only `&amp;`, `&lt;`, `&gt;`, `&quot;` references.
-5. Text gates on portal and own files: ASCII, LF, one trailing LF, lines `<= 120` columns (the CSP line is the
-   one allowed exception), no at sign in any encoding, no phone-like digit runs, no commercial identity handle,
-   no payment tokens or honesty-tamper phrases on the portal, and both labels present.
-6. With `--train-csv`: 0 train IDs in the portal and own files.
+   no duplicate attribute on a tag, balanced tags (at most 32 deep; `html`, `head`, `body` exactly once, `meta`,
+   `link`, `title` only in `head`, everything else in `body`), the exact CSP line once and inside `head`, only the
+   whitelisted `meta` tags (`charset="utf-8"`, `name="referrer" content="no-referrer"`, the viewport line, the CSP
+   line; `HTML_META` otherwise), exactly one `<link rel="stylesheet" href="app.css">`, both relative links exactly
+   once as `<a href>` and resolving to listed files (checked on the parsed `href` list), no external URLs, bare
+   domains (`.com`, `.net`, `.org`, `t.me`, `wa.me`, `vimeo`, ...) or CDN names, only `&amp;`, `&lt;`, `&gt;`,
+   `&quot;` references.
+5. Portal CSS: ASCII only, no comments, no forbidden token (`url(`, `content`, `image-set`, `src`, `var(`, ...),
+   also checked with all whitespace removed, no at-rules, balanced braces at most two deep.
+6. Text gates on portal and own files: ASCII, LF, one trailing LF, lines `<= 120` columns (the CSP line is the
+   one allowed exception), no at sign in any encoding (numeric, percent or the named HTML5 entity), no phone-like
+   digit runs (single separators space, `-`, `.`, `+`, `/` or LF; parentheses are ignored), no commercial identity
+   handle (also on the letters-and-digits-only and tag-stripped views), no payment tokens or honesty-tamper phrases
+   on the portal (raw, tag-stripped, and with LF, hyphens, underscores and repeated spaces folded), and both labels
+   present.
+7. Honesty: every free-standing hex run of 12 or more characters on the portal, in any case, inside or outside a
+   `<code>` span, must be a 12-hex pin found in the launch card (or the model slice pin). The page is capped at
+   16 KiB and the card at 256 KiB, and the card's pins are read once, so the check is linear.
+8. With `--train-csv`: 0 train IDs in the portal and own files. The CSV is read with a hard 8 MiB byte cap. Each
+   scanned text is capped at 128 KiB; when more than 1,024 windows share a train-ID prefix the scan stops and
+   reports 1,025 windows (`TRAIN_ID_LEAK`, fail closed).
+
+The public helpers (`scan_html`, `scan_css`, `scan_common`, `phone_like`, `hygiene`, `honesty`, `manifest_obj`,
+`code_values`, `id_hits`, `load_train_ids`, `simulate_matrix`, `redos_bench`) check exact argument types and raise
+the module's `Refusal` instead of a built-in error; `ids_ok` never raises and only accepts a table exactly as
+`build_ids` makes it; `simulate_matrix` uses the default root only for `None`.
+
+`redos-bench` runs 52 probes at or beyond each scanner's cap, including the R0 cases
+`f27_honesty_16k_codes_vs_256k_a_card`, `f28_id_hits_128k_overlap_9char_all_hit` and
+`f07_id_hits_128k_short_m1_all_hit`, a 20,588-ID synthetic hex table, tag, phrase, nesting and attribute floods.
 
 ## Publish runbook
 

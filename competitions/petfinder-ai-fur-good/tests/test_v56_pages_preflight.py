@@ -41,6 +41,32 @@ def needed_rels():
     return sorted(rels)
 
 
+def real_text(rel):
+    with open(os.path.join(COMP, rel), "rb") as f:
+        return f.read().decode("ascii")
+
+
+HTML = real_text(P.PORTAL + "/index.html")
+CSS = real_text(P.PORTAL + "/app.css")
+GOOD_HONESTY = ("MP4_HOLD_PENDING_KOKORO NEEDS_NATIVE_REVIEW v5.2.2 <code>8e29b8774057</code> 172.5 s Kokoro-82M "
+                "docs/v521_launch_card.md <code>bf84f90a4bc8</code>")
+CARD = "v5.2.2 8e29b8774057 172.5 s Kokoro-82M"
+
+
+class StrSub(str):
+    pass
+
+
+class IntSub(int):
+    pass
+
+
+def html_codes(old, new):
+    if old not in HTML:
+        raise AssertionError("anchor missing: " + old[:40])
+    return P.codes(P.scan_html(HTML.replace(old, new, 1)))
+
+
 class TreeCase(unittest.TestCase):
     """Copies the published tree into a fresh temporary root for each test."""
 
@@ -132,13 +158,12 @@ class UnitTests(unittest.TestCase):
             P.strict_json(b"[" * 70)
 
     def test_html_whitelist(self):
-        base = P.DOCTYPE + P.CSP_LINE + "\n"
-        links = "".join('<a href="%s">x</a>' % h for h in P.HREFS)
-        self.assertEqual(P.scan_html(base + links + "\n"), [])
-        self.assertIn("HTML_HANDLER", P.codes(P.scan_html(base + links + '<p onmouseover="x">')))
-        self.assertIn("HTML_TAG", P.codes(P.scan_html(base + links + "<svg>")))
-        self.assertIn("HTML_SYNTAX", P.codes(P.scan_html(base + links + "<p class='x'>")))
-        self.assertIn("HTML_SYNTAX", P.codes(P.scan_html(base + links + "<p <a>")))
+        self.assertEqual(P.scan_html(HTML), [])
+        main = '<main class="layout">'
+        self.assertIn("HTML_HANDLER", html_codes(main, main + '<p onmouseover="x"></p>'))
+        self.assertIn("HTML_TAG", html_codes(main, main + "<svg>"))
+        self.assertIn("HTML_SYNTAX", html_codes(main, main + "<p class='x'></p>"))
+        self.assertIn("HTML_SYNTAX", html_codes(main, main + "<p <a>"))
 
     def test_honesty_backing(self):
         card = "v5.2.2 8e29b8774057 172.5 s Kokoro-82M"
@@ -248,6 +273,179 @@ class FsTests(TreeCase):
         os.mkfifo(fifo)
         with self.assertRaises(P.Refusal):
             P.load_train_ids(fifo, (1, 1))
+
+
+class Delta1Tests(TreeCase):
+    """One test per Item 768 R0 finding (I-1..I-5, N-1..N-3); every test fails on the parent commit."""
+
+    # I-1: an unlistable parent must fail closed instead of skipping the exact-case check.
+    def test_i1_unlistable_parent_hides_wrong_case(self):
+        docs = self.p("docs")
+        os.rename(self.p(P.OWN[0]), os.path.join(docs, P.OWN[0].split("/")[1].upper()))
+        os.chmod(docs, 0o111)
+        try:
+            got = self.codes()
+        finally:
+            os.chmod(docs, 0o755)
+        self.assertIn("FILE_UNSAFE", got)
+
+    def test_i1_unlistable_root_parent_refused(self):
+        os.chmod(self.tmp, 0o111)
+        try:
+            with self.assertRaises(P.Refusal):
+                P.verify_tree(os.path.join(self.tmp, "COMP"))
+        finally:
+            os.chmod(self.tmp, 0o755)
+
+    # I-2: HTML structure and CSS gaps.
+    def test_i2_link_and_a_roles_bound(self):
+        sheet = '<link rel="stylesheet" href="app.css">'
+        self.assertIn("HTML_HREF", html_codes(sheet, '<link rel="stylesheet" href="../v56/index.html">'))
+        self.assertIn("HTML_HREF", html_codes('<a href="../v56/index.html">', '<a href="app.css">'))
+        self.assertIn("HTML_LINKS", html_codes(sheet, '<link href="app.css">'))
+
+    def test_i2_duplicate_attribute(self):
+        self.assertIn("HTML_SYNTAX", html_codes('<section class="panel" aria-labelledby="start-h">',
+                                                '<section class="panel" class="panel" aria-labelledby="start-h">'))
+
+    def test_i2_meta_whitelist_and_csp_position(self):
+        self.assertIn("HTML_META", html_codes('content="no-referrer"', 'content="unsafe-url"'))
+        moved = HTML.replace(P.CSP_LINE + "\n", "", 1).replace("<body>\n", "<body>\n" + P.CSP_LINE + "\n", 1)
+        self.assertIn("CSP", P.codes(P.scan_html(moved)))
+
+    def test_i2_unclosed_tag(self):
+        self.assertIn("HTML_SYNTAX", html_codes("</main>\n", ""))
+
+    def test_i2_css_gaps(self):
+        base = "body { margin: 0; }"
+        self.assertIn("CSS", P.codes(P.scan_css(CSS.replace(base, 'body { margin: 0; content : "x"; }'))))
+        self.assertIn("CSS", P.codes(P.scan_css(CSS.replace(base, 'body { background: image-set("x.png" 1x); }'))))
+        self.assertIn("CSS", P.codes(P.scan_css("{ \xe9")))
+
+    # I-3: hash, phone, obfuscation and entity bypasses.
+    def test_i3_code_hash_variants(self):
+        for v in ("<CODE>0123456789ab</CODE>", '<code class="x">0123456789ab</code>', "<code> 0123456789ab </code>",
+                  "<code>0123456789AB</code>"):
+            self.assertEqual(P.codes(P.honesty(GOOD_HONESTY + " " + v, CARD)), ["HONESTY"], v)
+
+    def test_i3_phone_formats(self):
+        for t in ("call (555) 12" "3-4567", "+1 (555) 12" "3-4567", "+60 (12) 34" "5 6789", "012/34" "5/6789",
+                  "012 345\n67" "89"):
+            self.assertTrue(P.phone_like(t), t)
+
+    def test_i3_wrapped_and_split_phrases(self):
+        for t in ("the video\nis ready", "native  reviewed", "mp4-ready"):
+            self.assertIn("HONESTY", P.codes(P.scan_common("index.html", t, True)), t)
+        for t in ("donate\nnow", "Pay-Pal", "Pay<code>Pal</code>"):
+            self.assertIn("PAYMENT", P.codes(P.scan_common("index.html", t, True)), t)
+
+    def test_i3_obfuscated_handle(self):
+        h = P.COMMERCIAL_HANDLES[0]
+        for t in (h[:2] + "*" + h[2:], h[:2] + "<code>" + h[2:] + "</code>"):
+            self.assertIn("IDENTITY_LEAK", P.codes(P.scan_common("x", t, False)), t)
+
+    def test_i3_named_at_entity(self):
+        self.assertEqual(P.codes(P.scan_common(P.OWN[0], "x &" "commat; y", False)), ["PII"])
+
+    # I-4: bounded honesty and id_hits.
+    def test_i4_honesty_capped_and_linear(self):
+        self.assertEqual(P.codes(P.honesty("<code>abcdef012345</code>" * 10486, "")), ["FILE_OVERSIZE"])
+        self.assertIn("launch card over the size cap", str(P.honesty(GOOD_HONESTY, "a" * (P.FROZEN_CAP + 1))))
+
+    def test_i4_id_hits_flood_stops(self):
+        ids = P.build_ids(["p" * 32], ["p" * 9])
+        self.assertEqual(P.id_hits("p" * P.OWN_CAP, ids), P.MAX_ID_CANDIDATES + 1)
+        self.assertEqual(P.id_hits("a" * P.OWN_CAP, P.build_ids(["a"], ["ab"])), P.MAX_ID_CANDIDATES + 1)
+        with self.assertRaises(P.Refusal):
+            P.id_hits("p" * (P.OWN_CAP + 1), ids)
+
+    def test_i4_bench_has_f27_f28(self):
+        names = [n for n, _, _ in P._probes()]
+        self.assertIn("f27_honesty_16k_codes_vs_256k_a_card", names)
+        self.assertIn("f28_id_hits_128k_overlap_9char_all_hit", names)
+
+    # I-5: fail-closed public API.
+    def test_i5_ids_ok_never_raises(self):
+        self.assertFalse(P.ids_ok({1: 2, "n": 0, "pf": (0, frozenset())}))
+        self.assertFalse(P.ids_ok({"by_len": {3: {"abc"}}, "pf": (3, frozenset({"zzz"})), "n": 1}))
+        self.assertFalse(P.ids_ok({"by_len": {3: {123}}, "pf": (3, frozenset({123})), "n": 1}))
+        self.assertFalse(P.ids_ok({"by_len": {3: set()}, "pf": (3, frozenset({"abc"})), "n": 1}))
+        with self.assertRaises(P.Refusal):
+            P.id_hits("abc", {"by_len": {3: {"abc"}}, "pf": (3, frozenset({"zzz"})), "n": 1})
+
+    def test_i5_simulate_matrix_no_silent_default(self):
+        for bad in ("", False):
+            with self.assertRaises(P.Refusal):
+                P.simulate_matrix(bad)
+
+    def test_i5_load_train_ids_counts(self):
+        csvp = os.path.join(self.tmp, "train.csv")
+        with open(csvp, "w") as f:
+            f.write("Type,RescuerID,PetID\n1,%s,%s\n" % (P.SYN_IDS[1], P.SYN_IDS[0]))
+        for bad in ((IntSub(1), IntSub(1)), (True, True), None, [1, 1]):
+            with self.assertRaises(P.Refusal):
+                P.load_train_ids(csvp, bad)
+
+    def test_i5_direct_api_types(self):
+        calls = (lambda: P.scan_html(None), lambda: P.scan_html(StrSub(HTML)), lambda: P.scan_css(None),
+                 lambda: P.scan_css(StrSub(CSS)), lambda: P.phone_like(None), lambda: P.hygiene("x", "str"),
+                 lambda: P.manifest_obj(None), lambda: P.honesty(None, None), lambda: P.redos_bench("25"),
+                 lambda: P.redos_bench(True), lambda: P.scan_common("x", None, True))
+        for i, call in enumerate(calls):
+            with self.assertRaises(P.Refusal, msg=str(i)):
+                call()
+
+    # N-1: bare domains.
+    def test_n1_bare_domains(self):
+        for t in ("example.com", "vimeo.com", "t.me/shelter", "wa.me/12"):
+            self.assertIn("URL", html_codes("Privacy</h2>", "Privacy " + t + "</h2>"), t)
+
+    # N-2: each GC mode uses the median of 3 runs.
+    def test_n2_median_of_three(self):
+        calls = []
+        old_probes, old_time = P._probes, P._time
+        P._probes = lambda: [("one", lambda: "x", len)]
+        P._time = lambda fn: calls.append(1) or 1.0
+        try:
+            rep, rc = P.redos_bench()
+        finally:
+            P._probes, P._time = old_probes, old_time
+        self.assertEqual((rc, len(calls)), (0, 6))
+
+    # N-3: bounded train.csv read and link targets from the parsed hrefs.
+    def test_n3_train_csv_bounded_read(self):
+        csvp = os.path.join(self.tmp, "train.csv")
+        with open(csvp, "w") as f:
+            f.write("Type,RescuerID,PetID\n1,%s,%s\n" % (P.SYN_IDS[1], P.SYN_IDS[0]))
+        caps = []
+        old = P.CappedReader
+
+        class Spy(old):
+            def __init__(self, fd, cap):
+                caps.append(cap)
+                super().__init__(fd, cap)
+
+        P.CappedReader = Spy
+        try:
+            P.load_train_ids(csvp, (1, 1))
+        finally:
+            P.CappedReader = old
+        self.assertEqual(caps, [P.CSV_CAP])
+        fd = os.open(csvp, os.O_RDONLY)
+        try:
+            with self.assertRaises(P.Refusal):
+                old(fd, 8).read()
+        finally:
+            os.close(fd)
+
+    def test_n3_link_target_from_parsed_hrefs(self):
+        files = P.read_tree(self.root)[1]
+        html = HTML.replace('<a href="../v56/index.html">Open', '<a href="../v56_share_studio/index.html">Open'
+                            ' ../v56/index.html', 1)
+        files[P.PORTAL + "/index.html"] = html.encode("ascii")
+        files = P._reseal(files)
+        del files["web/v56/index.html"]
+        self.assertNotIn("LINK_TARGET", P.codes(P.verify_files(files)))
 
 
 if __name__ == "__main__":
