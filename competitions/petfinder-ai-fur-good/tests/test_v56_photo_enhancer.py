@@ -892,5 +892,110 @@ class Delta5Tests(unittest.TestCase):
             self.assertIn(n, probes)
 
 
+def strip_oracle(text):
+    """Slow reference for pe._strip_comments: one character at a time."""
+    out, i, n = [], 0, len(text)
+    terms = "\n\r\u2028\u2029"
+    while i < n:
+        two = text[i:i + 2]
+        if two == "/*":
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return None
+            out.append("\n" if any(c in terms for c in text[i + 2:end]) else " ")
+            i = end + 2
+        elif two == "//":
+            out.append(" ")
+            i += 2
+            while i < n and text[i] not in terms:
+                i += 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+class Delta6Tests(unittest.TestCase):
+    """Item 786 D5 blind re-review D5-I-1, D5-N-1 and D5-N-2: every method fails on the parent 6058ee532aea."""
+
+    MID = Delta5Tests.MID
+    PRE = Delta5Tests.PRE
+    RCE = Delta5Tests.RCE
+
+    def assert_hold(self, snippet):
+        js = js_insert(self.PRE + snippet)
+        self.assertIsNone(pe.js_code_view(js), msg=snippet)
+        files, trees = base_tree()
+        files[pe.APP + "/enhancer.js"] = js.encode("ascii")
+        pe._reseal(files)
+        findings = pe.verify_files(files, trees)
+        self.assertIn("JS_PUNCT", pe.codes(findings), msg=snippet)
+        self.assertEqual(pe.report(findings, files, trees, None)["status"], "PHOTO_ENHANCER_HOLD", msg=snippet)
+
+    # D5-I-1: Annex B.1.3 HTML-like comments '<!--' and '-->' are line comments in a classic script
+    def test_d5i1_html_like_comments_refused(self):
+        m, r = self.MID, self.RCE
+        for snippet in ("<!-- /*\n" + m + "\n<!-- */",
+                        "<!-- /*\n" + r + "\n<!-- */",
+                        "--> /*\n" + m + "\n--> */",
+                        "--> /*\n" + r + "\n--> */",
+                        "/* m\n*/ --> /*\n" + m + "\n--> */"):
+            self.assert_hold(snippet)
+        self.assertIn("<!--", pe.JS_FORBIDDEN)
+        self.assertIn("-->", pe.JS_FORBIDDEN)
+        self.assertIsNone(pe.js_code_view("a = 1; <!-- b"))
+        self.assertIsNone(pe.js_code_view("a = 1;\n--> b"))
+        self.assertEqual(pe.scan_js(script()), [])
+
+    def test_d5i1_hashbang_refused(self):
+        self.assertIsNone(pe.js_code_view("#! x\nconst a = 1;"))
+        self.assertIsNone(pe.js_code_view("#! /*\nconst zr = 1;\n*/"))
+        self.assertIn("JS_PUNCT", [f["code"] for f in pe.scan_js("#! /*\n" + script())])
+
+    # D5-N-1: non-ASCII JS whitespace in a direct scan_js / js_code_view / js_string_index call
+    def test_d5n1_non_ascii_whitespace_direct_calls(self):
+        for ws in ("\xa0", "\ufeff", "\u2000", "\u200a", "\u202f", "\u205f", "\u3000"):
+            js = js_insert(self.PRE + "if" + ws + "(1) /a[/*]/; " + self.MID + " /a[*/]/g;")
+            self.assertIsNone(pe.js_code_view(js), msg=repr(ws))
+            self.assertIn("JS_PUNCT", [f["code"] for f in pe.scan_js(js)], msg=repr(ws))
+        for code in ("if\xa0(1)", "if\ufeff(1)", 'a\xa0["k"]', '{ ["k"]\xa0: 1 }', '{ ["k"]\xa0() {} }',
+                     'class ZC { ["k"]\xa0= 1; }'):
+            self.assertTrue(pe.js_string_index(code), msg=repr(code))
+        self.assertFalse(pe.js_string_index('const a = ["x"];'))
+        self.assertEqual(pe._strip_comments("a /*\u2028*/ b"), "a \n b")
+
+    # D5-N-2: every JS probe reaches 64 KiB; the tight 3-char '//<U+2028>' flood stays fast; parity vs oracle
+    def test_d5n2_probe_sizes_and_strip_comments_speed(self):
+        j = pe.CAPS["enhancer.js"]
+        self.assertEqual(j, 65536)
+        js_runs = (pe.scan_js, pe._division_only, pe.js_string_index, pe._strip_comments)
+        names = set()
+        for name, build, run in pe._probes():
+            names.add(name)
+            if run in js_runs:
+                data = build()
+                self.assertGreaterEqual(len(data), 65536, msg=name)
+                if run is pe.scan_js:
+                    self.assertLessEqual(len(data), j, msg=name)
+        for n in ("d6_js_line_comment_ls_tight", "d6_js_html_comment_flood", "d6_js_nbsp_flood"):
+            self.assertIn(n, names)
+        for flood in ("//\u2028" * (j // 3 + 1), "//\r" * (j // 3 + 1), "/*\u2029*/" * (j // 5 + 1),
+                      "/*\u2028*/ a / b" * (j // 11 + 1)):
+            self.assertGreaterEqual(len(flood), 65536)
+            self.assertLessEqual(gc_median_ms(lambda: pe._strip_comments(flood)), 20.0, msg=repr(flood[:6]))
+        alphabet = ("/*", "*/", "//", "/", "*", "\n", "\r", "\u2028", "\u2029", "a", " ")
+        cases = ["", "/", "//", "/*", "*/", "/**/", "/*/", "//\r\n", "a//b\u2028c", "/*\r*/x//y\u2029z"]
+        seed = 786
+        for _ in range(3000):
+            parts = []
+            for _k in range(seed % 13):
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                parts.append(alphabet[seed % len(alphabet)])
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            cases.append("".join(parts))
+        for text in cases:
+            self.assertEqual(pe._strip_comments(text), strip_oracle(text), msg=repr(text))
+
+
 if __name__ == "__main__":
     unittest.main()

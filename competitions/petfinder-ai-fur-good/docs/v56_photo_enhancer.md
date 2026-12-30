@@ -241,6 +241,35 @@ byte-for-byte the Delta-4 files.
 `redos-bench` gained 10 Delta-5 probes (84 in total, all 64 KiB inputs, still 20 ms per probe with GC on and
 off). `simulate-matrix` is unchanged.
 
+## Delta-6 verifier hardening (Item 786 D5 re-review)
+
+Only the verifier, its tests and this note changed; the four static files under `web/v56_photo_enhancer/` are
+byte-for-byte the Delta-5 files.
+
+- D5-I-1 HTML-like comments: `index.html` loads `enhancer.js` as a classic script, where ECMA-262 Annex B.1.3
+  reads `<!--` (anywhere outside strings and comments) and `-->` (at a line start, or after a multiline block
+  comment) as line comments, even in strict mode. `<!-- /*` therefore hid a block comment opener from the
+  browser while `_strip_comments()` erased the live code up to `<!-- */` or `--> */`. `<!--` and `-->` are now
+  in `JS_FORBIDDEN` (`JS_PUNCT`), and `js_code_view()` returns `None` for either token, so direct callers fail
+  closed as well. A hashbang first line (`#!`) is refused the same way. The frozen page holds none of the three.
+- D5-N-1 non-ASCII whitespace: `js_code_view()` returns `None` (so a direct `scan_js()` call reports
+  `JS_PUNCT`) and `js_string_index()` returns `True` for any non-ASCII text. NBSP, BOM, U+2000..U+200A, U+202F,
+  U+205F and U+3000 are JS whitespace but became `#` in the byte passes. Through `verify`, `hygiene()` already
+  refused non-ASCII; this makes direct calls self-contained. `_strip_comments()` stays Unicode-aware (CR,
+  U+2028, U+2029) for its own direct callers and tests.
+- D5-N-2 bench: `_strip_comments()` now finds terminators in a same-length copy of the text with CR, U+2028 and
+  U+2029 replaced by LF (three C-level `replace` calls, skipped when none is present), so every line comment end
+  and every block comment body test is one C-level `find`. This is used instead of the regular expression the
+  Delta-6 spec suggested: the verifier has no `re` import and no regular expressions by design, and the spec
+  also asked for zero new imports. Every `redos-bench` probe on a JS entry point (`scan_js`, `_division_only`,
+  `js_string_index`, `_strip_comments`) is now at least 64 KiB (65,536 characters; shorter inputs are padded
+  with trailing spaces, `scan_js` inputs stay within the 65,536-character cap). The non-ASCII probes time
+  `_strip_comments()` directly, since `scan_js()` now refuses them up front. HTML, CSS and MANIFEST probes keep
+  their own smaller file caps (16 KiB, 8 KiB, 4 KiB): a longer input would only time the over-cap exit.
+
+`redos-bench` gained 7 Delta-6 probes (91 in total), including the tight 3-character `//<U+2028>` flood.
+`simulate-matrix` is unchanged.
+
 ## Holds and identity
 
 Holds are unchanged: `MP4_HOLD_PENDING_KOKORO` (the only demo video stays the v5.2.2 baseline) and

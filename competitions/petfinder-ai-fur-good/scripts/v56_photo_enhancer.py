@@ -133,7 +133,8 @@ JS_BANNED = frozenset((
     "getOwnPropertyDescriptor", "getOwnPropertyDescriptors", "getPrototypeOf", "setPrototypeOf"))
 JS_URL_TOKENS = ("//", "http", "www.", "data:", "blob:", "javascript", "vbscript", "mailto:", "ftp:", "wss:", "ws:",
                  "cdn", "googleapis", "unpkg", "jsdelivr", "cloudflare")
-JS_FORBIDDEN = ("\\", "`", "${") + JS_URL_TOKENS
+# "<!--" and "-->" (D5-I-1): ECMA-262 Annex B.1.3 HTML-like comments open a line comment in a classic script.
+JS_FORBIDDEN = ("\\", "`", "${", "<!--", "-->") + JS_URL_TOKENS
 JS_REQUIRED = ("toBlob", "createImageBitmap", "getImageData", "putImageData", "addEventListener", "textContent",
                "createElement", "grayWorld", "lumaGrid", "makeSample", "cropRect")
 CSS_FORBIDDEN = ("url(", "import", "expression", "behavior", "binding", "javascript", "\\", "/*", "<", ">",
@@ -425,13 +426,16 @@ def _strip_comments(text):
     /*<LF>*/ /r/ keeps the newline that _division_only refuses). A line comment ends at the first of those four
     terminators, which is kept in place (D5 self-found sibling of D4-I-2: ending only at LF would hide live code
     after a CR, U+2028 or U+2029 in a direct scan_js call). Not string-aware (js_code_view only calls it on code
-    outside string literals). Linear: each opener and terminator position is searched for once (cached until passed)
-    and each block comment body is scanned once per terminator."""
+    outside string literals). Linear: each opener position is searched for once (cached until passed); terminators
+    are found in lt, a same-length copy of text with CR, U+2028 and U+2029 replaced by LF (three C-level replace
+    calls, skipped when none is present; D5-N-2), so each line comment end and each block comment body test is a
+    single C-level find (no regular expressions, no per-terminator Python loop)."""
     parts, i, n = [], 0, len(text)
     nb, nl = text.find("/*"), text.find("//")
-    # Fast path: with no CR, U+2028 or U+2029 anywhere, LF is the only terminator (three C-level scans up front).
-    terms = _JS_LINE_TERMINATORS if any(t in text for t in _JS_LINE_TERMINATORS[1:]) else ("\n",)
-    lt = [0] * len(terms)
+    lt = text
+    for t in _JS_LINE_TERMINATORS[1:]:
+        if t in lt:
+            lt = lt.replace(t, "\n")
     while i < n:
         if 0 <= nb < i:
             nb = text.find("/*", i)
@@ -445,21 +449,13 @@ def _strip_comments(text):
             if end < 0:
                 return None
             parts.append(text[i:nb])
-            seg = text[nb + 2:end]
-            parts.append("\n" if any(t in seg for t in terms) else " ")
+            parts.append("\n" if lt.find("\n", nb + 2, end) >= 0 else " ")
             i = end + 2
         else:
             parts.append(text[i:nl])
             parts.append(" ")
-            if len(terms) == 1:
-                end = text.find("\n", nl + 2)
-                i = n if end < 0 else end
-                continue
-            for k, t in enumerate(terms):
-                if 0 <= lt[k] < nl + 2:
-                    lt[k] = text.find(t, nl + 2)
-            ends = [p for p in lt if p >= 0]
-            i = min(ends) if ends else n
+            end = lt.find("\n", nl + 2)
+            i = n if end < 0 else end
     return "".join(parts)
 
 
@@ -551,9 +547,15 @@ def js_code_view(text):
     hides live code up to a quoted comment closer). It also returns None when any '/' left outside strings and
     comments is not binary division (_division_only), so no regex literal survives: /[/*]/ ... /[*/]/ and /"/ are
     refused instead of being read as a comment or a quote. Given those rules the quote positions alone fix every
-    string, so every step is a C-level split, join, translate or find (comments: one find per comment)."""
+    string, so every step is a C-level split, join, translate or find (comments: one find per comment).
+    Delta-6: also None for non-ASCII text (D5-N-1: NBSP, BOM and other Unicode JS whitespace would otherwise become
+    '#' in the byte passes), for an Annex B.1.3 HTML-like comment token '<!--' or '-->' anywhere (D5-I-1: a classic
+    script reads '<!-- /*' as a line comment, so a later '/*' would hide live code from _strip_comments) and for a
+    hashbang '#!' first line (a comment the token rules here do not model)."""
     if type(text) is not str:
         raise Refusal("js_code_view needs a str")
+    if not text.isascii() or "<!--" in text or "-->" in text or text.startswith("#!"):
+        return None
     if _JS_SENTINEL in text:
         return None
     parts = text.replace("'", '"').split('"')
@@ -636,9 +638,12 @@ def js_string_index(code):
     variable keys (const k = ...; x[k]) are an explicit static-analysis boundary. The ']:' and '](' tests are one
     C-level whitespace delete and two substring finds; then one pass over the bracket positions only (C-level
     filter); each outermost index region is then searched once for a quote or slash, and the '[...] =' test uses a
-    bisect over the quote and slash positions (built once, on first need), so it stays linear (n log n at most)."""
+    bisect over the quote and slash positions (built once, on first need), so it stays linear (n log n at most).
+    Non-ASCII code is True (D5-N-1, fail closed: Unicode whitespace such as NBSP is not in _JS_WS)."""
     if type(code) is not str:
         raise Refusal("js_string_index needs a str")
+    if not code.isascii():
+        return True
     squeezed = code.encode("ascii", "replace").translate(None, _WS_BYTES)
     if b"]:" in squeezed or b"](" in squeezed:
         return True
@@ -1541,7 +1546,7 @@ def _probes():
     h, j, c, o = CAPS["index.html"], CAPS["enhancer.js"], CAPS["app.css"], OWN_CAP
     syn = build_ids([SYN_IDS[1]], [SYN_IDS[0]])
     present = set()
-    return [
+    rows = [
         ("html_lt_flood", lambda: "<" * h, lambda t: scan_html(t, present)),
         ("html_open_tag_flood", lambda: "<p>" * (h // 3), lambda t: scan_html(t, present)),
         ("html_attr_flood", lambda: "<p " + "a " * (h // 2 - 2) + ">", lambda t: scan_html(t, present)),
@@ -1625,14 +1630,37 @@ def _probes():
         ("d5_js_for_await_flood", lambda: "for await (x) /b" * (j // 16), scan_js),
         ("d5_js_for_await_direct", lambda: "for await (x) /b" * (j // 16), _division_only),
         ("d5_js_for_await_balanced", lambda: "for await (x of y) z / b;" * (j // 25), scan_js),
-        ("d5_js_multiline_comment_flood", lambda: "/*\n*/" * (j // 6), scan_js),
-        ("d5_js_ls_comment_flood", lambda: "/*\u2028*/ a / b" * (j // 13), scan_js),
+        # Delta-6 (D5-N-2): the two floods below now reach 64 KiB; the non-ASCII floods time _strip_comments
+        # directly, since js_code_view (and so scan_js) refuses non-ASCII text up front since Delta-6 (D5-N-1).
+        ("d5_js_multiline_comment_flood", lambda: "/*\n*/" * (j // 5), scan_js),
+        ("d5_js_ls_comment_flood", lambda: "/*\u2028*/ a / b" * (j // 11), _strip_comments),
         ("d5_js_long_comment_no_lt", lambda: "/*" + "x" * (j - 4) + "*/", scan_js),
-        ("d5_js_long_comment_tail_lt", lambda: "/*" + "x" * (j - 5) + "\u2029*/", scan_js),
+        ("d5_js_long_comment_tail_lt", lambda: "/*" + "x" * (j - 5) + "\u2029*/", _strip_comments),
         ("d5_js_vt_index_flood", lambda: "a\x0b[0]" * (j // 5), scan_js),
         ("d5_js_line_comment_flood", lambda: "//\n" * (j // 3), scan_js),
-        ("d5_js_line_comment_ls_flood", lambda: "// a\u2028" * (j // 5), scan_js),
+        ("d5_js_line_comment_ls_flood", lambda: "// a\u2028" * (j // 5), _strip_comments),
+        # Delta-6 probes (64 KiB each)
+        ("d6_js_line_comment_ls_tight", lambda: "//\u2028" * (j // 3 + 1), _strip_comments),
+        ("d6_js_line_comment_cr_tight", lambda: "//\r" * (j // 3 + 1), _strip_comments),
+        ("d6_js_block_comment_ps_flood", lambda: "/*\u2029*/" * (j // 5 + 1), _strip_comments),
+        ("d6_js_html_comment_flood", lambda: "<!--" * (j // 4), scan_js),
+        ("d6_js_html_close_flood", lambda: "-->" * (j // 3), scan_js),
+        ("d6_js_nbsp_flood", lambda: "if\xa0(1)" * (j // 6), scan_js),
+        ("d6_js_nbsp_index_direct", lambda: "a\xa0[0]" * (j // 5 + 1), js_string_index),
     ]
+    # Every probe on a JS entry point is at least the enhancer.js cap (64 KiB): a shorter input is padded with
+    # spaces (D5-N-2). HTML, CSS and MANIFEST probes stay at their own (smaller) file caps: a longer input would only
+    # exercise the over-cap early exit.
+    js_runs = (scan_js, _division_only, js_string_index, _strip_comments)
+    return [(name, _pad_build(build, j) if run in js_runs else build, run) for name, build, run in rows]
+
+
+def _pad_build(build, n):
+    """build, wrapped so its str result is padded with trailing spaces to at least n characters."""
+    def padded():
+        s = build()
+        return s + " " * (n - len(s)) if len(s) < n else s
+    return padded
 
 
 def _safe_json(b):
