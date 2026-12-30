@@ -55,20 +55,38 @@ as `{"bytes": int, "sha256": str}` with exact types (`6.0` and `true` are mismat
 `/v56_portal/` must also carry `video_status` and `translation_status` (`PAGES_STATUS_MISSING`), pinned or not.
 
 Strict JSON refuses duplicate keys, `NaN`, more than 32 levels and any number longer than 32 characters (the same
-answer on Python 3.9, 3.12 and 3.13).
+answer on Python 3.9, 3.12 and 3.13). Every float is also checked with `math.isfinite`, so an overflowing literal
+such as `1e309` or `-1e309` (which `float()` turns into an infinity) is refused as `MALFORMED` on all three.
 
 ## Scanners
 
-All scanners are linear: C-level string and bytes passes (`count`, `translate`, `split`, NFKC) and, for train IDs,
-one set lookup per window of each ID length inside each letters-and-digits run. There are no regular expressions.
+All scanners are linear: C-level string and bytes passes (`count`, `translate`, `split`, NFKD/NFKC) and, for
+train IDs, one set lookup per window of each ID length inside each letters-and-digits run. The only regular
+expression is one bracket character class (no alternation, no repetition, so no backtracking) searched once per
+folded view.
 
-The folded view used by the commercial, video, train-ID and placeholder scanners is NFKC plus casefold with every
-Unicode format character (category `Cf`: zero-width space, soft hyphen, bidi controls, tag characters) removed
-through one cached translate table, so invisible characters cannot split a marker.
+The folded view used by every scanner (at sign, commercial, video, train ID, placeholder) is NFKC plus casefold
+with every Unicode format character (category `Cf`: zero-width space, soft hyphen, bidi controls, tag characters)
+removed through one cached translate table, so invisible characters cannot split a marker. Fast path: NFKC is
+NFC of NFKD, and canonical composition only joins a pair whose second character is a known composition second
+half. The character class holds those second halves (plus the Hangul medial and final jamo), every character
+whose NFKD contains one, the Hangul syllables and every BMP `Cf` character, built once at import from the running
+Python's Unicode tables (all decompositions sit below U+30000); every supplementary-plane character is in the
+class as one range, so it stays a constant-time BMP lookup and such texts take the exact slow path. A non-ASCII
+text with no match in that class is folded with NFKD, which equals NFKC for it; any other text takes the Cf
+translate and full NFKC as before. The fast path runs NFKD and casefold in chunks of about 4,096 input characters
+cut just before a starter (combining class 0, also for the first character of its NFKD; at most 16 characters
+are tried per cut, else the rest is one piece), and casefold of any long folded view runs in 64 Ki character
+chunks (case folding maps each character on its own), so an 18x expanding input never needs one full-size
+scratch buffer. The unit tests check the equality for every code point below U+30000, for composing samples and
+across chunk cuts, and `id_hits_ufdfa_18x_cap` now folds in about 5 ms instead of close to the 20 ms limit.
 
-- At sign: the plain sign, fullwidth and small forms, decimal and hex HTML entities with any zero padding and with
-  or without the semicolon, the named entity, percent encoding, backslash escapes, and the spelled-out word in
-  square, round, curly or angle brackets (matched with whitespace removed).
+- At sign: on the folded view, the plain sign, fullwidth and small forms, decimal and hex HTML entities with any
+  zero padding and with or without the semicolon, the named entity, percent encoding, the backslash escapes
+  (four-digit `u` escape, `x` escape and the ES6 code point escape with any zero padding), and the spelled-out
+  word in square, round, curly or angle brackets (matched with whitespace removed; the whitespace-free view is
+  built whenever an opening bracket or both an `a` and a `t` occur). Because the view is folded, zero-width
+  characters inside a form and fullwidth brackets, letters, digits or entities are caught too.
 - Commercial cross-links: the commercial handle and the long marketplace names on the letters-and-digits-only
   view (separators cannot split them); the short marketplace names as whole words, also after removing hyphens,
   underscores and Unicode dashes, and with digits or a commercial suffix glued on (so ordinary code such as
@@ -81,9 +99,21 @@ through one cached translate table, so invisible characters cannot split a marke
   into other letters adds no windows.
 - Strict text (the three own files): pure ASCII without C0 controls or DEL other than tab and LF, LF only,
   `max_col <= 120`, final LF, and every at-sign form.
-- Route assets: `.css` is the only extension exempt from the at-sign check (it carries at-rules). `.html`, `.json`
-  and other assets get every form; `.js` gets every form except the backslash escapes, because the frozen share
-  studio script carries an escaped at sign inside its own at-sign filter list.
+- Route assets: `.css` is the only extension exempt from the at-sign check (it carries at-rules). `.html`, `.json`,
+  `.js` and other assets get every form, backslash escapes included. The one exception is the frozen
+  `web/v56_share_studio/share_studio.js` line 79, the Share Studio's own at-sign filter list, which declares
+  `AT_SIGNS` as a frozen array of three escape literals (the four-digit `u` escapes of U+0040, U+FF20 and U+FE6B).
+  That exact line is stored as `JS_AT_CONSTANT` (built from parts, so this repo's own files never carry it) and is
+  cut out before the scan only when the file is `JS_AT_FILE` (that exact path), the constant occurs there exactly
+  once and it stands alone on its line (only spaces or tabs around it). Any other copy, a second copy, code on the
+  same line, any other `.js` file or any other escape in that file is still an `AT_SIGN` finding.
+- Media candidates (`check_media`): every string value and key except the pinned v5.2.2 link is joined with LF
+  (at most 512 Ki characters in total, else `OVERSIZE`) and the video, at-sign and commercial scanners each run
+  once on the joined text, so thousands of short strings cost one pass. A form split across two strings can only
+  add a finding. The exemption removes exactly one string equal to the link, and only when the baseline holds that
+  exact link, so an equal string anywhere else is still scanned. The walk keeps no paths and refuses a dict or list
+  wider than the remaining node budget before touching any child (children are counted when their container is
+  opened, so the stack never holds more than the budget), so a 500,000-item list is refused in microseconds.
 
 ## Hold override
 
@@ -102,7 +132,8 @@ iterative walk (at most 32 levels and 10,000 nodes). The seal is an integrity se
 
 The tests print nothing, use temp dirs under `/private/tmp` (prefix `i776.`) that they remove, and use a
 synthetic ID table (prefix `zq`, which no real hex ID has) instead of `train.csv`. `Delta1Tests` reproduces each
-Item 776 R0 blind-review finding (`I-1` to `I-5`, `N-1` to `N-3`).
+Item 776 R0 blind-review finding (`I-1` to `I-5`, `N-1` to `N-3`); `Delta2Tests` reproduces each Delta-1 blind
+re-review finding (`D1-I-1` to `D1-I-3`, `D1-N-1`, `D1-N-2`) with its fresh probes `f01` to `f11`.
 
 ## Limits
 

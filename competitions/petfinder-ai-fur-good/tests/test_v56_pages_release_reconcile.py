@@ -482,5 +482,151 @@ class Delta1Tests(TmpCase):
         self.assertIn("AT_SIGN: web/x/index.html", M.scan_blob("web/x/index.html", esc, None, False))
 
 
+BS = "\\"
+ES6 = BS + "u{"
+JS_FILE = "web/v56_share_studio/share_studio.js"
+JS_CONST = "const AT_SIGNS = Object.freeze([\"" + BS + "u0040\", \"" + BS + "uff20\", \"" + BS + "ufe6b\"]);"
+JS_ESCAPES = (BS + "u0040", BS + "x40", ES6 + "40}", ES6 + "0040}")
+
+
+def media_with(extra):
+    mb = M.media_block()
+    mb["v56"] = dict(mb["v56"], extra=extra)
+    return mb
+
+
+class Delta2Tests(TmpCase):
+    """One test per Item 776 Delta-1 blind re-review finding (D1-I-1..D1-I-3, D1-N-1..D1-N-2) and its fresh probes
+    f01..f11; each fails on the Delta-1 commit aedd3a347caa."""
+
+    def test_d1_i1_f06_spaced_bracket_tokens(self):
+        for s in ("user [ a" + " t ] example.org", "user [a" + " t] example.org", "user (a\tt) example.org",
+                  "user {\na" + "\nt\n} example.org", "user < a" + " t > example.org"):
+            self.assertGreaterEqual(M.at_sign_hits(s), 1, repr(s))
+        self.assertEqual(M.at_sign_hits("chat [ a" + " t ] x"), 1)
+        for s in ("a cat sat on the mat", "[ab] (tt) {x} <y>", "attic"):
+            self.assertEqual(M.at_sign_hits(s), 0, s)
+
+    def test_d1_i1_f07_f08_cf_and_fullwidth_forms(self):
+        for s in ("user [a\u200bt] x", "user &\u200b#64; x", "user %\u200b40 x", "user &com\u200bmat; x",
+                  "user " + BS + "u00\u200b40 x", "user \uff3bat\uff3d x", "user [\uff41\uff54] x",
+                  "user \uff05\uff14\uff10 x", "user \uff06\uff03\uff16\uff14\uff1b x", "user \u00ad[a\u00adt] x",
+                  "user &#\uff10\uff10\uff16\uff14; x", "user \uff3c\uff55\uff10\uff10\uff14\uff10 x"):
+            self.assertGreaterEqual(M.at_sign_hits(s), 1, repr(s))
+
+    def test_d1_i1_f05_es6_zero_padded(self):
+        for s in ("x" + ES6 + "40}y", "x" + ES6 + "0040}y", "x" + ES6 + "000000040}y",
+                  "x" + ES6.upper() + "0040}y"):
+            self.assertEqual(M.at_sign_hits(s), 1, s)
+            self.assertEqual(M.at_sign_hits(s, escapes=False), 0, s)
+        for s in ("x" + ES6 + "400}y", "x" + ES6 + "4}y", "x" + ES6 + "0041}y", ES6 * 5):
+            self.assertEqual(M.at_sign_hits(s), 0, s)
+        body = ("x" + ES6 + "0040}\n").encode("ascii")
+        for name in ("web/x/index.html", "web/x/MANIFEST.json"):
+            self.assertIn("AT_SIGN: " + name, M.scan_blob(name, body, None, False))
+        self.assertIn("AT_SIGN: x.md", M.scan_blob("x.md", body, None, True))
+
+    def test_d1_i1_f01_f04_js_escapes_and_exact_constant(self):
+        for esc in JS_ESCAPES:
+            blob = ('const m = "alice' + esc + 'example.com";\n').encode("ascii")
+            for name in ("web/v56/evil.js", "web/v56/core.js", JS_FILE, "web/x/index.html",
+                         "web/x/MANIFEST.json"):
+                self.assertIn("AT_SIGN: " + name, M.scan_blob(name, blob, None, False), (esc, name))
+            self.assertIn("AT_SIGN: x.md", M.scan_blob("x.md", blob, None, True), esc)
+        with open(os.path.join(ROOT, JS_FILE), "rb") as fh:
+            real = fh.read()
+        self.assertEqual(real.count(JS_CONST.encode("ascii")), 1)
+        self.assertIn(b"\n  " + JS_CONST.encode("ascii") + b"\n", real)
+        self.assertEqual(M.scan_blob(JS_FILE, real, None, False), [])
+        self.assertEqual((M.JS_AT_FILE, M.JS_AT_CONSTANT, M.AT_ES6), (JS_FILE, JS_CONST, ES6))
+        line = ("  " + JS_CONST + "\n").encode("ascii")
+        self.assertEqual(M.scan_blob(JS_FILE, b"var a = 1;\n" + line + b"var b = 2;\n", None, False), [])
+        for blob, name in ((line, "web/v56/other.js"), (line * 2, JS_FILE),
+                           (("x = 1; " + JS_CONST + "\n").encode("ascii"), JS_FILE),
+                           (("  " + JS_CONST + " y();\n").encode("ascii"), JS_FILE),
+                           (line + ('s = "alice' + BS + 'x40b";\n').encode("ascii"), JS_FILE),
+                           (line, "web/v56_share_studio/Share_Studio.js")):
+            self.assertIn("AT_SIGN: " + name, M.scan_blob(name, blob, None, False), blob[:40])
+        self.assertIn("AT_SIGN: x.md", M.scan_blob("x.md", line, None, True))
+
+    def test_d1_i2_f09_json_non_finite_overflow(self):
+        for raw in (b"[1e309]", b"[-1e309]", b'{"a": 1e400}', b"[1.5e308, 2e308]", b"[-9.9e999]"):
+            refused(self, "MALFORMED", lambda raw=raw: M.load_json_strict(raw))
+        self.assertEqual(M.load_json_strict(b"[1.5e308, -1e-400, 0.5]"), [1.5e308, -0.0, 0.5])
+
+    def test_d1_i3_f10_wide_containers_refused_before_push(self):
+        # 12x the node budget (the parent pushes every item first: 9-20 ms); the 500,000-item case runs in the
+        # separate Gate 3 process, so this process does not keep a 4 MiB block resident.
+        wide = {"v522_baseline": {}, "v56": {"x": [0] * 120000}}
+        self.assertEqual(len(wide["v56"]["x"]), 120000)
+        refused(self, "OVERSIZE", lambda: M.check_media(wide))
+        self.assertLessEqual(worst_ms(lambda: refused(self, "OVERSIZE", lambda: M.check_media(wide))), 2.0)
+        refused(self, "OVERSIZE", lambda: M._strings(dict.fromkeys(range(10001), 0)))
+        refused(self, "OVERSIZE", lambda: M._strings([[0] * 6000, [0] * 6000]))
+        self.assertEqual(len(M._strings([[0] * 4000, [0] * 4000])), 0)
+        self.assertLessEqual(worst_ms(lambda: refused(self, "OVERSIZE", lambda: M._strings(
+            [[0] * 6000, [0] * 6000]))), 10.0)
+
+    def test_d1_i3_f11_check_media_scans_once(self):
+        many_str = media_with(["s%04d" % i for i in range(9900)])
+        many_key = media_with({"k%04d" % i: 0 for i in range(4500)})
+        self.assertEqual(M.check_media(many_str), ["MEDIA_SHAPE"])
+        self.assertEqual(M.check_media(many_key), ["MEDIA_SHAPE"])
+        self.assertLessEqual(worst_ms(lambda: M.check_media(many_str)), 8.0)
+        self.assertLessEqual(worst_ms(lambda: M.check_media(many_key)), 8.0)
+        items, keys = many_str["v56"]["extra"], many_key["v56"]["extra"]
+        for bad, code in (("clip.mp4", "INVENTED_VIDEO_URL"), ("a" + M.AT + "b", "MEDIA_TEXT"),
+                          ("x " + W1 + " y", "MEDIA_TEXT"), ("[a\u200bt]", "MEDIA_TEXT")):
+            old, items[4321] = items[4321], bad
+            self.assertIn(code, M.check_media(many_str), bad)
+            items[4321] = old
+            keys[bad] = 0
+            self.assertIn(code, M.check_media(many_key), bad)
+            del keys[bad]
+        self.assertEqual(M.check_media(M.media_block()), [])
+        self.assertIn("INVENTED_VIDEO_URL", M.check_media(media_with([M.V522_URL])))
+        self.assertIn("INVENTED_VIDEO_URL", M.check_media(media_with({M.V522_URL: 0})))
+        drift = M.media_block()
+        drift["v522_baseline"]["unlisted_demo_link"] = M.V522_URL + "x"
+        self.assertIn("INVENTED_VIDEO_URL", M.check_media(drift))
+        refused(self, "OVERSIZE", lambda: M.check_media(media_with(["y" * 200000] * 3)))
+
+    def test_d1_n1_fold_fast_path_exact_and_fast(self):
+        self.assertLessEqual(worst_ms(lambda: M.id_hits("\ufdfa" * 29127, BIG)), 15.0)
+        import unicodedata
+        mism = 0
+        for c in range(0x30000):
+            ch = chr(c)
+            if M.fold(ch) != unicodedata.normalize("NFKC", ch.translate(M._CF_TABLE)).casefold():
+                mism += 1
+        self.assertEqual(mism, 0)
+        for s in ("e\u0301\ufdfa", "\u1100\u1161\u11a8", "\uac00\u11a8", "\u0dd9\u0dcf", "A\u030a\u212b",
+                  "\ufb01\u0301", "x\u200by\ufdfa", "\u3389\u0308", "\u1e9b\u0323", "\u0b47\u0b3e"):
+            self.assertEqual(M.fold(s), unicodedata.normalize("NFKC", s.translate(M._CF_TABLE)).casefold(), s)
+        # Chunked fast path: non-composing marks (ccc 1 and 234) and long non-starter runs across chunk cuts.
+        for s in (("\ufdfa\u0360\u0335" * 3000), ("\u00b5" * 4095 + "\u0360" * 40 + "\u03a3" * 9000),
+                  ("\u2163" * 4090 + "\u0335\u0360" * 9 + "\uff21" * 5000), ("\u0335" * 30000),
+                  ("\u3389\u0360" * 2047 + "\u0360\u0335" + "\u3389" * 4100)):
+            self.assertIsNone(M._COMPOSE_RE.search(s))
+            self.assertEqual(M.fold(s), unicodedata.normalize("NFKC", s).casefold())
+        s = "\u00df\u0130\u03a3\u1e9e\u0149x" * 30000
+        self.assertEqual(M._casefold(s), s.casefold())
+
+    def test_d1_n2_bench_exercises_squeeze_and_new_probes(self):
+        names = dict(M._probes())
+        for n in ("at_token_spaced", "at_token_cf_fullwidth", "at_es6_zero_pad", "json_inf_refused",
+                  "media_wide_list_refused", "media_9900_strings", "media_4500_keys", "id_hits_ufdfa_18x_cap"):
+            self.assertIn(n, names)
+        self.assertEqual(names["at_token_spaced"](), 65536 // 8)
+        self.assertEqual(names["at_token_cf_fullwidth"](), 65532 // 6)
+        self.assertEqual(names["at_es6_zero_pad"](), 1)
+        self.assertEqual(names["json_inf_refused"](), ["REFUSED_MALFORMED"])
+        self.assertEqual(names["media_wide_list_refused"](), ["REFUSED_OVERSIZE"])
+        with open(os.path.join(ROOT, "docs", "v56_pages_release_reconcile.md"), "r", encoding="ascii") as fh:
+            doc = fh.read()
+        for token in ("JS_AT_CONSTANT", "share_studio.js", "line 79", "math.isfinite", "NFKD"):
+            self.assertIn(token, doc)
+
+
 if __name__ == "__main__":
     unittest.main()

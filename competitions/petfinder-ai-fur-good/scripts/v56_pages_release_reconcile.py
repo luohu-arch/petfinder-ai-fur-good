@@ -24,7 +24,9 @@ import gc
 import hashlib
 import io
 import json
+import math
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -116,7 +118,12 @@ AT_FORMS = (AT, "\uff20", "\ufe6b", _j("&#", "64;"), _j("&#x", "40;"), _j("%", "
 # Escaped forms (counted in strict text, media strings and non-code assets) and spelled-out tokens (matched on the
 # whitespace-free view, so spaces inside the brackets do not split them). Built from parts so this file does not
 # carry them.
-AT_ESCAPES = (_j("\\", "u0040"), _j("\\", "x40"), _j("\\", "u{40}"))
+AT_ESCAPES = (_j("\\", "u0040"), _j("\\", "x40"))
+AT_ES6 = _j("\\", "u{")         # ES6 code point escape: '\u{' 0* '40' '}' (any zero padding) is counted too
+# The one escape literal the frozen Share Studio carries in its own at-sign filter (share_studio.js line 79). Only
+# this exact standalone line, in that exact file, is skipped; every other escape in every .js asset is counted.
+JS_AT_FILE = "web/v56_share_studio/share_studio.js"
+JS_AT_CONSTANT = _j('const AT_SIGNS = Object.freeze(["', "\\", 'u0040", "', "\\", 'uff20", "', "\\", 'ufe6b"]);')
 AT_TOKENS = tuple(_j(o, "at", c) for o, c in (("[", "]"), ("(", ")"), ("{", "}"), ("<", ">")))
 # Commercial suffixes glued to the short marketplace name (the long names are caught on the compact view).
 COMMERCIAL_SUFFIX = ("hire", "store", "app", "pro", "work", "job", "gig", "talent", "freelanc", "profile",
@@ -321,14 +328,101 @@ _CF_TABLE = dict.fromkeys(c for r in (range(0x20000), range(0xE0000, 0xE1000)) f
                           if unicodedata.category(chr(c)) == "Cf")
 
 
+def _compose_class():
+    """One character class (built once at import) of every character that can change NFKC beyond NFKD: Cf
+    characters, every character that is the second half of a canonical composition (plus the Hangul medial and
+    final jamo) and every character whose NFKD contains one. NFKC(t) is NFC(NFKD(t)) and canonical composition
+    only ever joins a pair whose second character is in that set, so for a text with no match NFKC(t) == NFKD(t)
+    and the costly composition pass is skipped (any supplementary-plane character always takes full NFKC). The
+    seconds are collected from every decomposition (all sit below U+30000). The class is a single
+    bracket expression searched once (no alternation, no repetition, so no backtracking)."""
+    top = 0x30000
+    second = bytearray(top)     # one byte per code point (no large int sets at import)
+    second[0x1161:0x1176] = b"\x01" * 0x15
+    second[0x11A8:0x11C3] = b"\x01" * 0x1B
+    for c in range(top):
+        d = unicodedata.decomposition(chr(c))
+        if d and d[0] != "<":
+            p = d.split()
+            if len(p) == 2:
+                second[int(p[1], 16)] = 1
+    hit = bytearray(second)
+    hit[0xAC00:0xD7A4] = b"\x01" * (0xD7A4 - 0xAC00)
+    for c in range(top):
+        if unicodedata.decomposition(chr(c)) and any(second[ord(x)] for x in unicodedata.normalize("NFKD", chr(c))):
+            hit[c] = 1
+    for c in _CF_TABLE:
+        if c < top:
+            hit[c] = 1
+    # Only BMP spans are listed; every supplementary-plane character is in the class as one range (such a text
+    # simply takes the exact NFKC path). A BMP-only list compiles to SRE's constant-time big charset, while
+    # mixing in supplementary ranges would make SRE test the ranges one by one for every character.
+    spans = []
+    i = hit.find(1, 0, 0x10000)
+    while i >= 0:
+        j = hit.find(0, i, 0x10000)
+        j = 0x10000 if j < 0 else j
+        spans.append((i, j - 1))
+        i = hit.find(1, j, 0x10000)
+    spans.append((0x10000, 0x10FFFF))
+    return re.compile("[" + "".join("\\U%08x" % a if a == b else "\\U%08x-\\U%08x" % (a, b) for a, b in spans) + "]")
+
+
+_COMPOSE_RE = _compose_class()
+_FOLD_CHUNK = 65536
+
+
+def _casefold(v):
+    """str.casefold in chunks: full case folding maps each character on its own (no context), so chunking gives
+    the same string, while CPython's non-ASCII casefold scratch buffer (12 bytes per character) stays bounded."""
+    if v.isascii() or len(v) <= _FOLD_CHUNK:
+        return v.casefold()
+    return "".join([v[i:i + _FOLD_CHUNK].casefold() for i in range(0, len(v), _FOLD_CHUNK)])
+
+
+_NFKD_CHUNK = 4096
+
+
+def _starter(ch):
+    """True when ch and the first character of its NFKD both have combining class 0: canonical reordering never
+    moves a mark across such a character, so NFKD(a + b) == NFKD(a) + NFKD(b) when b starts with one."""
+    return unicodedata.combining(ch) == 0 and unicodedata.combining(unicodedata.normalize("NFKD", ch)[0]) == 0
+
+
+def _nfkd_casefold(t):
+    """casefold(NFKD(t)) in input chunks of about _NFKD_CHUNK characters, each cut just before a starter, so an 18x
+    expanding text never needs one full-size scratch buffer. At most 16 characters are tried per cut (at most 128
+    cuts per capped text); when none of them is a starter the rest of the text is taken in one piece."""
+    n = len(t)
+    if n <= _NFKD_CHUNK:
+        return _casefold(unicodedata.normalize("NFKD", t))
+    out = []
+    i = 0
+    while i < n:
+        k = min(i + _NFKD_CHUNK, n)
+        lim = min(k + 16, n)
+        while k < lim and not _starter(t[k]):
+            k += 1
+        if k < n and not _starter(t[k]):
+            k = n
+        out.append(_casefold(unicodedata.normalize("NFKD", t[i:k])))
+        i = k
+    return "".join(out)
+
+
 def fold(text):
     """NFKC + casefold view with format (Cf) characters removed (C-level passes), capped again after folding.
     Cf characters are removed from the input, before NFKC (so neighbours compose and the translate runs on the
-    shorter, unexpanded text); no NFKC or casefold output contains a Cf character on Python 3.9, 3.12 or 3.13."""
+    shorter, unexpanded text); no NFKC or casefold output contains a Cf character on Python 3.9, 3.12 or 3.13.
+    A non-ASCII text with no Cf and no composing character (one class search) takes NFKD, which equals NFKC
+    there, so expanding inputs skip the composition pass."""
     t = _need_text(text)
-    if not t.isascii():
-        t = t.translate(_CF_TABLE)
-    v = unicodedata.normalize("NFKC", t).casefold()
+    if t.isascii():
+        v = t.casefold()
+    elif _COMPOSE_RE.search(t) is None:
+        v = _nfkd_casefold(t)
+    else:
+        v = _casefold(unicodedata.normalize("NFKC", t.translate(_CF_TABLE)))
     if len(v) > SCAN_CAP:
         raise Refusal("OVERSIZE", "folded text is over the scan cap")
     return v
@@ -368,16 +462,25 @@ _DEC_DIGITS = tuple("0123456789")
 
 def at_sign_hits(text, escapes=True):
     """At signs: plain, fullwidth and small forms, zero-padded numeric and named entities, percent encoding,
-    spelled-out bracket tokens (AT_TOKENS) and, when escapes is true, backslash escapes (AT_ESCAPES)."""
-    t = _need_text(text)
-    low = t.lower()
-    n = sum(low.count(f) for f in AT_FORMS) + _entity_hits(low)
+    spelled-out bracket tokens (AT_TOKENS) and, when escapes is true, backslash escapes (AT_ESCAPES, AT_ES6).
+    Runs on the folded view (NFKC, casefold, Cf removed), so fullwidth forms and zero-width characters inside a
+    multi-character form are caught too. The whitespace-free view is built whenever an opening bracket, or both an
+    'a' and a 't', occur (one split and one join, linear)."""
+    v = fold(text)
+    n = sum(v.count(f) for f in AT_FORMS) + _entity_hits(v)
     if escapes:
-        n += sum(low.count(f) for f in AT_ESCAPES)
-    if "at" in low:
-        squeezed = "".join(low.split())
+        n += sum(v.count(f) for f in AT_ESCAPES) + _es6_hits(v)
+    if "[" in v or "(" in v or "{" in v or "<" in v or ("a" in v and "t" in v):
+        squeezed = "".join(v.split())
         n += sum(squeezed.count(f) for f in AT_TOKENS)
     return n
+
+
+def _es6_hits(v):
+    """'\\u{' 0* '40' '}' (zero padding allowed, as in _entity_hits): one split plus one lstrip per start."""
+    if AT_ES6 not in v:
+        return 0
+    return sum(1 for part in v.split(AT_ES6)[1:] if part.lstrip("0")[:3] == "40}")
 
 
 def _word_hits(w):
@@ -540,7 +643,10 @@ def load_json_strict(data):
     def num_float(s):
         if len(s) > JSON_NUM_CHARS:
             raise Refusal("MALFORMED", "json number too long")
-        return float(s)
+        v = float(s)
+        if not math.isfinite(v):
+            raise Refusal("MALFORMED", "non-finite json number")
+        return v
 
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=pairs, parse_constant=bad_const,
@@ -630,30 +736,42 @@ def check_override(rec):
 
 
 def _strings(obj, budget=10000):
-    """Every (path, str) leaf and key of a JSON-like value, walked with an explicit stack: at most budget nodes and
-    JSON_DEPTH levels; any other value type is refused."""
+    """Every str leaf and key of a JSON-like value, walked with an explicit stack of containers: at most budget
+    nodes and JSON_DEPTH levels; any other value type is refused. Each container is size-checked against the
+    remaining budget before any child is touched, and its children are counted then, so a wide list is refused
+    at once and the stack never holds more than budget entries."""
+    t = type(obj)
+    if t is str:
+        return [obj]
+    if t is not dict and t is not list:
+        if obj is not None and t is not bool and t is not int and t is not float:
+            raise Refusal("BAD_INPUT", "unsupported value type")
+        return []
     out = []
-    stack = [(obj, "", 0)]
+    stack = [(obj, 0)]
+    budget -= 1
     while stack:
-        node, path, depth = stack.pop()
-        budget -= 1
-        if budget < 0:
+        node, depth = stack.pop()
+        if len(node) > budget:
             raise Refusal("OVERSIZE", "candidate manifest too large")
-        if depth > JSON_DEPTH:
+        if node and depth >= JSON_DEPTH:
             raise Refusal("MALFORMED", "candidate manifest too deep")
+        budget -= len(node)
         if type(node) is dict:
             if any(type(k) is not str for k in node):
                 raise Refusal("BAD_INPUT", "non-str key")
-            for k in sorted(node, reverse=True):
-                out.append((path + "/" + k + "#key", k))
-                stack.append((node[k], path + "/" + k, depth + 1))
-        elif type(node) is list:
-            for i in range(len(node) - 1, -1, -1):
-                stack.append((node[i], path + "/" + str(i), depth + 1))
-        elif type(node) is str:
-            out.append((path, node))
-        elif node is not None and type(node) not in (bool, int, float):
-            raise Refusal("BAD_INPUT", "unsupported value type")
+            out.extend(node)
+            children = node.values()
+        else:
+            children = node
+        for v in children:
+            t = type(v)
+            if t is str:
+                out.append(v)
+            elif t is dict or t is list:
+                stack.append((v, depth + 1))
+            elif v is not None and t is not bool and t is not int and t is not float:
+                raise Refusal("BAD_INPUT", "unsupported value type")
     return out
 
 
@@ -682,13 +800,21 @@ def check_media(cand, override=None):
         cleared.add(HOLD)
     if cleared and (override is None or f & set(OVERRIDE_CODES) or not cleared <= set(override["clears"])):
         f.add("HOLD_CLEARED_WITHOUT_OVERRIDE")
-    for p, s in strings:
-        if p == "/v522_baseline/unlisted_demo_link" and s == V522_URL:
-            continue
-        if video_marker_hits(s):
-            f.add("INVENTED_VIDEO_URL")
-        if at_sign_hits(s) or commercial_hits(s):
-            f.add("MEDIA_TEXT")
+    # Every scanned string (values and keys, except the pinned v5.2.2 link) is joined with LF and each scanner runs
+    # once on the joined text, so the cost is linear in the total length and not per string. A form split across
+    # two strings can only add a finding (fail closed), never hide one. The exemption removes exactly one string
+    # equal to the link, and only when the baseline holds that exact link, so the scanned strings are the same
+    # multiset as with a path check (an equal string anywhere else is still scanned).
+    link = base.get("unlisted_demo_link")
+    if type(link) is str and link == V522_URL:
+        strings.remove(V522_URL)
+    if sum(map(len, strings)) + len(strings) > SCAN_CAP:
+        raise Refusal("OVERSIZE", "candidate manifest text is over the scan cap")
+    joined = "\n".join(strings)
+    if video_marker_hits(joined):
+        f.add("INVENTED_VIDEO_URL")
+    if at_sign_hits(joined) or commercial_hits(joined):
+        f.add("MEDIA_TEXT")
     return sorted(f)
 
 
@@ -936,6 +1062,21 @@ def _pinned_text(root, spec):
         raise Refusal("MALFORMED", "%s is not UTF-8" % rel) from None
 
 
+def _drop_js_at_constant(t):
+    """t without the JS_AT_CONSTANT line when it occurs exactly once and stands alone on its line (only spaces or
+    tabs around it); otherwise t unchanged, so every escape in it is counted."""
+    if t.count(JS_AT_CONSTANT) != 1:
+        return t
+    i = t.find(JS_AT_CONSTANT)
+    j = i + len(JS_AT_CONSTANT)
+    a = t.rfind("\n", 0, i) + 1
+    b = t.find("\n", j)
+    b = len(t) if b < 0 else b
+    if t[a:i].strip(" \t") or t[j:b].strip(" \t"):
+        return t
+    return t[:a] + t[b:]
+
+
 def scan_blob(name, b, table, strict_text):
     f = []
     try:
@@ -946,10 +1087,12 @@ def scan_blob(name, b, table, strict_text):
         asc, lf, col = text_hygiene(t)
         if not asc or not lf or col > 120 or not t.endswith("\n"):
             f.append("OWN_HYGIENE: " + name)
-    # Route assets: only .css is exempt (it carries at-rules); .js is scanned without the backslash-escape forms
-    # (scripts hold escape literals in their own at-sign filters); .html, .json and strict text get every form.
+    # Route assets: only .css is exempt (it carries at-rules); every other asset and strict text gets every form,
+    # escapes included. The one exception is the exact standalone JS_AT_CONSTANT line in JS_AT_FILE (the Share
+    # Studio's own at-sign filter), which is cut out before the scan when it occurs there exactly once.
     if strict_text or not name.endswith(".css"):
-        if at_sign_hits(t, escapes=strict_text or not name.endswith(".js")):
+        body = t if strict_text or name != JS_AT_FILE else _drop_js_at_constant(t)
+        if at_sign_hits(body):
             f.append("AT_SIGN: " + name)
     if commercial_hits(t):
         f.append("COMMERCIAL: " + name)
@@ -1222,14 +1365,34 @@ def _probes():
         ("id_hits_u3389_65536_chars", lambda: id_hits("\u3389" * n, idt)),
         ("fold_cf_interleaved", lambda: video_marker_hits("y\u200b" * (n // 2))),
         ("at_entity_zero_pad", lambda: at_sign_hits(_j("&#", "000") * (n // 5))),
-        ("at_token_spaced", lambda: at_sign_hits("[ a t " * (n // 6))),
+        ("at_token_spaced", lambda: at_sign_hits(("[ a" + " t ] ") * (n // 8))),
         ("commercial_prefix_flood", lambda: commercial_hits((" " + COMMERCIAL_WORD[1] + "x") * (n // 8))),
         ("commercial_dash_flood", lambda: commercial_hits("-".join(COMMERCIAL_WORD[1]) * (n // 11))),
         ("pending_spaced_flood", lambda: pending_count("[ [ pending_ " * (n // 13))),
         ("placeholders_unclosed", lambda: placeholders(_j("[[PEN", "DING_") * (n // 10))),
         ("media_deep_refused", lambda: _case(lambda: check_media(_nested(n // 64)))),
         ("hygiene_ctrl", lambda: text_hygiene("a\x01" * (n // 2))),
+        ("at_token_cf_fullwidth", lambda: at_sign_hits("\uff3b\u200ba\u200bt\uff3d " * (n // 6))),
+        ("at_es6_zero_pad", lambda: at_sign_hits(AT_ES6 + "0" * (n - 6) + "40}")),
+        ("json_inf_refused", lambda: _case(lambda: load_json_strict(b"[" + b"1e309," * (n // 6 - 1) + b"0]"))),
+        # A 120,000-item list (12x the node budget) is built inside the probe and freed after each run; the full
+        # 500,000-item case runs in the separate Gate 3 process (it keeps a 4 MiB block resident here).
+        ("media_wide_list_refused", lambda: _case(lambda: check_media(_wide(120000)))),
+        # These two include building their input (about 1 ms), so nothing large stays alive between probes.
+        ("media_9900_strings", lambda: check_media(_extra(["s%04d" % i for i in range(9900)]))),
+        ("media_4500_keys", lambda: check_media(_extra({"k%04d" % i: 0 for i in range(4500)}))),
+        ("id_hits_ufdfa_18x_cap", lambda: id_hits("\ufdfa" * 29127, idt)),
     )
+
+
+def _extra(extra):
+    mb = media_block()
+    mb["v56"] = dict(mb["v56"], extra=extra)
+    return mb
+
+
+def _wide(n):
+    return {"v522_baseline": {}, "v56": {"x": [0] * n}}
 
 
 def _nested(depth):
