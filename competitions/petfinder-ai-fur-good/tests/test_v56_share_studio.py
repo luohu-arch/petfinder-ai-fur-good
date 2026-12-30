@@ -1,7 +1,7 @@
 """Unit tests for scripts/v56_share_studio.py (PetFinder v5.6 browser share studio, Item 763). Stdlib unittest only.
 
 The verifier is loaded from its file as a private module. Every gate runs on the real tree and on mutations, in
-memory (verify_files) and on disk (temporary copies under /private/tmp/i763.*, removed by the tests): XSS sinks,
+memory (verify_files) and on disk (temporary copies under /private/tmp/i763_d1.*, removed by the tests): XSS sinks,
 CDN and external URLs, inline handlers, PII, honesty-label tampering, manifest and frozen-pin drift, symlinks,
 hard links, wrong case, extra files and train-ID leaks. Train IDs here are synthetic letters-only strings with a
 'qz'/'qr' prefix (real IDs are hex), so no real ID appears. Nothing is printed on success.
@@ -63,7 +63,7 @@ class Tmp:
     """A temporary component directory holding copies of every file the verifier reads."""
 
     def __init__(self):
-        self.root = tempfile.mkdtemp(prefix="i763.", dir=TMP_BASE)
+        self.root = tempfile.mkdtemp(prefix="i763_d1.", dir=TMP_BASE)
         self.comp = os.path.join(self.root, "comp")
         rels = [S.STUDIO + "/" + n for n in S.STUDIO_NAMES] + sorted(S.FROZEN) + list(S.OWN)
         for rel in rels:
@@ -200,9 +200,12 @@ class MemoryGateTests(unittest.TestCase):
             with self.subTest(u=u):
                 self.assertIn("EXTERNAL_URL", self.codes(self.js("    const u = \"" + u + "\";\n")))
 
-    def test_policy_literals_are_not_urls(self):
+    def test_policy_literals_only_in_pinned_declarations(self):
+        # D1 (R0 I-2): the pinned SVG_NS / URL_TOKENS declarations are the only exemption; the same literals
+        # anywhere else are scanned.
         self.assertIn(S.SVG_NS_LITERAL, self.files[S.STUDIO + "/share_studio.js"].decode("ascii"))
-        self.assertEqual(self.codes(self.js("    const t = [\"://\", \"http\", \"www.\"];\n")), [])
+        self.assertEqual(self.codes(self.files), [])
+        self.assertIn("EXTERNAL_URL", self.codes(self.js("    const t = [\"://\", \"http\", \"www.\"];\n")))
 
     def test_inline_handlers_and_style(self):
         self.assertIn("INLINE_HANDLER", self.codes(S._html(self.files, S.ANCHOR_HTML, "<h1 onfocus=\"x\">a</h1>\n")))
@@ -395,6 +398,181 @@ class DiskTests(TmpCase):
         rc, out, _ = run(["simulate-matrix", "--comp-dir", self.t.comp])
         self.assertEqual(rc, 0)
         self.assertEqual(S.json.loads(out)["failed"], 0)
+
+
+JS_PATH = os.path.join(COMP, S.STUDIO if hasattr(S, "STUDIO") else "web/v56_share_studio", "share_studio.js")
+HANDLE = "uhoulux"[::-1] + "-" + "alt"   # commercial identity handle, built so this file never holds it
+T1 = "AI Fur Good v5.6 share studio</h1>\n"
+DOC = "docs/v56_share_studio.md"
+
+
+class Delta1Tests(unittest.TestCase):
+    """Item 763 D1: every R0 repro (I-1..I-5, N-2, N-3). Each test fails on parent 85857c99e38f."""
+
+    @classmethod
+    def setUpClass(cls):
+        _fs, cls.files = real_files()
+        with open(JS_PATH, "rb") as f:
+            cls.jstext = f.read().decode("ascii")
+
+    def codes(self, files, ids=None):
+        return S.codes(S.verify_files(files, ids))
+
+    def js(self, new):
+        return S._js(self.files, S.ANCHOR_JS, S.ANCHOR_JS + new)
+
+    def html(self, new):
+        return S._html(self.files, S.ANCHOR_HTML, S.ANCHOR_HTML + new)
+
+    def h1(self, tag):
+        return S._html(self.files, S.ANCHOR_HTML, tag + T1)
+
+    def doc(self, data):
+        return S._set(self.files, DOC, data)
+
+    def test_i1_glued_attributes_refused(self):
+        cases = (
+            (self.h1("<h1 id=\"x\"onclick=\"alert(1)\">"), "INLINE_HANDLER"),
+            (self.h1("<h1 id=\"x\"style=\"color:red\">"), "INLINE_STYLE"),
+            (self.html("<p><a id=\"x\"href=\"evil.html\">x</a></p>\n"), "EXTERNAL_URL"),
+            (self.html("<button type=\"button\"formaction=\"evil.html\">x</button>\n"), "HTML_ATTR"),
+            (self.h1("<h1 title=\"a\"onclick=\"alert(1)\">"), "INLINE_HANDLER"),
+        )
+        for i, (files, code) in enumerate(cases):
+            with self.subTest(case=i):
+                got = self.codes(files)
+                self.assertIn(code, got)
+                self.assertIn("HTML_ATTR", got)
+
+    def test_i1_malformed_attribute_syntax_refused(self):
+        for tag in ("<p><a href=evil.html>x</a></p>\n", "<p><a href='app.css'>x</a></p>\n",
+                    "<p id=\"x>y</p>\n", "<p \"x\">y</p>\n", "<p id =\"x\">y</p>\n"):
+            with self.subTest(tag=tag):
+                self.assertIn("HTML_ATTR", self.codes(self.html(tag)))
+
+    def test_i1_single_tag_space_flood_is_one_token(self):
+        out = []
+        name, attrs = S._tag_attrs("p" + " " * 262141, out)
+        self.assertEqual((name, attrs, out), ("p", [], []))
+
+    def test_i2_policy_literals_not_exempt_outside_declarations(self):
+        for line, code in (("const u = \"javascript:\" + \"alert(1)\";", "XSS_SINK"),
+                           ("const u = \"http\" + \"s\" + \"://\" + \"evil.example/x.js\";", "EXTERNAL_URL"),
+                           ("const u = \"data:\" + \"text/html,pwn\";", "EXTERNAL_URL")):
+            with self.subTest(line=line):
+                self.assertIn(code, self.codes(self.js("    " + line + "\n")))
+
+    def test_i2_policy_declarations_exactly_once(self):
+        got = self.codes(self.js(S.JS_SVG_NS_DECL))
+        self.assertIn("JS_INTEGRITY", got)
+        self.assertIn("EXTERNAL_URL", got)
+
+    def test_i2_sink_spellings_refused(self):
+        for line in ("svg.setAttribute(\"ONCLICK\", \"x()\");", "svg.setAttribute( \"onclick\", \"x()\");",
+                     "svg.setAttribute(\n\"onclick\", \"x()\");", "svg.SetAttribute('onLoad', f);",
+                     "svg.onclick\n    = go;", "svg.onclick\t= go;", "doc.createElementNS(SVG_NS, \"script\");",
+                     "doc.createElementNS(\nSVG_NS,\n'script');", "doc.createElement(\"iframe\");",
+                     "doc.createElement(\"object\");", "doc.createElement(\"embed\");", "doc.createElement(\"img\");",
+                     "new Function (\"return 1\")();", "const F = Function;", "doc[\"inner\" + k] = s;"):
+            with self.subTest(line=line):
+                self.assertIn("XSS_SINK", self.codes(self.js("    " + line + "\n")))
+        self.assertIn("EXTERNAL_URL", self.codes(self.js("    const u = `//evil.example/x.js`;\n")))
+
+    def test_i3_entity_at_signs_refused(self):
+        for ent in ("&#64;", "&#x40;", "&#X40;", "&commat;", "&Commat;", "&#064;", "&#xff20;"):
+            with self.subTest(ent=ent):
+                self.assertIn("PII_EMAIL", self.codes(self.html("<p>contact pet" + ent + "example</p>\n")))
+
+    def test_i3_phone_separators_refused(self):
+        for p in ("012.345.6789", "012/345/6789", "(0123)456.789", "+60 (12) 345 6789"):
+            with self.subTest(p=p):
+                self.assertIn("PII_NUMBER", self.codes(self.html("<p>call " + p + "</p>\n")))
+        self.assertIn("PII_NUMBER", self.codes(self.js("    const p = \"012.345.6789\";\n")))
+        for ok in ("1.0.0", "v1.10.200", "((c + 0.055) / 1.055) ** 2.4", "RM 100,000 and 1080 x 1350"):
+            with self.subTest(ok=ok):
+                self.assertFalse(S._digit_run(ok))
+        self.assertTrue(S._digit_run("012.345.6789"))
+
+    def test_i3_payment_handles_refused(self):
+        self.assertIn("PII_PAYMENT", self.codes(self.html("<p>Send donations via PayPal or DuitNow $shelter</p>\n")))
+        self.assertIn("PII_PAYMENT", self.codes(self.html("<p>Pay by Grab-Pay</p>\n")))
+        self.assertIn("PII_PAYMENT", self.codes(self.doc(self.files[DOC] + b"Donate by Pay Pal.\n")))
+
+    def test_i3_commercial_identity_refused_in_every_file(self):
+        h = HANDLE
+        cases = (self.html("<p>" + h + "</p>\n"), self.js("    // " + h + "\n"),
+                 S._css(self.files, S.ANCHOR_CSS, S.ANCHOR_CSS + "." + h + " { margin: 0; }\n"),
+                 self.doc(self.files[DOC] + (h.upper() + "\n").encode("ascii")),
+                 S._set(self.files, "scripts/v56_share_studio.py",
+                        self.files["scripts/v56_share_studio.py"] + ("# " + h + "\n").encode("ascii")),
+                 S._set(self.files, "tests/test_v56_share_studio.py",
+                        self.files["tests/test_v56_share_studio.py"] + ("# " + h + "\n").encode("ascii")))
+        for i, f in enumerate(cases):
+            with self.subTest(case=i):
+                self.assertIn("IDENTITY_LEAK", self.codes(f))
+
+    def test_i3_docs_labels_and_email(self):
+        b = self.files[DOC]
+        stripped = b.replace(b"MP4_HOLD_PENDING_KOKORO", b"VIDEO_HOLD").replace(b"NEEDS_NATIVE_REVIEW", b"REVIEW")
+        self.assertIn("HONESTY", self.codes(self.doc(stripped)))
+        self.assertIn("PII_EMAIL", self.codes(self.doc(b + b"Write to pet" + bytes((64,)) + b"example.org.\n")))
+        self.assertIn("PII_EMAIL", self.codes(self.doc(b + b"Write to pet&#64;example.org.\n")))
+        self.assertEqual(self.codes(self.files), [])
+
+    def test_i4_js_pii_marks_and_compact_view(self):
+        t = self.jstext
+        self.assertIn("const RE_ANY_MARK = /^\\p{M}$/u;", t)
+        self.assertIn("    if (RE_ANY_MARK.test(c)) {\n      return \"\";", t)
+        self.assertIn("const COMPACT_DROP = new Set(\" -.'_/\\u00b7,:+()\");", t)
+        self.assertIn("if (!COMPACT_DROP.has(c)) {", t)
+
+    def test_i4_js_badge_wrapped_as_english(self):
+        self.assertIn("block(\"badge\", badge, pal.accent, MARGIN, maxW, \"en\");", self.jstext)
+        self.assertIn("wrap(s, size, width, wrapLang || lang, MAX_LINES[role]);", self.jstext)
+
+    def test_i5_ids_ok_exact_types(self):
+        base = {"by_len": {1: {"a"}}, "n": 1, "pf": (1, frozenset({"a"}))}
+        self.assertTrue(S.ids_ok(base))
+        for bad in ({"by_len": {1: {"a"}}, "n": 1, "pf": (1.0, frozenset({"a"}))},
+                    {"by_len": {1: {"a"}}, "n": 1, "pf": (True, frozenset({"a"}))},
+                    {"by_len": {1: {"a"}}, "n": -5, "pf": (1, frozenset({"a"}))}):
+            with self.subTest(bad=bad):
+                self.assertFalse(S.ids_ok(bad))
+                with self.assertRaises(S.Refusal):
+                    S.id_hits("abc", bad)
+
+    def test_i5_js_api_fail_closed_source(self):
+        t = self.jstext
+        self.assertIn("  function serializeSvg(card) {\n    checkCard(card);\n", t)
+        self.assertIn("  function buildSvgDom(doc, card) {\n    checkCard(card);\n", t)
+        self.assertIn("(it.kind !== \"rect\" && it.kind !== \"text\")", t)
+        self.assertIn("throw new RangeError(\"text holds a character XML 1.0 does not allow", t)
+        self.assertIn("if (!Number.isSafeInteger(n) || n < 1) {", t)
+        self.assertIn("  function textWidth(s, size) {\n    needStr(s, \"text\");\n    if (!posInt(size)) {", t)
+
+    def test_n2_non_ascii_keeps_other_findings(self):
+        sj = S.STUDIO + "/share_studio.js"
+        add = (S.ANCHOR_JS + "    svg.innerHTML = \"\u00e9\";\n").encode("utf-8")
+        f = S._reseal(S._set(self.files, sj, self.files[sj].replace(S.ANCHOR_JS.encode("ascii"), add, 1)))
+        self.assertEqual(self.codes(f), ["HYGIENE", "XSS_SINK"])
+        ids = S.build_ids([syn_rescuer(3)], [syn_pet(5)])
+        h = S.STUDIO + "/index.html"
+        add = (S.ANCHOR_HTML + "<p>\u00e9 " + syn_pet(5) + "</p>\n").encode("utf-8")
+        f = S._reseal(S._set(self.files, h, self.files[h].replace(S.ANCHOR_HTML.encode("ascii"), add, 1)))
+        self.assertEqual(self.codes(f, ids), ["HYGIENE", "TRAIN_ID_LEAK"])
+
+    def test_n3_css_at_mediax_refused(self):
+        f = S._css(self.files, S.ANCHOR_CSS, S.ANCHOR_CSS + "@mediax (min-width: 1px) { p { margin: 0; } }\n")
+        self.assertIn("CSS_FORBIDDEN", self.codes(f))
+
+    def test_n3_js_comparator_and_adoption_goal(self):
+        self.assertIn("return ka < kb ? -1 : ka > kb ? 1 : 0;", self.jstext)
+        self.assertIn("if (g === \"\" && state.campaign === \"adoption\") {", self.jstext)
+
+    def test_matrix_holds_d1_scenarios(self):
+        names = [s[0] for s in S.scenarios()]
+        self.assertGreaterEqual(sum(1 for n in names if n.startswith("d1_")), 35)
+        self.assertEqual(len(names), len(set(names)))
 
 
 class CliTests(unittest.TestCase):

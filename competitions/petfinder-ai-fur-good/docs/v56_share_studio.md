@@ -40,8 +40,10 @@ download and copy buttons are disabled until the fields pass.
   budgets (EN/BM at spaces, ZH between characters with no closing punctuation at a line start), and a card that
   does not fit is `TEXT_OVERFLOW`. Personal data is refused on an NFKC + lowercase per-character view: any at
   sign (`PII_EMAIL`), link tokens or `name.tld` dots (`PII_URL`; the synthetic URL allowlist is empty), 7+ digit
-  runs (`PII_NUMBER`) and payment handles such as PayPal, DuitNow, Touch 'n Go, GrabPay, IBAN, account numbers or
-  a `$name` cashtag (`PII_PAYMENT`).
+  runs (`PII_NUMBER`) and payment handles (the Item 754 word list of wallet apps, bank transfers and account
+  references, or a dollar-sign cashtag; `PII_PAYMENT`). Every combining mark (`Mn`, `Mc`, `Me`) is dropped from
+  that view, and the payment view also drops spaces, dashes, dots, underscores, slashes, commas, colons, plus signs
+  and brackets, so a spacing mark or a separator cannot split a handle.
 - Width estimate: ASCII `0.72 em`, combining marks `0`, every other character a full `1.0 em` (more conservative
   than Item 754 for non-wide non-ASCII letters, because a browser has no East Asian width table).
 - Pure logic is exported through a guarded CommonJS `module.exports` so `node --check` and a plain Node require
@@ -65,16 +67,23 @@ exact case of the directory listing.
 `video_status: "MP4_HOLD_PENDING_KOKORO"` and `translation_status: "NEEDS_NATIVE_REVIEW"`; the seven `web/v56/*`
 files, the `model_v51.js` inner slice and the Item 754 script match their SHA-256 pins; ASCII, LF, one trailing LF
 and `<= 120` columns (the CSP line is the only exempt line); HTML structure, allowed tags, `href`/`src`
-allowlist, no inline handler, style or comment, the exact status line and back link; CSS without `url(`,
+allowlist, no inline handler, style or comment, the exact status line and back link (a quote-aware attribute
+scanner: every value is double-quoted, `name="..."` must be followed by a space or the tag end, so glued forms
+such as `id="x"onclick=` are refused and the glued attribute is checked too); CSS without `url(`,
 `@import`, `@font-face` or comments and with `:focus-visible` and `@media`; JS strict mode, guarded export, label
-constants and revoked object URLs; zero sinks, timers, external URLs, at signs and 7+ digit runs; no claim that
+constants and revoked object URLs (only the exact `SVG_NS` and `URL_TOKENS` declarations, each present once, may
+hold URL-like policy literals; `setAttribute` is checked case-insensitively across whitespace, script and other
+loading elements are refused in `createElement` and `createElementNS`, and a bare `Function` word is a sink); zero
+sinks, timers, external URLs, at signs (also as a decimal, hex or named character reference), payment handles
+in the page and docs, the commercial identity handle in any of the seven files, and 7+ digit runs (spaces, dashes,
+and one of `. / ( ) +` per gap keep a run); this document must carry both honesty labels verbatim; no claim that
 the video or a native check is done; and with `--train-csv` (5,595 RescuerIDs + 14,993 PetIDs = 20,588) zero
 casefolded ID windows in the studio files, this script, its tests and this document.
 
 Codes: `STUDIO_LISTING`, `FILE_UNSAFE`, `FILE_OVERSIZE`, `FROZEN_DRIFT`, `OWN_MISSING`, `MANIFEST_MALFORMED`,
 `MANIFEST_MISMATCH`, `HYGIENE`, `HTML_STRUCTURE`, `HTML_TAG`, `HTML_ATTR`, `HTML_CSP`, `HTML_IDS`, `BACK_LINK`,
 `INLINE_HANDLER`, `INLINE_STYLE`, `CSS_FORBIDDEN`, `CSS_SYNTAX`, `JS_INTEGRITY`, `XSS_SINK`, `EXTERNAL_URL`,
-`PII_EMAIL`, `PII_NUMBER`, `HONESTY`, `TRAIN_ID_LEAK`.
+`PII_EMAIL`, `PII_NUMBER`, `PII_PAYMENT`, `IDENTITY_LEAK`, `HONESTY`, `TRAIN_ID_LEAK`.
 
 ## Limits
 
@@ -86,4 +95,4 @@ Codes: `STUDIO_LISTING`, `FILE_UNSAFE`, `FILE_OVERSIZE`, `FROZEN_DRIFT`, `OWN_MI
 
 ## Tests
 
-`python3 -I -B -W error tests/test_v56_share_studio.py` (stdlib `unittest`; temp dirs `/private/tmp/i763.*`).
+`python3 -I -B -W error tests/test_v56_share_studio.py` (stdlib `unittest`; temp dirs `/private/tmp/i763_d1.*`).

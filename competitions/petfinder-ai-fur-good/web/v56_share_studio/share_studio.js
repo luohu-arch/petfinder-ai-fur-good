@@ -69,6 +69,7 @@
   // ---------------------------------------------------------------------------------------------- text policy
   const RE_OK = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u;
   const RE_MARK = /^[\p{Mn}\p{Me}]$/u;
+  const RE_ANY_MARK = /^\p{M}$/u;
   const RE_CZ = /^[\p{C}\p{Z}]$/u;
   const RE_DIGIT = /^\p{Nd}$/u;
   const INVISIBLE = new Set([0x034f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180c, 0x180d, 0x180e, 0x180f,
@@ -82,6 +83,7 @@
     "venmo", "cashapp", "iban", "swiftcode", "bankaccount", "accountnumber", "accountno", "akaunbank", "noakaun",
     "nomborakaun", "\u8d26\u53f7", "\u94f6\u884c\u8d26\u6237", "\u8f6c\u8d26", "\u4ed8\u6b3e\u7801"]);
   const CARRY_MAX = 8;
+  const COMPACT_DROP = new Set(" -.'_/\u00b7,:+()");
 
   function isAsciiStr(s) {
     for (let i = 0; i < s.length; i += 1) {
@@ -129,8 +131,8 @@
     if (c.length === 1 && c.charCodeAt(0) < 0x80) {
       return c.toLowerCase();
     }
-    if (RE_MARK.test(c)) {
-      return "";
+    if (RE_ANY_MARK.test(c)) {
+      return ""; // every mark (Mn, Mc, Me): a spacing mark must not split a handle
     }
     const n = c.normalize("NFKC").toLowerCase();
     if (n === "\u3002") {
@@ -154,7 +156,7 @@
   function compactView(v) {
     let o = "";
     for (const c of v) {
-      if (c !== " " && c !== "-" && c !== "." && c !== "'" && c !== "_" && c !== "/" && c !== "\u00b7") {
+      if (!COMPACT_DROP.has(c)) {
         o += c;
       }
     }
@@ -258,6 +260,10 @@
   }
 
   function textWidth(s, size) {
+    needStr(s, "text");
+    if (!posInt(size)) {
+      throw new TypeError("size must be a positive int");
+    }
     let u = 0;
     for (const c of s) {
       u += charUnits(c);
@@ -347,13 +353,26 @@
     return lines.length <= maxLines ? lines : null;
   }
 
+  function xmlCharOk(cp) {
+    return cp === 0x9 || cp === 0xa || cp === 0xd || (cp >= 0x20 && cp <= 0xd7ff) ||
+      (cp >= 0xe000 && cp <= 0xfffd) || (cp >= 0x10000 && cp <= 0x10ffff);
+  }
+
   function esc(s) {
     needStr(s, "text");
+    for (const c of s) {
+      if (!xmlCharOk(c.codePointAt(0))) {
+        throw new RangeError("text holds a character XML 1.0 does not allow (control or lone surrogate)");
+      }
+    }
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
       .replace(/'/g, "&apos;");
   }
 
   function groupGoal(n) {
+    if (!Number.isSafeInteger(n) || n < 1) {
+      throw new RangeError("goal must be a positive finite integer");
+    }
     const s = String(n);
     let o = "";
     for (let i = 0; i < s.length; i += 1) {
@@ -524,7 +543,11 @@
         }
       }
     }
-    out.sort((a, b) => (a.code + "|" + a.field < b.code + "|" + b.field ? -1 : 1));
+    out.sort((a, b) => {
+      const ka = a.code + "|" + a.field;
+      const kb = b.code + "|" + b.field;
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
     return out;
   }
 
@@ -547,9 +570,9 @@
     ];
     const bad = [];
     let y = MARGIN + BAR_H + GAP;
-    const block = (role, s, fill, x, width) => {
+    const block = (role, s, fill, x, width, wrapLang) => {
       const size = font[role];
-      const lines = wrap(s, size, width, lang, MAX_LINES[role]);
+      const lines = wrap(s, size, width, wrapLang || lang, MAX_LINES[role]);
       if (lines === null) {
         bad.push(finding("TEXT_OVERFLOW", lang + "." + fmt + "." + role));
         return [];
@@ -585,7 +608,9 @@
     y += disc.reduce((acc, it) => acc + it.h, 0) + GAP;
     const badge = badgeLine(m, lang);
     if (badge) {
-      const b = block("badge", badge, pal.accent, MARGIN, maxW);
+      // The badge is ASCII English labels on every card: wrap it at spaces ("en") so MP4_HOLD_PENDING_KOKORO and
+      // NEEDS_NATIVE_REVIEW are never split inside a token by the ZH character-level wrap.
+      const b = block("badge", badge, pal.accent, MARGIN, maxW, "en");
       items.push(...b);
       y += b.reduce((acc, it) => acc + it.h, 0) + GAP;
     }
@@ -618,7 +643,48 @@
     return c;
   }
 
+  const RECT_KEYS = Object.freeze(["fill", "h", "kind", "w", "x", "y"]);
+  const TEXT_KEYS = Object.freeze(["fill", "h", "kind", "role", "size", "text", "weight", "x", "y"]);
+
+  function checkCard(card) {
+    if (card === null || typeof card !== "object" || Array.isArray(card)) {
+      throw new TypeError("card must be an object from layoutCard");
+    }
+    if (!LANGS.includes(card.lang) || !Array.isArray(card.items)) {
+      throw new TypeError("card needs lang en, bm or zh and an items array");
+    }
+    needStr(card.title, "card.title");
+    needStr(card.desc, "card.desc");
+    numAttr(card.w);
+    numAttr(card.h);
+    for (const it of card.items) {
+      if (it === null || typeof it !== "object" || (it.kind !== "rect" && it.kind !== "text")) {
+        throw new TypeError("card item kind must be rect or text");
+      }
+      if (!exactKeys(it, it.kind === "rect" ? RECT_KEYS : TEXT_KEYS)) {
+        throw new TypeError("card item has unexpected keys");
+      }
+      numAttr(it.x);
+      numAttr(it.y);
+      numAttr(it.h);
+      fillAttr(it.fill);
+      if (it.kind === "rect") {
+        numAttr(it.w);
+      } else {
+        if (!Object.prototype.hasOwnProperty.call(WEIGHT, it.role) || (it.weight !== "700" && it.weight !== "400")) {
+          throw new TypeError("card text item needs a known role and weight 400 or 700");
+        }
+        numAttr(it.size);
+        needStr(it.text, "card item text");
+        esc(it.text);
+      }
+    }
+    esc(card.title);
+    esc(card.desc);
+  }
+
   function serializeSvg(card) {
+    checkCard(card);
     const out = [
       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
       "<svg xmlns=\"" + SVG_NS + "\" width=\"" + numAttr(card.w) + "\" height=\"" + numAttr(card.h) +
@@ -671,6 +737,7 @@
 
   // ------------------------------------------------------------------------------------------------ browser UI
   function buildSvgDom(doc, card) {
+    checkCard(card);
     const svg = doc.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 " + numAttr(card.w) + " " + numAttr(card.h));
     svg.setAttribute("role", "img");
@@ -764,8 +831,14 @@
       state.agesex = el.agesex.value;
       state.city = el.city.value;
       const g = el.goal.value.trim();
-      state.goal = /^[0-9]{1,6}$/.test(g) ? Number(g) : -1;
       state.campaign = el.campaign.value;
+      if (g === "" && state.campaign === "adoption") {
+        // The goal is not shown on adoption cards: an empty field keeps the last valid goal (or the minimum).
+        const ok = Number.isInteger(state.goal) && state.goal >= GOAL_MIN && state.goal <= GOAL_MAX;
+        state.goal = ok ? state.goal : GOAL_MIN;
+      } else {
+        state.goal = /^[0-9]{1,6}$/.test(g) ? Number(g) : -1;
+      }
       state.format = el.format.value;
       state.palette = el.palette.value;
       state.badges = { mp4: el.mp4.checked, review: el.review.checked };

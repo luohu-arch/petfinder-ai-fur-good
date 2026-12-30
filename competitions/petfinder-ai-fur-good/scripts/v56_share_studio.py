@@ -73,9 +73,12 @@ SVG_NS_LITERAL = '"http://www.w3.org/2000/svg"'
 JS_FIRST_LINE = '"use strict";'
 JS_EXPORT_GUARD = 'if (typeof module !== "undefined" && module.exports) {'
 JS_LABEL_LINES = ('const MP4_HOLD = "MP4_HOLD_PENDING_KOKORO";', 'const NATIVE_REVIEW = "NEEDS_NATIVE_REVIEW";')
-# Quoted policy literals the JS text rules need (they are data, never URLs it loads).
-JS_POLICY_LITERALS = (SVG_NS_LITERAL, '"://"', '"www."', '"http"', '"javascript:"', '"vbscript:"', '"data:"',
-                      '"mailto:"', '"file:"', '"ftp:"', '"tel:"', '"sms:"', '"whatsapp:"', '"blob:"')
+# The only two places share_studio.js may hold URL-like policy literals (they are data, never URLs it loads): the
+# exact SVG_NS and URL_TOKENS declarations. Each must occur exactly once; only those exact bytes are exempted.
+JS_SVG_NS_DECL = "  const SVG_NS = " + SVG_NS_LITERAL + ";\n"
+JS_URL_TOKENS_DECL = ('  const URL_TOKENS = Object.freeze(["://", "www.", "http", "javascript:", "vbscript:", "data:", '
+                      '"mailto:", "file:",\n    "ftp:", "tel:", "sms:", "whatsapp:", "blob:"]);\n')
+JS_POLICY_DECLS = (JS_SVG_NS_DECL, JS_URL_TOKENS_DECL)
 
 SINKS = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "writeln", "eval", "Function(",
          "setTimeout", "setInterval", "setImmediate", "requestIdleCallback", "execScript", "srcdoc", "DOMParser",
@@ -84,8 +87,22 @@ SINKS = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "writ
          "sessionStorage", "indexedDB", "cookie", "postMessage", "document.domain", "javascript:", "vbscript:",
          "setAttribute(\"on", "setAttribute('on", "Reflect", "window[", "globalThis[", "self[", "top[",
          "__proto__", "constructor[", "import ", "require(", "process.", "WebAssembly", "navigator.sendBeacon")
+# Checked on the JS view with all whitespace removed and lowercased (DOM attribute names are case-insensitive).
+SQUEEZED_SINKS = ("setattribute(\"on", "setattribute('on", "setattribute(`on", "setattributens(", "document[",
+                  "doc[", "root[", "svg[")
+# Elements that load or run content; banned in createElement(...) and as a createElementNS(ns, ...) local name.
+BAD_ELEMENTS = ("script", "iframe", "object", "embed", "img", "frame", "foreignobject", "image", "use", "link",
+                "style", "base", "meta", "audio", "video", "source")
 URL_TOKENS = ("://", "http", "www.", "data:", "file:", "ftp:", "mailto:", "tel:", "sms:", "whatsapp:", "blob:",
-              "cdn", "googleapis", "unpkg", "jsdelivr", "cloudflare", "gstatic", "\"//", "'//")
+              "cdn", "googleapis", "unpkg", "jsdelivr", "cloudflare", "gstatic", "\"//", "'//", "`//")
+# Payment handles (Item 754 list), checked on a lowercase view without spaces, dashes, dots, underscores, quotes,
+# slashes, commas, colons, plus signs, brackets and newlines, in index.html, app.css and the docs.
+PAYMENT_TOKENS = ("paypal", "duitnow", "touchngo", "tngewallet", "ewallet", "grabpay", "venmo", "cashapp", "iban",
+                  "swiftcode", "bankaccount", "accountnumber", "accountno", "akaunbank", "noakaun", "nomborakaun")
+_COMPACT_DROP = " -._'/,:+()\n\"`"
+# Commercial identity handles that must never appear in the academic studio (split so this file is clean too).
+COMMERCIAL_HANDLES = ("uhoulux"[::-1],)
+AT_CODEPOINTS = (0x40, 0xff20, 0xfe6b)
 CSS_FORBIDDEN = ("url(", "@import", "expression(", "behavior", "-moz-binding", "javascript:", "\\", "@font-face",
                  "@charset", "@namespace", "image-set(", "content:")
 HONESTY_TAMPER = ("mp4_ready", "video ready", "video is ready", "narration ready", "narration is ready",
@@ -186,21 +203,102 @@ def hygiene(name, data, allow_long=()):
     return out
 
 
+_SPACE_SEP = frozenset(" -\n")
+_PUNCT_SEP = frozenset("./()+")
+
+
 def _digit_run(text, limit=7):
-    """True when text has `limit` or more digits in a run that only spaces and dashes break (phones, IDs)."""
+    """True when text has `limit` or more digits in one run (phones, IDs). Like share_studio.js NUM_SEP, a run is
+    kept across spaces, dashes and newlines (any number) and across `.`, `/`, `(`, `)` and `+`, but at most one of
+    those five per gap, so `012.345.6789`, `012/345/6789` and `(0123)456.789` are runs while arithmetic such as
+    `0.055) / 1.055` or a version string such as `1.0.0` is not."""
     run = 0
+    punct = 0
     for c in text:
         if c in _DIGITS:
             run += 1
+            punct = 0
             if run >= limit:
                 return True
-        elif c != " " and c != "-":
+        elif c in _SPACE_SEP:
+            continue
+        elif c in _PUNCT_SEP and run:
+            punct += 1
+            if punct > 1:
+                run = 0
+                punct = 0
+        else:
             run = 0
+            punct = 0
+    return False
+
+
+def _entity_at(low):
+    """True when a lowercase HTML text holds an at sign written as a character reference: &commat;, &#64;,
+    &#064;, &#x40;, &#xff20; and so on (decimal or hex, any leading zeros). Linear."""
+    if "&commat" in low:
+        return True
+    i = low.find("&#")
+    n = len(low)
+    while i >= 0:
+        j = i + 2
+        hexa = j < n and low[j] == "x"
+        if hexa:
+            j += 1
+        k = j
+        allowed = "0123456789abcdef" if hexa else "0123456789"
+        while k < n and k - j < 12 and low[k] in allowed:
+            k += 1
+        if k > j and int(low[j:k], 16 if hexa else 10) in AT_CODEPOINTS:
+            return True
+        i = low.find("&#", i + 2)
+    return False
+
+
+def _email_like_at(text):
+    """True for an at sign directly after a letter, digit or one of ._%+- (a local-part@ e-mail shape). Used on the
+    docs, which may name CSS at-rules such as `@media` after a backtick or space."""
+    i = text.find("@")
+    while i >= 0:
+        if i > 0 and (text[i - 1].isalnum() or text[i - 1] in "._%+-"):
+            return True
+        i = text.find("@", i + 1)
+    return "\uff20" in text or "\ufe6b" in text
+
+
+def _compact(low):
+    return low.translate(dict.fromkeys(map(ord, _COMPACT_DROP)))
+
+
+def _payment(low):
+    """Payment handle words or a $name cashtag on a lowercase text."""
+    cv = _compact(low)
+    if any(t in cv for t in PAYMENT_TOKENS):
+        return True
+    i = low.find("$")
+    while i >= 0:
+        if low[i + 1:i + 2] in _LOWER:
+            return True
+        i = low.find("$", i + 1)
+    return False
+
+
+def _bare_word(text, word):
+    """True when `word` occurs with no identifier character ([A-Za-z0-9_$]) directly before or after it."""
+    i = text.find(word)
+    n = len(word)
+    while i >= 0:
+        before = text[i - 1:i]
+        after = text[i + n:i + n + 1]
+        if not (before.isalnum() or before in ("_", "$")) and not (after.isalnum() or after in ("_", "$")):
+            return True
+        i = text.find(word, i + 1)
     return False
 
 
 def _handler_assign(text):
-    """True for a '.on<letters> =' property assignment (an event-handler sink). Linear."""
+    """True for a '.on<letters> =' property assignment (an event-handler sink); spaces, tabs and newlines may sit
+    before the '='. Linear."""
     i = text.find(".on")
     n = len(text)
     while i >= 0:
@@ -209,12 +307,64 @@ def _handler_assign(text):
             j += 1
         if j > i + 3:
             k = j
-            while k < n and text[k] == " ":
+            while k < n and text[k] in " \n\t":
                 k += 1
             if k < n and text[k] == "=" and text[k + 1:k + 2] != "=":
                 return True
         i = text.find(".on", i + 1)
     return False
+
+
+_ATTR_NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-:_"
+
+
+def _tag_attrs(body, out):
+    """Quote-aware attribute scan of one tag body (the text between '<' and '>'). Linear: one C-level split on '"'
+    (odd segments are values), then a C-level whitespace split of each outside segment. Returns (lowercase name,
+    [(lowercase attribute, value)]). Every attribute value must be double-quoted and preceded by `name=` with no
+    space; a quoted value must be followed by whitespace or the tag end, so HTML5-valid but glued forms such as
+    `id="x"onclick="..."` give HTML_ATTR and are still parsed (the glued attribute is checked too). Unquoted,
+    single-quoted or otherwise malformed syntax gives HTML_ATTR."""
+    segs = body.split('"')
+    attrs = []
+    if len(segs) % 2 == 0:
+        out.append(_f("HTML_ATTR", "index.html", "unterminated quoted value"))
+    head = segs[0]
+    if not head or head[0].isspace():
+        name = ""
+    else:
+        name = head.split(None, 1)[0].lower().rstrip("/")
+    for k in range(0, len(segs), 2):
+        if len(out) >= HTML_FINDINGS_CAP:
+            break
+        seg = segs[k]
+        quoted = k + 1 < len(segs)
+        if k and seg and not seg[0].isspace():
+            out.append(_f("HTML_ATTR", "index.html", "attribute glued to a quoted value"))
+        toks = seg.split()
+        if k == 0 and toks and name:
+            toks = toks[1:]
+        if quoted and (not toks or not toks[-1].endswith("=")):
+            out.append(_f("HTML_ATTR", "index.html", "quoted value without name="))
+        for idx, tok in enumerate(toks):
+            if quoted and idx == len(toks) - 1 and tok.endswith("="):
+                key, val = tok[:-1].lower(), segs[k + 1]
+                if "=" in key:
+                    out.append(_f("HTML_ATTR", "index.html", "malformed attribute"))
+            elif "=" in tok:
+                key, val = tok.split("=", 1)
+                key = key.lower()
+                out.append(_f("HTML_ATTR", "index.html", "unquoted or single-quoted value"))
+                val = val.strip("'")
+            else:
+                key, val = tok.lower(), ""
+            if not key or key.strip(_ATTR_NAME_CHARS):
+                out.append(_f("HTML_ATTR", "index.html", "malformed attribute name"))
+                key = key.strip("/'`") or key
+            attrs.append((key, val))
+            if len(out) >= HTML_FINDINGS_CAP:
+                break
+    return name, attrs
 
 
 def scan_html(text):
@@ -251,23 +401,22 @@ def scan_html(text):
         body = text[i + 1:j]
         if "<" in body:
             out.append(_f("HTML_STRUCTURE", "index.html", "nested <"))
-        parts = body.replace("\n", " ").split(" ")
-        name = parts[0].lower().rstrip("/")
+        name, attrs = _tag_attrs(body, out)
         if name not in HTML_TAGS:
             out.append(_f("HTML_TAG", "index.html", name[:24]))
-        for p in parts[1:]:
-            key = p.split("=", 1)[0].lower()
-            val = p.split("=", 1)[1] if "=" in p else ""
+        for key, val in attrs:
             if key.startswith("on"):
                 out.append(_f("INLINE_HANDLER", "index.html", key[:24]))
             elif key in ("style", "srcdoc", "formaction", "action", "background", "poster", "xlink:href"):
                 out.append(_f("INLINE_STYLE" if key == "style" else "HTML_ATTR", "index.html", key))
-            elif key == "href" and val.strip('"') not in REQUIRED_HREFS:
+            elif key == "href" and val not in REQUIRED_HREFS:
                 out.append(_f("EXTERNAL_URL", "index.html", "href " + val[:40]))
-            elif key == "src" and val.strip('"') != "share_studio.js":
+            elif key == "src" and val != "share_studio.js":
                 out.append(_f("EXTERNAL_URL", "index.html", "src " + val[:40]))
             elif key == "id":
-                ids.add(val.strip('"'))
+                ids.add(val)
+            if len(out) >= HTML_FINDINGS_CAP:
+                break
         if len(out) >= HTML_FINDINGS_CAP:
             out.append(_f("HTML_STRUCTURE", "index.html", "too many findings"))
             break
@@ -280,12 +429,17 @@ def scan_html(text):
     return out
 
 
+def _css_media_count(low):
+    """`@media` at-rules followed by a space, newline or '(' (so `@mediax` is not one)."""
+    return low.count("@media ") + low.count("@media(") + low.count("@media\n")
+
+
 def scan_css(text):
     out = []
     low = text.lower()
     for t in _count_tokens(low, CSS_FORBIDDEN):
         out.append(_f("CSS_FORBIDDEN", "app.css", t))
-    if low.count("@") != low.count("@media"):
+    if low.count("@") != _css_media_count(low):
         out.append(_f("CSS_FORBIDDEN", "app.css", "at-rule other than @media"))
     if text.count("{") != text.count("}"):
         out.append(_f("CSS_SYNTAX", "app.css", "unbalanced braces"))
@@ -308,40 +462,91 @@ def scan_js(text):
             out.append(_f("JS_INTEGRITY", "share_studio.js", "missing " + need))
     if text.count("URL.createObjectURL(") != text.count("URL.revokeObjectURL("):
         out.append(_f("JS_INTEGRITY", "share_studio.js", "every object URL must be revoked"))
-    if text.count("createElement(\"script\")") or text.count("createElement('script')"):
-        out.append(_f("XSS_SINK", "share_studio.js", "script element"))
+    sq = _squeeze(text)
+    ns_names = _ns_local_names(sq)
+    for el in BAD_ELEMENTS:
+        if any("createelement(" + q + el + q in sq or q + el + q in ns_names for q in "\"'`"):
+            out.append(_f("XSS_SINK", "share_studio.js", el + " element"))
+    for decl in JS_POLICY_DECLS:
+        if text.count(decl) != 1:
+            out.append(_f("JS_INTEGRITY", "share_studio.js", "policy declaration " + decl.strip()[6:16]))
     for line in JS_LABEL_LINES:
         if text.count(line) != 1:
             out.append(_f("HONESTY", "share_studio.js", "label constant " + line[6:22]))
-    if _handler_assign(text):
+    if _handler_assign(text) or _handler_assign(sq):
         out.append(_f("XSS_SINK", "share_studio.js", ".on* handler property"))
     return out
 
 
+def _ns_local_names(sq):
+    """Set of the last comma-separated argument of every createelementns(...) call in a squeezed view (up to the
+    next ')' or 256 characters). Linear in the number of calls times 256."""
+    names = set()
+    i = sq.find("createelementns(")
+    while i >= 0:
+        arg = sq[i + 16:i + 16 + 256].split(")", 1)[0]
+        names.add(arg.rsplit(",", 1)[-1])
+        i = sq.find("createelementns(", i + 16)
+    return names
+
+
+def _squeeze(text):
+    """Lowercase text with every whitespace character removed (C-level)."""
+    return "".join(text.split()).lower()
+
+
+def js_view(text):
+    """share_studio.js with only the exact SVG_NS and URL_TOKENS declarations removed, each only when it occurs
+    exactly once (otherwise nothing is exempted and the literals are scanned like any other text)."""
+    view = text
+    for decl in JS_POLICY_DECLS:
+        if view.count(decl) == 1:
+            view = view.replace(decl, "\n", 1)
+    return view
+
+
 def scan_common(name, text, web, honesty=True):
-    """Sinks, URLs, PII and honesty for one studio asset (web=True) or own file (web=False)."""
+    """Sinks, URLs, PII, identity and honesty for one studio asset (web=True) or own file (web=False)."""
     out = []
     view = text
     if name == "share_studio.js":
-        for lit in JS_POLICY_LITERALS:
-            view = view.replace(lit, '""')
+        view = js_view(text)
     elif name == "index.html":
         view = view.replace(CSP_LINE, "")
+    low_all = text.lower()
+    if any(h in _compact(low_all) for h in COMMERCIAL_HANDLES):
+        out.append(_f("IDENTITY_LEAK", name, "commercial identity handle"))
     if web:
         for t in _count_tokens(view, SINKS):
             out.append(_f("XSS_SINK", name, t))
+        if name == "share_studio.js":
+            sq = _squeeze(view)
+            for t in _count_tokens(sq, SQUEEZED_SINKS):
+                out.append(_f("XSS_SINK", name, t))
+            if _bare_word(view, "Function"):
+                out.append(_f("XSS_SINK", name, "Function"))
         low = view.lower()
         for t in _count_tokens(low, URL_TOKENS):
             out.append(_f("EXTERNAL_URL", name, t))
-        at = text.count("@") - (text.count("@media") if name == "app.css" else 0)
-        if at or "\uff20" in text:
+        at = text.count("@") - (_css_media_count(low_all) if name == "app.css" else 0)
+        if at or "\uff20" in text or "\ufe6b" in text or _entity_at(low_all):
             out.append(_f("PII_EMAIL", name, "at sign"))
         if _digit_run(text):
             out.append(_f("PII_NUMBER", name, "7+ digit run"))
+        if name != "share_studio.js" and _payment(low_all):
+            out.append(_f("PII_PAYMENT", name, "payment handle"))
+    elif name.startswith("docs/"):
+        if _email_like_at(text) or _entity_at(low_all):
+            out.append(_f("PII_EMAIL", name, "e-mail shape"))
+        if _payment(low_all):
+            out.append(_f("PII_PAYMENT", name, "payment handle"))
     if honesty:
-        low = text.lower()
-        for t in _count_tokens(low, HONESTY_TAMPER):
+        for t in _count_tokens(low_all, HONESTY_TAMPER):
             out.append(_f("HONESTY", name, "claim: " + t))
+    if name.startswith("docs/"):
+        for lab in (MP4_HOLD, NATIVE_REVIEW):
+            if lab not in text:
+                out.append(_f("HONESTY", name, "missing " + lab))
     return out
 
 
@@ -372,10 +577,12 @@ def build_ids(resc, pets):
 
 
 def ids_ok(ids):
-    if type(ids) is not dict or sorted(ids) != ["by_len", "n", "pf"] or type(ids["n"]) is not int:
+    if type(ids) is not dict or sorted(ids) != ["by_len", "n", "pf"] or type(ids["n"]) is not int or ids["n"] < 0:
         return False
     bl, pf = ids["by_len"], ids["pf"]
     if type(bl) is not dict or type(pf) is not tuple or len(pf) != 2 or type(pf[1]) is not frozenset:
+        return False
+    if type(pf[0]) is not int:
         return False
     if not all(type(k) is int and k > 0 and type(v) is set for k, v in bl.items()):
         return False
@@ -445,8 +652,10 @@ def verify_files(files, ids=None):
         allow = (CSP_LINE,) if n == "index.html" else ()
         h = hygiene(n, b, allow)
         out.extend(h)
-        if b.isascii():
-            texts[n] = b.decode("ascii")
+        # Non-ASCII bytes already fail closed with HYGIENE; decode with U+FFFD so the other gates still report.
+        texts[n] = b.decode("ascii", "replace")
+    if MANIFEST in texts and any(h in _compact(texts[MANIFEST].lower()) for h in COMMERCIAL_HANDLES):
+        out.append(_f("IDENTITY_LEAK", MANIFEST, "commercial identity handle"))
     for rel in OWN:
         b = files.get(rel)
         if b is None:
@@ -455,9 +664,8 @@ def verify_files(files, ids=None):
             out.append(_f("FILE_OVERSIZE", rel))
         else:
             out.extend(hygiene(rel, b))
-            if b.isascii():
-                texts[rel] = b.decode("ascii")
-                out.extend(scan_common(rel, texts[rel], False, rel.startswith("docs/")))
+            texts[rel] = b.decode("ascii", "replace")
+            out.extend(scan_common(rel, texts[rel], False, rel.startswith("docs/")))
     for n in ASSETS:
         if n in texts:
             out.extend(scan_common(n, texts[n], True))
@@ -825,6 +1033,72 @@ def scenarios():
         ("train_id_leak_js", lambda f: _js(f, j, j + "    const k = \"" + SYN_IDS[0] + "\";\n"), ["TRAIN_ID_LEAK"]),
         ("train_id_leak_upper", lambda f: _html(f, h, h + "<p>" + SYN_IDS[1].upper() + "</p>\n"),
          ["TRAIN_ID_LEAK"]),
+    ] + delta1_scenarios()
+
+
+HANDLE = COMMERCIAL_HANDLES[0] + "-" + "alt"
+DOC = "docs/v56_share_studio.md"
+
+
+def delta1_scenarios():
+    """Item 763 D1 repros (R0 I-1..I-3, N-2, N-3)."""
+    j, h, c = ANCHOR_JS, ANCHOR_HTML, ANCHOR_CSS
+    sj = STUDIO + "/share_studio.js"
+    t1 = "AI Fur Good v5.6 share studio</h1>\n"
+    return [
+        ("d1_html_glued_onclick", lambda f: _html(f, h, "<h1 id=\"x\"onclick=\"alert(1)\">" + t1),
+         ["HTML_ATTR", "INLINE_HANDLER"]),
+        ("d1_html_glued_style", lambda f: _html(f, h, "<h1 id=\"x\"style=\"color:red\">" + t1),
+         ["HTML_ATTR", "INLINE_STYLE"]),
+        ("d1_html_glued_href", lambda f: _html(f, h, h + "<p><a id=\"x\"href=\"evil.html\">x</a></p>\n"),
+         ["EXTERNAL_URL", "HTML_ATTR"]),
+        ("d1_html_glued_formaction",
+         lambda f: _html(f, h, h + "<button type=\"button\"formaction=\"e.html\">x</button>\n"), ["HTML_ATTR"]),
+        ("d1_html_glued_title_onclick", lambda f: _html(f, h, "<h1 title=\"a\"onclick=\"alert(1)\">" + t1),
+         ["HTML_ATTR", "INLINE_HANDLER"]),
+        ("d1_html_unquoted_href", lambda f: _html(f, h, h + "<p><a href=evil.html>x</a></p>\n"),
+         ["EXTERNAL_URL", "HTML_ATTR"]),
+        ("d1_js_policy_javascript", lambda f: _js(f, j, j + "    const u = \"javascript:\" + \"alert(1)\";\n"),
+         ["XSS_SINK"]),
+        ("d1_js_policy_https",
+         lambda f: _js(f, j, j + "    const u = \"http\" + \"s\" + \"://\" + \"e.example/x.js\";\n"), ["EXTERNAL_URL"]),
+        ("d1_js_policy_data", lambda f: _js(f, j, j + "    const u = \"data:\" + \"text/html,pwn\";\n"),
+         ["EXTERNAL_URL"]),
+        ("d1_js_policy_decl_twice", lambda f: _js(f, j, j + JS_SVG_NS_DECL), ["EXTERNAL_URL", "JS_INTEGRITY"]),
+        ("d1_js_setattribute_upper", lambda f: _js(f, j, j + "    svg.setAttribute(\"ONCLICK\", \"x()\");\n"),
+         ["XSS_SINK"]),
+        ("d1_js_setattribute_space", lambda f: _js(f, j, j + "    svg.setAttribute( \"onclick\", \"x()\");\n"),
+         ["XSS_SINK"]),
+        ("d1_js_setattribute_newline", lambda f: _js(f, j, j + "    svg.setAttribute(\n\"onclick\", \"x()\");\n"),
+         ["XSS_SINK"]),
+        ("d1_js_handler_newline", lambda f: _js(f, j, j + "    svg.onclick\n    = go;\n"), ["XSS_SINK"]),
+        ("d1_js_ns_script", lambda f: _js(f, j, j + "    doc.createElementNS(SVG_NS, \"script\");\n"), ["XSS_SINK"]),
+        ("d1_js_iframe", lambda f: _js(f, j, j + "    doc.createElement(\"iframe\");\n"), ["XSS_SINK"]),
+        ("d1_js_function_space", lambda f: _js(f, j, j + "    new Function (\"return 1\")();\n"), ["XSS_SINK"]),
+        ("d1_js_backtick_url", lambda f: _js(f, j, j + "    const u = `//e.example/x.js`;\n"), ["EXTERNAL_URL"]),
+        ("d1_html_entity_at_dec", lambda f: _html(f, h, h + "<p>contact pet&#64;example</p>\n"), ["PII_EMAIL"]),
+        ("d1_html_entity_at_hex", lambda f: _html(f, h, h + "<p>contact pet&#X40;example</p>\n"), ["PII_EMAIL"]),
+        ("d1_html_entity_at_named", lambda f: _html(f, h, h + "<p>contact pet&Commat;example</p>\n"), ["PII_EMAIL"]),
+        ("d1_html_phone_dots", lambda f: _html(f, h, h + "<p>call 012.345.6789</p>\n"), ["PII_NUMBER"]),
+        ("d1_html_phone_slashes", lambda f: _html(f, h, h + "<p>call 012/345/6789</p>\n"), ["PII_NUMBER"]),
+        ("d1_html_phone_parens", lambda f: _html(f, h, h + "<p>call (0123)456.789</p>\n"), ["PII_NUMBER"]),
+        ("d1_js_phone_dots", lambda f: _js(f, j, j + "    const p = \"012.345.6789\";\n"), ["PII_NUMBER"]),
+        ("d1_html_payment", lambda f: _html(f, h, h + "<p>Send donations via PayPal or DuitNow $shelter</p>\n"),
+         ["PII_PAYMENT"]),
+        ("d1_html_identity", lambda f: _html(f, h, h + "<p>" + HANDLE + "</p>\n"), ["IDENTITY_LEAK"]),
+        ("d1_js_identity", lambda f: _js(f, j, j + "    // " + HANDLE + "\n"), ["IDENTITY_LEAK"]),
+        ("d1_css_identity", lambda f: _css(f, c, c + "." + HANDLE + " { margin: 0; }\n"), ["IDENTITY_LEAK"]),
+        ("d1_doc_identity", lambda f: _set(f, DOC, f[DOC] + (HANDLE + "\n").encode("ascii")), ["IDENTITY_LEAK"]),
+        ("d1_doc_labels_removed", lambda f: _set(f, DOC, f[DOC].replace(MP4_HOLD.encode("ascii"), b"VIDEO_HOLD")
+                                                 .replace(NATIVE_REVIEW.encode("ascii"), b"REVIEW")), ["HONESTY"]),
+        ("d1_doc_email", lambda f: _set(f, DOC, f[DOC] + b"Write to pet" + bytes((64,)) + b"example.org.\n"),
+         ["PII_EMAIL"]),
+        ("d1_doc_payment", lambda f: _set(f, DOC, f[DOC] + b"Donate by Pay Pal.\n"), ["PII_PAYMENT"]),
+        ("d1_non_ascii_keeps_sink", lambda f: _reseal(_set(f, sj, f[sj].replace(
+            j.encode("ascii"), j.encode("ascii") + "    svg.innerHTML = \"\u00e9\";\n".encode("utf-8"), 1))),
+         ["HYGIENE", "XSS_SINK"]),
+        ("d1_css_at_mediax", lambda f: _css(f, c, c + "@mediax (min-width: 1px) { p { margin: 0; } }\n"),
+         ["CSS_FORBIDDEN", "PII_EMAIL"]),
     ]
 
 
@@ -891,6 +1165,22 @@ def _probes():
         ("id_prefix_flood", lambda: "qz" * (o // 2), lambda t: id_hits(t, ids)),
         ("id_near_miss_flood", lambda: ("qz" + "p" * 6 + "x") * (o // 9), lambda t: id_hits(t, ids)),
         ("id_hit_flood", lambda: ("qz" + "p" * 7) * (o // 9), lambda t: id_hits(t, ids)),
+        # Item 763 D1 probes (the 256 KiB HTML single-tag probe is 16x the HTML cap; R0 N-1 measured 53.8 ms).
+        ("html_single_tag_spaces", lambda: "<p" + " " * (h - 3) + ">", scan_html),
+        ("html_single_tag_spaces_256k", lambda: "<p" + " " * (K256 - 3) + ">", scan_html),
+        ("html_glued_attr_flood", lambda: "<p" + " a=\"x\"b=\"y\"" * (h // 12) + ">", scan_html),
+        ("html_quote_flood", lambda: "<p " + "\"" * (h - 4) + ">", scan_html),
+        ("html_equals_flood", lambda: "<p " + "=" * (h - 4) + ">", scan_html),
+        ("html_entity_flood", lambda: "&#" * (h // 2), lambda t: scan_common("index.html", t, True)),
+        ("html_entity_digits_flood", lambda: "&#x4" * (h // 4), lambda t: scan_common("index.html", t, True)),
+        ("digit_punct_flood", lambda: "12.34/56(" * (j // 9), _digit_run),
+        ("js_space_flood", lambda: " " * j, scan_js),
+        ("js_ns_call_flood", lambda: "createElementNS(" * (j // 16), scan_js),
+        ("js_function_word_flood", lambda: "xFunctionx" * (j // 10), lambda t: scan_common("share_studio.js", t, True)),
+        ("js_handler_newline_flood", lambda: (".onabc" + "\n" * 9) * (j // 15), _handler_assign),
+        ("payment_cashtag_flood", lambda: "$1" * (h // 2), lambda t: scan_common("index.html", t, True)),
+        ("doc_at_flood", lambda: "`@" * (o // 2), lambda t: scan_common("docs/v56_share_studio.md", t, False)),
+        ("own_identity_flood", lambda: "x-u-l-u-o-h" * (o // 11), lambda t: scan_common("docs/x.md", t, False)),
     ]
 
 
