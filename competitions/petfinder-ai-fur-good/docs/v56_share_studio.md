@@ -59,7 +59,7 @@ exact case of the directory listing.
 | Command | Does |
 |---|---|
 | `verify [--comp-dir <dir>] [--train-csv <train.csv>]` | full gate; report has a deterministic `digest` |
-| `simulate-matrix [--comp-dir <dir>]` | 50+ in-memory valid and adversarial scenarios, each must give its codes |
+| `simulate-matrix [--comp-dir <dir>]` | 100+ in-memory valid and adversarial scenarios, each must give its codes |
 | `redos-bench` | dual-GC timing probes at each scanner's size cap, each must stay `<= 25.0 ms` |
 
 `verify` checks: the studio directory holds exactly the four files (regular, one link, no symlink, size caps);
@@ -69,16 +69,21 @@ files, the `model_v51.js` inner slice and the Item 754 script match their SHA-25
 and `<= 120` columns (the CSP line is the only exempt line); HTML structure, allowed tags, `href`/`src`
 allowlist, no inline handler, style or comment, the exact status line and back link (a quote-aware attribute
 scanner: every value is double-quoted, `name="..."` must be followed by a space or the tag end, so glued forms
-such as `id="x"onclick=` are refused and the glued attribute is checked too); CSS without `url(`,
+such as `id="x"onclick=` are refused and the glued attribute is checked too; `name= "v"` and self-closing tags
+such as `<h1/>` are refused); CSS without `url(`,
 `@import`, `@font-face` or comments and with `:focus-visible` and `@media`; JS strict mode, guarded export, label
 constants and revoked object URLs (only the exact `SVG_NS` and `URL_TOKENS` declarations, each present once, may
-hold URL-like policy literals; `setAttribute` is checked case-insensitively across whitespace, script and other
-loading elements are refused in `createElement` and `createElementNS`, and a bare `Function` word is a sink); zero
-sinks, timers, external URLs, at signs (also as a decimal, hex or named character reference), payment handles
-in the page and docs, the commercial identity handle in any of the seven files, and 7+ digit runs (spaces, dashes,
-and one of `. / ( ) +` per gap keep a run); this document must carry both honesty labels verbatim; no claim that
-the video or a native check is done; and with `--train-csv` (5,595 RescuerIDs + 14,993 PetIDs = 20,588) zero
-casefolded ID windows in the studio files, this script, its tests and this document.
+hold URL-like policy literals; no `/*` block comment; `setAttribute` is checked case-insensitively across
+whitespace and across `//` line comments, script and other loading elements are refused in `createElement` and
+`createElementNS` in EVERY argument of the call (a quote-aware balanced-parenthesis scan; `+` joins and `prefix:`
+names such as `svg:script` do not hide them), and a bare `Function` word is a sink); zero sinks, timers,
+external URLs (also a quoted `//` after spaces), at signs (also as a decimal, hex or named character reference
+with any number of leading zeros), payment handles in the page and docs (semicolons do not split them), the
+commercial identity handle in any of the seven files, and 7+ digit runs (spaces, dashes, and one of
+`. / ( ) + _ :` per gap keep a run, or a `)(`, `).` or `.(` pair); this document must carry both honesty
+labels verbatim; no claim that the video or a native check is done; and with `--train-csv` (5,595
+RescuerIDs + 14,993 PetIDs = 20,588) zero casefolded ID windows in the studio files, this script, its tests and this
+document.
 
 Codes: `STUDIO_LISTING`, `FILE_UNSAFE`, `FILE_OVERSIZE`, `FROZEN_DRIFT`, `OWN_MISSING`, `MANIFEST_MALFORMED`,
 `MANIFEST_MISMATCH`, `HYGIENE`, `HTML_STRUCTURE`, `HTML_TAG`, `HTML_ATTR`, `HTML_CSP`, `HTML_IDS`, `BACK_LINK`,
@@ -96,3 +101,4 @@ Codes: `STUDIO_LISTING`, `FILE_UNSAFE`, `FILE_OVERSIZE`, `FROZEN_DRIFT`, `OWN_MI
 ## Tests
 
 `python3 -I -B -W error tests/test_v56_share_studio.py` (stdlib `unittest`; temp dirs `/private/tmp/i763_d1.*`).
+`Delta1Tests` pin the R0 repros and `Delta2Tests` pin the Delta-1 blind-review repros (on disk, via the CLI).

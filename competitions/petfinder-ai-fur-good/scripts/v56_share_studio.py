@@ -96,10 +96,11 @@ BAD_ELEMENTS = ("script", "iframe", "object", "embed", "img", "frame", "foreigno
 URL_TOKENS = ("://", "http", "www.", "data:", "file:", "ftp:", "mailto:", "tel:", "sms:", "whatsapp:", "blob:",
               "cdn", "googleapis", "unpkg", "jsdelivr", "cloudflare", "gstatic", "\"//", "'//", "`//")
 # Payment handles (Item 754 list), checked on a lowercase view without spaces, dashes, dots, underscores, quotes,
-# slashes, commas, colons, plus signs, brackets and newlines, in index.html, app.css and the docs.
+# slashes, commas, colons, semicolons, plus signs, brackets and newlines,
+# in index.html, app.css and the docs.
 PAYMENT_TOKENS = ("paypal", "duitnow", "touchngo", "tngewallet", "ewallet", "grabpay", "venmo", "cashapp", "iban",
                   "swiftcode", "bankaccount", "accountnumber", "accountno", "akaunbank", "noakaun", "nomborakaun")
-_COMPACT_DROP = " -._'/,:+()\n\"`"
+_COMPACT_DROP = " -._'/,:;+()\n\"`"
 # Commercial identity handles that must never appear in the academic studio (split so this file is clean too).
 COMMERCIAL_HANDLES = ("uhoulux"[::-1],)
 AT_CODEPOINTS = (0x40, 0xff20, 0xfe6b)
@@ -121,6 +122,7 @@ REQUIRED_HREFS = ("app.css", "../v56/index.html")
 
 _DIGITS = frozenset("0123456789")
 _LOWER = frozenset("abcdefghijklmnopqrstuvwxyz")
+_HEX = frozenset("0123456789abcdef")
 _PRINTABLE_LF = bytes(range(32, 127)) + b"\n"
 _O_RD = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
@@ -204,54 +206,78 @@ def hygiene(name, data, allow_long=()):
 
 
 _SPACE_SEP = frozenset(" -\n")
-_PUNCT_SEP = frozenset("./()+")
+_PUNCT_SEP = frozenset("./()+_:")
+_PUNCT_PAIRS = frozenset((")(", ").", ".("))
 
 
 def _digit_run(text, limit=7):
     """True when text has `limit` or more digits in one run (phones, IDs). Like share_studio.js NUM_SEP, a run is
-    kept across spaces, dashes and newlines (any number) and across `.`, `/`, `(`, `)` and `+`, but at most one of
-    those five per gap, so `012.345.6789`, `012/345/6789` and `(0123)456.789` are runs while arithmetic such as
-    `0.055) / 1.055` or a version string such as `1.0.0` is not."""
+    kept across spaces, dashes and newlines (any number) and across `.`, `/`, `(`, `)`, `+`, `_` and `:`, but at
+    most one of those per gap, or two when they are a closing-then-opening group pair (`)(`, `).`, `.(`), so
+    `012.345.6789`, `012/345/6789`, `012_345_6789`, `(0123)456.789`, `(012) (345) 678` and `012.(345).678` are runs
+    while arithmetic such as `0.055) / 1.055` or a version string such as `1.0.0` is not."""
     run = 0
-    punct = 0
+    punct = ""
     for c in text:
         if c in _DIGITS:
             run += 1
-            punct = 0
+            punct = ""
             if run >= limit:
                 return True
         elif c in _SPACE_SEP:
             continue
         elif c in _PUNCT_SEP and run:
-            punct += 1
-            if punct > 1:
+            punct += c
+            if len(punct) > 2 or (len(punct) == 2 and punct not in _PUNCT_PAIRS):
                 run = 0
-                punct = 0
+                punct = ""
         else:
             run = 0
-            punct = 0
+            punct = ""
     return False
+
+
+_AT_REFS = (("&#", ("64", "65131", "65312"), _DIGITS), ("\x00x", ("40", "fe6b", "ff20"), _HEX))
+
+
+def _strip_ref_zeros(v, prefix):
+    """v with every run of `0` digits right after `prefix` removed. Linear: C-level replace passes with halving
+    zero counts, O(log N) passes in all (each pass removes z zeros from every run of at least z)."""
+    z = 1
+    while prefix + "0" * (z * 2) in v:
+        z *= 2
+    while z:
+        pz = prefix + "0" * z
+        while pz in v:
+            v = v.replace(pz, prefix)
+        z //= 2
+    return v
 
 
 def _entity_at(low):
     """True when a lowercase HTML text holds an at sign written as a character reference: &commat;, &#64;,
-    &#064;, &#x40;, &#xff20; and so on (decimal or hex, any leading zeros). Linear."""
+    &#064;, &#x40;, &#xff20; and so on (decimal or hex, any number of leading zeros, as browsers and
+    html.unescape read them). Hex references are first marked with a NUL sentinel (so a decimal `&#0x40` never
+    turns into hex), ALL leading zeros are then skipped (C-level, `_strip_ref_zeros`) before the digits are read,
+    and a reference is an at sign when its digits are exactly an at-sign code point (not followed by another
+    digit). Linear: O(log N) C-level passes plus one find per candidate."""
     if "&commat" in low:
         return True
-    i = low.find("&#")
-    n = len(low)
-    while i >= 0:
-        j = i + 2
-        hexa = j < n and low[j] == "x"
-        if hexa:
-            j += 1
-        k = j
-        allowed = "0123456789abcdef" if hexa else "0123456789"
-        while k < n and k - j < 12 and low[k] in allowed:
-            k += 1
-        if k > j and int(low[j:k], 16 if hexa else 10) in AT_CODEPOINTS:
-            return True
-        i = low.find("&#", i + 2)
+    if "&#" not in low:
+        return False
+    v = low.replace("&#x", "\x00x")
+    for prefix, vals, allowed in _AT_REFS:
+        if prefix not in v:
+            continue
+        w = _strip_ref_zeros(v, prefix)
+        for val in vals:
+            pat = prefix + val
+            i = w.find(pat)
+            while i >= 0:
+                nxt = w[i + len(pat):i + len(pat) + 1]
+                if not nxt or nxt not in allowed:
+                    return True
+                i = w.find(pat, i + len(pat))
     return False
 
 
@@ -324,11 +350,14 @@ def _tag_attrs(body, out):
     [(lowercase attribute, value)]). Every attribute value must be double-quoted and preceded by `name=` with no
     space; a quoted value must be followed by whitespace or the tag end, so HTML5-valid but glued forms such as
     `id="x"onclick="..."` give HTML_ATTR and are still parsed (the glued attribute is checked too). Unquoted,
-    single-quoted or otherwise malformed syntax gives HTML_ATTR."""
+    single-quoted or otherwise malformed syntax gives HTML_ATTR, and so do `name= "v"` (a space after '=') and a
+    self-closing `/` before the tag end (`<h1/>`, `<p />`); the page uses neither."""
     segs = body.split('"')
     attrs = []
     if len(segs) % 2 == 0:
         out.append(_f("HTML_ATTR", "index.html", "unterminated quoted value"))
+    if body.endswith("/") and len(segs) % 2 == 1 and body.rstrip("/") != "":
+        out.append(_f("HTML_ATTR", "index.html", "self-closing tag"))
     head = segs[0]
     if not head or head[0].isspace():
         name = ""
@@ -346,6 +375,8 @@ def _tag_attrs(body, out):
             toks = toks[1:]
         if quoted and (not toks or not toks[-1].endswith("=")):
             out.append(_f("HTML_ATTR", "index.html", "quoted value without name="))
+        elif quoted and not seg.endswith("="):
+            out.append(_f("HTML_ATTR", "index.html", "space between = and a quoted value"))
         for idx, tok in enumerate(toks):
             if quoted and idx == len(toks) - 1 and tok.endswith("="):
                 key, val = tok[:-1].lower(), segs[k + 1]
@@ -462,10 +493,12 @@ def scan_js(text):
             out.append(_f("JS_INTEGRITY", "share_studio.js", "missing " + need))
     if text.count("URL.createObjectURL(") != text.count("URL.revokeObjectURL("):
         out.append(_f("JS_INTEGRITY", "share_studio.js", "every object URL must be revoked"))
-    sq = _squeeze(text)
-    ns_names = _ns_local_names(sq)
+    if "/*" in text:
+        out.append(_f("JS_INTEGRITY", "share_studio.js", "block comment"))
+    sq = _squeeze_js(text)
+    names = _call_names(sq, "createelementns(") | _call_names(sq, "createelement(")
     for el in BAD_ELEMENTS:
-        if any("createelement(" + q + el + q in sq or q + el + q in ns_names for q in "\"'`"):
+        if el in names:
             out.append(_f("XSS_SINK", "share_studio.js", el + " element"))
     for decl in JS_POLICY_DECLS:
         if text.count(decl) != 1:
@@ -478,16 +511,67 @@ def scan_js(text):
     return out
 
 
-def _ns_local_names(sq):
-    """Set of the last comma-separated argument of every createelementns(...) call in a squeezed view (up to the
-    next ')' or 256 characters). Linear in the number of calls times 256."""
+_NAME_DROP = dict.fromkeys(map(ord, "\"'`+\\"))
+_NAME_DROP.update(dict.fromkeys(map(ord, ",()[]{};=!?|&<>*/%~^:"), " "))
+
+
+def _close_paren(w):
+    """Index of the `)` closing an already open `(` at the start of w, or -1. Quote-aware: a quoted literal (with
+    backslash escapes) is skipped by a C-level find, so a `)` or `,` inside it does not count."""
+    depth = 1
+    k = 0
+    n = len(w)
+    while k < n:
+        c = w[k]
+        if c in "\"'`":
+            e = w.find(c, k + 1)
+            while e > 0 and (e - k - 1 - len(w[k + 1:e].rstrip("\\"))) % 2:
+                e = w.find(c, e + 1)
+            if e < 0:
+                return -1
+            k = e
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if not depth:
+                return k
+        k += 1
+    return -1
+
+
+def _call_names(sq, call):
+    """Element local names that every `call` (e.g. `createelementns(`) in a squeezed view may pass. The argument
+    list is found by a quote-aware balanced-parenthesis scan of up to 256 characters (stopping at the next call;
+    if it does not close there the whole 256-character window is used, fail-closed). It is read with quotes,
+    backticks, `+` and backslashes deleted (so `"scr"+"ipt"` is `script`) and every bracket, comma or operator as
+    a separator, so EVERY argument is inspected (`(SVG_NS, "script", {})`, `(String(SVG_NS), "script")`), not just
+    the last, and `:` is a separator too, so a `prefix:` never hides a local name (`"svg:script"`, `":script"`).
+    Linear: the windows do not overlap and the tokenising is C-level."""
     names = set()
-    i = sq.find("createelementns(")
+    step = len(call)
+    i = sq.find(call)
     while i >= 0:
-        arg = sq[i + 16:i + 16 + 256].split(")", 1)[0]
-        names.add(arg.rsplit(",", 1)[-1])
-        i = sq.find("createelementns(", i + 16)
+        nxt = sq.find(call, i + step)
+        lim = i + step + 256
+        w = sq[i + step:lim if nxt < 0 else min(lim, nxt)]
+        end = _close_paren(w)
+        body = w[:end] if end >= 0 else sq[i + step:lim]
+        names.update(body.translate(_NAME_DROP).split())
+        i = nxt
     return names
+
+
+def _strip_line_comments(text):
+    """text with every `//` line comment cut (a string holding `//` is cut too; callers scan both views)."""
+    return "\n".join([line.split("//", 1)[0] for line in text.split("\n")])
+
+
+def _squeeze_js(text):
+    """Squeezed view of JS text joined (by a newline, which a squeezed view never holds) with the squeezed view of
+    the same text with `//` line comments cut, so a sink split by a line comment
+    (`setAttribute(// x` newline `"onclick"`) is still one token."""
+    return _squeeze(text) + "\n" + _squeeze(_strip_line_comments(text))
 
 
 def _squeeze(text):
@@ -520,9 +604,12 @@ def scan_common(name, text, web, honesty=True):
         for t in _count_tokens(view, SINKS):
             out.append(_f("XSS_SINK", name, t))
         if name == "share_studio.js":
-            sq = _squeeze(view)
+            sq = _squeeze_js(view)
             for t in _count_tokens(sq, SQUEEZED_SINKS):
                 out.append(_f("XSS_SINK", name, t))
+            spaceless = view.replace(" ", "").replace("\t", "")
+            for t in _count_tokens(spaceless, ("\"//", "'//", "`//")):
+                out.append(_f("EXTERNAL_URL", name, "spaced " + t))
             if _bare_word(view, "Function"):
                 out.append(_f("XSS_SINK", name, "Function"))
         low = view.lower()
@@ -1033,7 +1120,7 @@ def scenarios():
         ("train_id_leak_js", lambda f: _js(f, j, j + "    const k = \"" + SYN_IDS[0] + "\";\n"), ["TRAIN_ID_LEAK"]),
         ("train_id_leak_upper", lambda f: _html(f, h, h + "<p>" + SYN_IDS[1].upper() + "</p>\n"),
          ["TRAIN_ID_LEAK"]),
-    ] + delta1_scenarios()
+    ] + delta1_scenarios() + delta2_scenarios()
 
 
 HANDLE = COMMERCIAL_HANDLES[0] + "-" + "alt"
@@ -1099,6 +1186,45 @@ def delta1_scenarios():
          ["HYGIENE", "XSS_SINK"]),
         ("d1_css_at_mediax", lambda f: _css(f, c, c + "@mediax (min-width: 1px) { p { margin: 0; } }\n"),
          ["CSS_FORBIDDEN", "PII_EMAIL"]),
+    ]
+
+
+AT_HEX0 = "&#x" + "0" * 12 + "40;"
+AT_DEC0 = "&#" + "0" * 12 + "64;"
+
+
+def delta2_scenarios():
+    """Item 763 D2 repros (D1 blind review D1-I-1, D1-I-2, D1-N-1)."""
+    j, h = ANCHOR_JS, ANCHOR_HTML
+    t1 = "AI Fur Good v5.6 share studio</h1>\n"
+    hidden = "  const URL_TOKENS = Object.freeze([]);\n/*\n" + JS_URL_TOKENS_DECL + "*/\n"
+    return [
+        ("d2_js_ns_options_arg", lambda f: _js(f, j, j + "    doc.createElementNS(SVG_NS, \"script\", {});\n"),
+         ["XSS_SINK"]),
+        ("d2_js_ns_call_first_arg",
+         lambda f: _js(f, j, j + "    doc.createElementNS(String(SVG_NS), \"script\");\n"), ["XSS_SINK"]),
+        ("d2_js_ns_prefixed", lambda f: _js(f, j, j + "    doc.createElementNS(SVG_NS, \"svg:script\");\n"),
+         ["XSS_SINK"]),
+        ("d2_js_hidden_url_tokens", lambda f: _js(f, JS_URL_TOKENS_DECL, hidden), ["JS_INTEGRITY"]),
+        ("d2_js_setattribute_block_comment",
+         lambda f: _js(f, j, j + "    svg.setAttribute(/* */\"onclick\", \"x()\");\n"), ["JS_INTEGRITY"]),
+        ("d2_js_handler_block_comment", lambda f: _js(f, j, j + "    svg.onclick /* */ = go;\n"), ["JS_INTEGRITY"]),
+        ("d2_js_create_block_comment", lambda f: _js(f, j, j + "    doc.createElement(/* */\"script\");\n"),
+         ["JS_INTEGRITY", "XSS_SINK"]),
+        ("d2_js_line_comment_split", lambda f: _js(f, j, j + "    svg.setAttribute(// x\n\"onclick\", \"x()\");\n"),
+         ["XSS_SINK"]),
+        ("d2_doc_entity_hex_zeros", lambda f: _set(f, DOC, f[DOC] + ("Contact pet" + AT_HEX0 + "example.org\n")
+                                                   .encode("ascii")), ["PII_EMAIL"]),
+        ("d2_doc_entity_dec_zeros", lambda f: _set(f, DOC, f[DOC] + ("Contact pet" + AT_DEC0 + "example.org\n")
+                                                   .encode("ascii")), ["PII_EMAIL"]),
+        ("d2_html_entity_hex_zeros", lambda f: _html(f, h, h + "<p>contact pet" + AT_HEX0 + "example</p>\n"),
+         ["PII_EMAIL", "PII_NUMBER"]),
+        ("d2_html_phone_two_punct", lambda f: _html(f, h, h + "<p>call (012) (345) 678</p>\n"), ["PII_NUMBER"]),
+        ("d2_html_phone_underscore", lambda f: _html(f, h, h + "<p>call 012_345_6789</p>\n"), ["PII_NUMBER"]),
+        ("d2_doc_payment_semicolon", lambda f: _set(f, DOC, f[DOC] + b"Use pay;pal.\n"), ["PII_PAYMENT"]),
+        ("d2_js_spaced_backtick_url", lambda f: _js(f, j, j + "    const u = ` //e.example/x.js`;\n"),
+         ["EXTERNAL_URL"]),
+        ("d2_html_self_closing", lambda f: _html(f, h, "<h1/>" + t1), ["HTML_ATTR"]),
     ]
 
 
@@ -1181,6 +1307,20 @@ def _probes():
         ("payment_cashtag_flood", lambda: "$1" * (h // 2), lambda t: scan_common("index.html", t, True)),
         ("doc_at_flood", lambda: "`@" * (o // 2), lambda t: scan_common("docs/v56_share_studio.md", t, False)),
         ("own_identity_flood", lambda: "x-u-l-u-o-h" * (o // 11), lambda t: scan_common("docs/x.md", t, False)),
+        # Item 763 D2 probes (zero-padded references are scanned once; JS call windows do not overlap).
+        ("entity_zero_pad_256k", lambda: "&#x" + "0" * (K256 - 6) + "40;", _entity_at),
+        ("entity_zero_pad_dec_256k", lambda: "&#" + "0" * (K256 - 5) + "64;", _entity_at),
+        ("entity_zero_pad_doc_cap", lambda: "&#x" + "0" * (o - 6) + "40;",
+         lambda t: scan_common("docs/v56_share_studio.md", t, False)),
+        ("entity_short_zero_flood_doc_cap", lambda: "&#0" * (o // 3), _entity_at),
+        ("entity_zero_semi_flood_doc_cap", lambda: "&#00;" * (o // 5), _entity_at),
+        ("js_block_comment_flood", lambda: "/*" * (j // 2), scan_js),
+        ("js_ns_spaced_calls", lambda: ("createElementNS(" + "a" * 256) * (j // 272), scan_js),
+        ("js_ns_quote_flood", lambda: ("createElementNS(" + "\"\\\"" * 85) * (j // 271), scan_js),
+        ("js_line_comment_flood", lambda: "//\n" * (j // 3), scan_js),
+        ("js_spaced_quote_flood", lambda: "\" " * (j // 2), lambda t: scan_common("share_studio.js", t, True)),
+        ("digit_pair_punct_flood", lambda: "12)(34).(5" * (j // 10), _digit_run),
+        ("html_self_closing_flood", lambda: "<p/>" * (h // 4), scan_html),
     ]
 
 

@@ -575,6 +575,126 @@ class Delta1Tests(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
 
 
+AT_HEX0 = "&#x" + "0" * 12 + "40;"   # at sign as a hex reference with 12 leading zeros
+AT_DEC0 = "&#" + "0" * 12 + "64;"    # the same as a decimal reference
+JS_REPROS = (
+    ("ns_options_arg", "    doc.createElementNS(SVG_NS, \"script\", {});\n", "XSS_SINK"),
+    ("ns_call_first_arg", "    doc.createElementNS(String(SVG_NS), \"script\");\n", "XSS_SINK"),
+    ("ns_prefixed_name", "    doc.createElementNS(SVG_NS, \"svg:script\");\n", "XSS_SINK"),
+    ("setattribute_block_comment", "    svg.setAttribute(/* */\"onclick\", \"x()\");\n", "JS_INTEGRITY"),
+    ("handler_block_comment", "    svg.onclick /* */ = go;\n", "JS_INTEGRITY"),
+    ("create_block_comment", "    doc.createElement(/* */\"script\");\n", "JS_INTEGRITY"),
+)
+
+
+class Delta2Tests(TmpCase):
+    """Item 763 D2: D1 blind-review repros (D1-I-1, D1-I-2, D1-N-1). Each test fails on parent f963a10da6fe."""
+
+    def disk_js(self, old, new):
+        rel = S.STUDIO + "/share_studio.js"
+        b = self.t.read(rel)
+        self.assertIn(old.encode("ascii"), b)
+        self.t.write(rel, b.replace(old.encode("ascii"), new.encode("ascii"), 1))
+        self.t.reseal()
+        return self.verify()
+
+    def disk_append(self, rel, data):
+        self.t.write(rel, self.t.read(rel) + data.encode("ascii"))
+        return self.verify()
+
+    def mem(self):
+        _fs, files = S.read_tree(self.t.comp)
+        return files
+
+    def test_d1_i1_js_disk_repros_refused(self):
+        for name, line, code in JS_REPROS:
+            with self.subTest(repro=name):
+                self.t.close()
+                self.t = Tmp()
+                rc, rep, err = self.disk_js(S.ANCHOR_JS, S.ANCHOR_JS + line)
+                self.assertEqual((rc, err), (1, ""))
+                self.assertIn(code, rep["codes"])
+                self.assertEqual(rep["status"], "SHARE_STUDIO_HOLD")
+
+    def test_d1_i1_hidden_url_tokens_decl_refused(self):
+        live = "  const URL_TOKENS = Object.freeze([]);\n/*\n" + S.JS_URL_TOKENS_DECL + "*/\n"
+        rc, rep, err = self.disk_js(S.JS_URL_TOKENS_DECL, live)
+        self.assertEqual((rc, err), (1, ""))
+        self.assertIn("JS_INTEGRITY", rep["codes"])
+
+    def test_d1_i1_ns_every_argument_and_prefix(self):
+        sq = S._squeeze_js
+        for call, el in (("doc.createElementNS(SVG_NS, \"script\", {})", "script"),
+                         ("doc.createElementNS(String(SVG_NS), 'iframe')", "iframe"),
+                         ("doc.createElementNS(SVG_NS, `svg:image`)", "image"),
+                         ("doc.createElementNS(SVG_NS, \":use\")", "use"),
+                         ("doc.createElementNS(SVG_NS, \")\", \"script\")", "script"),
+                         ("doc.createElementNS(SVG_NS, \"scr\" + \"ipt\")", "script"),
+                         ("doc.createElement(String(\"embed\"))", "embed")):
+            with self.subTest(call=call):
+                names = S._call_names(sq(call), "createelementns(") | S._call_names(sq(call), "createelement(")
+                self.assertIn(el, names)
+        self.assertNotIn("img", S._call_names(sq("d.createElementNS(N, k.kind); x(\"img\");"), "createelementns("))
+
+    def test_d1_i1_line_comment_split_sink(self):
+        files = self.mem()
+        f = S._js(files, S.ANCHOR_JS, S.ANCHOR_JS + "    svg.setAttribute(// x\n\"onclick\", \"x()\");\n")
+        self.assertIn("XSS_SINK", S.codes(S.verify_files(f)))
+
+    def test_d1_i2_zero_padded_entity_in_docs(self):
+        for ent in (AT_HEX0, AT_DEC0):
+            with self.subTest(ent=ent):
+                self.t.close()
+                self.t = Tmp()
+                rc, rep, err = self.disk_append(DOC, "Contact pet" + ent + "example.org\n")
+                self.assertEqual((rc, rep["codes"], err), (1, ["PII_EMAIL"], ""))
+
+    def test_d1_i2_zero_padded_entity_in_html(self):
+        files = self.mem()
+        for ent in (AT_HEX0, AT_DEC0, "&#x" + "0" * 4000 + "40;", "&#" + "0" * 99 + "64;"):
+            with self.subTest(n=len(ent)):
+                f = S._html(files, S.ANCHOR_HTML, S.ANCHOR_HTML + "<p>contact pet" + ent + "example</p>\n")
+                self.assertIn("PII_EMAIL", S.codes(S.verify_files(f)))
+                self.assertTrue(S._entity_at(ent))
+        for ok in ("&#x" + "0" * 30 + ";", "&#" + "0" * 30 + "65;", "&#x0000000000004;", "&#0;&#x;&#"):
+            with self.subTest(ok=ok):
+                self.assertFalse(S._entity_at(ok))
+
+    def test_d1_n1_digit_run_two_punct_and_separators(self):
+        for p in ("(012) (345) 678", "012.(345).678", "012_345_6789", "012:345:6789"):
+            with self.subTest(p=p):
+                self.assertTrue(S._digit_run(p))
+        for ok in ("((c + 0.055) / 1.055) ** 2.4", "1.0.0", "v1.10.200", "RM 100,000 and 1080 x 1350",
+                   "12) / (34) / (56) / 78"):
+            with self.subTest(ok=ok):
+                self.assertFalse(S._digit_run(ok))
+
+    def test_d1_n1_payment_semicolon_and_spaced_backtick(self):
+        files = self.mem()
+        self.assertIn("PII_PAYMENT", S.codes(S.verify_files(S._set(files, DOC, files[DOC] + b"Use pay;pal.\n"))))
+        for lit in ("` //evil.example/x.js`", "\" //evil.example/x.js\"", "'  //evil.example/x.js'"):
+            with self.subTest(lit=lit):
+                f = S._js(files, S.ANCHOR_JS, S.ANCHOR_JS + "    const u = " + lit + ";\n")
+                self.assertIn("EXTERNAL_URL", S.codes(S.verify_files(f)))
+
+    def test_d1_n1_html_self_closing_and_spaced_value(self):
+        files = self.mem()
+        for tag in ("<h1/>", "<h1 />", "<h1 id=\"x\"/>"):
+            with self.subTest(tag=tag):
+                f = S._html(files, S.ANCHOR_HTML, tag + T1)
+                self.assertIn("HTML_ATTR", S.codes(S.verify_files(f)))
+        f = S._html(files, S.ANCHOR_HTML, "<h1 id= \"x\">" + T1)
+        self.assertIn("HTML_ATTR", S.codes(S.verify_files(f)))
+        self.assertEqual(S.codes(S.verify_files(files)), [])
+
+    def test_d2_matrix_and_bench_cover_repros(self):
+        names = [s[0] for s in S.scenarios()]
+        self.assertGreaterEqual(sum(1 for n in names if n.startswith("d2_")), 12)
+        probes = [p[0] for p in S._probes()]
+        self.assertIn("entity_zero_pad_256k", probes)
+        self.assertIn("js_block_comment_flood", probes)
+
+
 class CliTests(unittest.TestCase):
     def test_refusals_rc2_empty_stdout(self):
         for argv in ([], ["--help"], ["verify", "-h"], ["nope"], ["verify", "--x", "1"], ["verify", "--comp-dir"],
