@@ -301,16 +301,17 @@ def sha256(b):
 # ------------------------------------------------------------------------------------------- text policy
 
 _URL_TOKENS = ("://", "www.", "http", "javascript:", "vbscript:", "data:", "mailto:", "file:", "ftp:", "tel:",
-               "sms:")
+               "sms:", "whatsapp:")
 _AT = ("@", "\uff20", "\ufe6b")
-_NUM_SEP = frozenset(" -+()./_,:;\u2010\u2011\u2012\u2013\u2014\u3001\uff0d")
+_NUM_SEP = frozenset(" -+()./_,:;\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u3001\uff0d")
 _ASCII_ALPHA = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 _ASCII_ALNUM = _ASCII_ALPHA | _DIGITS
 _OK_CATS = frozenset("LMNPS")
 _NO_LINE_START = frozenset("\u3002\uff0c\u3001\uff1a\uff1b\uff01\uff1f\uff09\u300d\u300f\u3011\u300b,.:;!?)]")
-# Invisible letters, marks and symbols (joiners, variation selectors, fillers, blank braille); every C* and Z*
-# character except the ASCII space is refused as well.
+# Invisible letters, marks and symbols (joiners, variation selectors, fillers, blank braille, the null notehead
+# U+1D159); every C* and Z* character except the ASCII space is refused as well.
 _INVISIBLE = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180e\u180f\u2800\u3164\uffa0"
+                       + "\U0001d159"
                        + "".join(map(chr, range(0xFE00, 0xFE10))) + "".join(map(chr, range(0xE0100, 0xE01F0))))
 
 
@@ -338,9 +339,14 @@ class _CharMap(dict):
         return v
 
 
+_SCAN_DROP_CATS = ("Mn", "Me")   # combining marks: kept in user text, dropped from the PII and train-ID views
+
+
 def _pii_char(c):
     if c.isascii():
         return c.lower()
+    if unicodedata.category(c) in _SCAN_DROP_CATS:
+        return ""
     n = unicodedata.normalize("NFKC", c).casefold()
     if n == "\u3002":
         return "."
@@ -352,6 +358,8 @@ def _pii_char(c):
 def _id_char(c):
     if c.isascii():
         return "" if c != "\n" and not c.isprintable() else c.lower()
+    if unicodedata.category(c) in _SCAN_DROP_CATS:
+        return ""
     n = unicodedata.normalize("NFKC", c).casefold()
     if n and n.isascii() and n.isalnum():
         return n
@@ -364,8 +372,9 @@ _ID_MAP = _CharMap(_id_char)
 
 def pii_view(s):
     """Lowercase view of s where every character whose NFKC form is ASCII (at most 8 characters) is replaced by it,
-    the ideographic full stop becomes '.', and hidden characters are dropped. At most 8 characters per input
-    character; other characters stay as they are."""
+    the ideographic full stop becomes '.', and hidden characters and combining marks (Mn/Me) are dropped. At most
+    8 characters per input character; other characters stay as they are. Refusal for a non-str."""
+    _need_str(s, "pii_view text")
     return s.translate(_PII_MAP)
 
 
@@ -404,7 +413,8 @@ def pii_codes(s):
 
 def chars_spacing_codes(s):
     """TEXT_CHARS (a character outside letters/marks/numbers/punctuation/symbols, or an invisible one) and
-    TEXT_SPACING (leading, trailing or double ASCII space) for a non-empty str."""
+    TEXT_SPACING (leading, trailing or double ASCII space) for a non-empty str. Refusal for a non-str."""
+    _need_str(s, "chars_spacing_codes text")
     out = set()
     if not s.isascii() or not s.isprintable():
         for c in s:
@@ -547,7 +557,10 @@ def char_units(c):
 
 
 def text_width(s, size):
-    """Estimated rendered width in px (rounded up)."""
+    """Estimated rendered width in px (rounded up). Refusal unless s is a str and size an int >= 0."""
+    _need_str(s, "text_width text")
+    if type(size) is not int or size < 0:
+        raise Refusal("text_width size must be an int >= 0")
     u = sum(map(char_units, s))
     return -((-u * size) // 100)
 
@@ -627,6 +640,8 @@ def esc(s):
 
 
 def unesc(s):
+    """Inverse of esc. Refusal for a non-str."""
+    _need_str(s, "unesc text")
     return s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&apos;", "'") \
         .replace("&amp;", "&")
 
@@ -871,8 +886,9 @@ def check_svg(name, data, palette=None):
     k = low.find(XMLNS)
     scan = low[:k] + low[k + len(XMLNS):] if k >= 0 else low
     hits = [t for t in _FORBIDDEN if t in scan]
-    if hits:
+    if hits and text.count("\n") <= SVG_MAX_LINES:
         # Escaped text content is not markup: scan again without the content of well-formed text/title/desc lines.
+        # Over the line cap the file is refused below anyway, so the raw hits stand (no per-line parse).
         scan = _markup_view(text).lower().replace(XMLNS, "", 1)
         hits = [t for t in _FORBIDDEN if t in scan]
     if hits:
@@ -902,7 +918,6 @@ def check_svg(name, data, palette=None):
         bad("SVG_SYNTAX", "last line must close svg")
     rects = []
     tboxes = []
-    prev = None
     bg = None
     fills = set()
     seen_title = seen_desc = 0
@@ -935,7 +950,6 @@ def check_svg(name, data, palette=None):
             continue
         fills.add(a["fill"])
         if tag == "rect":
-            prev = None
             x, y, rw, rh = nums["x"], nums["y"], nums["width"], nums["height"]
             if bg is None:
                 if (x, y, rw, rh) != (0, 0, w, h):
@@ -973,9 +987,9 @@ def check_svg(name, data, palette=None):
             bad("SVG_CONTRAST", "line %d: %.3f < 4.5" % (no, worst))
         for c in sorted(chars_spacing_codes(body)):
             bad(c, "line %d" % no)
-        if lang == "zh" and prev == a["class"] and body[:1] in _NO_LINE_START:
+        # Any later line of a role continues that role's text, whatever elements come between the lines.
+        if lang == "zh" and a["class"] in roles and body[:1] in _NO_LINE_START:
             bad("SVG_LINE_BREAK", "line %d: closing punctuation starts a line" % no)
-        prev = a["class"]
         roles.setdefault(a["class"], []).append(body)
     if seen_title != 1 or seen_desc != 1:
         bad("SVG_SYNTAX", "exactly one title and one desc required")
@@ -1009,8 +1023,9 @@ _IDS_KEYS = ("ci", "ci_pf", "cs", "cs_pf", "n")
 
 
 def ids_ok(ids):
-    """True for a table made by build_ids (exact types)."""
-    if not _exact(ids, _IDS_KEYS) or type(ids["n"]) is not int:
+    """True for a table made by build_ids (exact types; n >= 0; every length key an int > 0; each prefix filter
+    is (shortest length, prefixes) with prefixes empty exactly when the table is). O(1) per length key."""
+    if not _exact(ids, _IDS_KEYS) or type(ids["n"]) is not int or ids["n"] < 0:
         return False
     for k in ("cs", "ci"):
         t, pf = ids[k], ids[k + "_pf"]
@@ -1018,6 +1033,8 @@ def ids_ok(ids):
                 type(pf[1]) is not frozenset:
             return False
         if not all(type(ln) is int and ln > 0 and type(g) is set for ln, g in t.items()):
+            return False
+        if pf[0] != (min(t) if t else 0) or bool(pf[1]) != bool(t):
             return False
     return True
 
@@ -1051,7 +1068,11 @@ def _prefix_filter(by_len):
 
 def build_ids(resc, pets):
     """ID table; when every ID is already casefolded (the real hex IDs are) the casefolded table is the same
-    objects as the case-sensitive one, which halves its memory."""
+    objects as the case-sensitive one, which halves its memory. Refusal unless resc and pets are lists, tuples,
+    sets or frozensets of non-empty str."""
+    for what, seq in (("resc", resc), ("pets", pets)):
+        if type(seq) not in (list, tuple, set, frozenset) or not all(type(i) is str and i for i in seq):
+            raise Refusal("build_ids " + what + " must be a list/tuple/set of non-empty str")
     cs, ci = {}, {}
     allids = set(resc)
     allids.update(pets)
@@ -1465,6 +1486,8 @@ def read_pack(pack_dir):
 
 
 def verify_pack(pack_dir, ids=None):
+    if ids is not None and not ids_ok(ids):
+        raise Refusal("verify_pack ids must be None or a table from build_ids")
     fs, files = read_pack(pack_dir)
     if files is None:
         return {"command": "verify-share-kit", "schema": SCHEMA, "item": ITEM, "status": "SHARE_KIT_HOLD",
@@ -1866,6 +1889,7 @@ def _pure_scenarios():
                  [[verify_files(x, _synthetic_ids())["train_ids"][k] for k in ("cs", "ci", "nf")]
                   for x in (leak, upper, wide)]))
     _d1_scenarios(rows, files, prof, over, ver)
+    _d2_scenarios(rows, files, over, ver)
     for name, argv in _REFUSALS:
         rows.append(("cli_" + name, 2, _cli_rc(argv)))
     return rows
@@ -1930,6 +1954,79 @@ def _d1_scenarios(rows, files, prof, over, ver):
     rows.append(("manifest_contrast_unrounded", True, any(
         x["code"] == "SVG_CONTRAST" and x["file"] == MANIFEST for x in verify_files(_man_edit(files, unrounded))
         ["findings"])))
+
+
+def _forged_ids():
+    """ID tables that are not from build_ids: negative / mismatched shortest length, empty prefixes for a non-empty
+    table, negative n, non-positive length keys."""
+    leak_id = sha256(b"p7")[:9]
+    good = _synthetic_ids()
+    t = {9: {leak_id}}
+    out = []
+    for pf, n in (((-1, frozenset({"a"})), 1), ((-500000, frozenset({"a"})), 1), ((8, frozenset({leak_id[:8]})), 1),
+                  ((9, frozenset()), 1), ((9, frozenset({leak_id})), -1)):
+        out.append({"cs": t, "ci": t, "n": n, "cs_pf": pf, "ci_pf": pf})
+    out.append(dict(good, n=-1))
+    out.append(dict(good, cs={0: {""}}, cs_pf=(0, frozenset({""}))))
+    out.append({"cs": {}, "ci": {}, "n": 0, "cs_pf": (3, frozenset()), "ci_pf": (0, frozenset())})
+    out.append({"cs": {}, "ci": {}, "n": 0, "cs_pf": (0, frozenset({"a"})), "ci_pf": (0, frozenset())})
+    return out
+
+
+def _refused(fn, *args):
+    try:
+        fn(*args)
+    except Refusal:
+        return True
+    return False
+
+
+def _d2_scenarios(rows, files, over, ver):
+    """Delta-2 regression scenarios (D1-I-1..I-3, D1-N-1..N-2)."""
+    for nm, txt in (("combining_dot_before_dot", "Visit paws\u0307.my today"),
+                    ("combining_dot_after_dot", "Visit paws.\u0307my today"), ("combining_tel", "Ring te\u0307l:9999"),
+                    ("whatsapp", "Msg whatsapp:milo")):
+        over("pii_" + nm, ["PII_URL"], copy__en__cta=txt)
+    for nm, txt in (("combining_dot", "Call 012\u0307345\u03076789"), ("minus_sign", "Call 012\u2212345\u22126789"),
+                    ("horizontal_bar", "Call 012\u2015345\u20156789")):
+        over("pii_number_" + nm, ["PII_NUMBER"], copy__en__cta=txt)
+    over("go_text_accented", ["GO"], copy__en__cta="Caf\u00e9 cre\u0300me at the shelter desk")
+    leak_id = sha256(b"p7")[:9]
+    for nm, ch in (("u0307", "\u0307"), ("u0301", "\u0301"), ("u20dd", "\u20dd")):
+        fs = render_pack(_pb(sample_profile(pet_name=leak_id[:4] + ch + leak_id[4:])))[1]
+        rows.append(("train_leak_combining_" + nm, ["TRAIN_ID_LEAK"],
+                     codes(verify_files(fs, _synthetic_ids())) if fs else ["HOLD"]))
+    over("text_invisible_null_notehead", ["TEXT_CHARS"], pet_name="Mi\U0001d159lo")
+    rows.append(("train_leak_invisible_null_notehead", ["SVG_MARGIN", "TEXT_CHARS", "TRAIN_ID_LEAK"],
+                 codes(verify_files(_forge(files, "Milo", leak_id[:4] + "\U0001d159" + leak_id[4:]),
+                                    _synthetic_ids()))))
+    zbody = "\u732b" * 23 + "\uff09\u3002\u732b\u54aa"
+    zfs = render_pack(_pb(sample_profile(copy__zh__body=zbody)))[1]
+    zh = "card_zh_instagram_4x5.svg"
+    if zfs:
+        bad = _svg_edit(_svg_edit(zfs, zh, "\u732b" * 22 + "</text>", "\u732b" * 23 + "\uff09</text>"), zh,
+                        ">\u732b\uff09\u3002", ">\u3002")
+        second = "<text x=\"72\" y=\"526\""
+        ver("tamper_zh_line_start_rect_between", ["SVG_LINE_BREAK"],
+            _svg_edit(bad, zh, second, _rect(MARGIN, MARGIN, 1, 1, "#ffd166") + "\n" + second))
+        lines = bad[zh].decode("utf-8").split("\n")
+        pet = [i for i, x in enumerate(lines) if x.endswith("class=\"pet\">Milo</text>")]
+        body2 = [i for i, x in enumerate(lines) if x.startswith(second)]
+        if len(pet) == 1 and len(body2) == 1:
+            moved = lines[:pet[0]] + lines[pet[0] + 1:body2[0]] + [lines[pet[0]]] + lines[body2[0]:]
+            ver("tamper_zh_line_start_reordered", ["SVG_LINE_BREAK"],
+                _reseal(dict(bad, **{zh: "\n".join(moved).encode("utf-8")})))
+        else:
+            rows.append(("tamper_zh_line_start_reordered", ["SVG_LINE_BREAK"], ["ANCHOR"]))
+    rows.append(("ids_forged_refused", [True] * 9, [_refused(id_hits, leak_id, x) for x in _forged_ids()]))
+    rows.append(("ids_forged_verify_refused", [True] * 9, [_refused(verify_files, files, x) for x in _forged_ids()]))
+    rows.append(("helpers_refuse_non_str", [True] * 7,
+                 [_refused(pii_view, None), _refused(chars_spacing_codes, None), _refused(text_width, None, 12),
+                  _refused(text_width, "a", 1.0), _refused(unesc, None), _refused(build_ids, None, []),
+                  _refused(build_ids, [""], [])]))
+    rows.append(("verify_pack_ids_first", True, _refused(verify_pack, "/nonexistent/i754/p", {})))
+    f, _r, _m = check_svg("card_en_whatsapp_1x1.svg", b"\n" * 65530 + b"href\n")
+    rows.append(("svg_65k_newlines_href", ["SVG_FORBIDDEN", "SVG_SYNTAX"], codes(f)))
 
 
 _REFUSALS = (
@@ -2220,6 +2317,15 @@ def _probes():
     add("contrast_4096", lambda: ["#%06x" % (i * 4093) for i in range(4096)],
         lambda d: [contrast(c, "#ffffff") for c in d])
     add("path_long_1100", lambda: "/" + "a/" * 549 + "b", lambda d: _swallow(check_path, d, "--x"))
+    # Delta-2 probes (D1-I-1, D1-I-3, D1-N-2).
+    add("markup_view_65k_newlines_href", lambda: b"\n" * 65530 + b"href\n", lambda d: check_svg(en, d))
+    add("pii_64k_combining_flood", lambda: "1\u0307" * 32768, pii_codes)
+    add("id_hits_64k_combining_flood", lambda: (("0123\u0307" + "4567\u20dd") * 6553, _synthetic_ids()),
+        lambda d: id_hits(*d))
+    add("id_hits_64k_combining_split_ids", lambda: ((sha256(b"p7")[:4] + "\u0301" + sha256(b"p7")[4:9]) * 6553,
+                                                    _synthetic_ids()), lambda d: id_hits(*d))
+    add("ids_ok_forged_pf_minus_500000", lambda: [("abc", x) for x in _forged_ids()],
+        lambda d: [_swallow(id_hits, *x) for x in d])
     return p
 
 

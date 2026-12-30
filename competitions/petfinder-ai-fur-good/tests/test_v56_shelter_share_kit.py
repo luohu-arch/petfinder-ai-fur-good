@@ -608,5 +608,163 @@ class Delta1Tests(_TmpCase):
         self.assertIn(b"rc=2", flat)
         self.assertIn(b"_listing_has", flat)
 
+
+COMBINING = ("\u0307", "\u0301", "\u20dd")
+D2_URLS = ("Visit paws\u0307.my today", "Visit paws.\u0307my today", "Ring te\u0307l:9999", "Msg whatsapp:milo",
+           "MSG WHATSAPP:MILO")
+D2_NUMBERS = ("Call 012\u0307345\u03076789", "Call 012\u2212345\u22126789", "Call 012\u2015345\u20156789")
+
+
+class Delta2Tests(_TmpCase):
+    # D1-I-1 -------------------------------------------------------------------------------------------------
+    def test_d1_i1_tables(self):
+        self.assertIn("\U0001d159", K._INVISIBLE)
+        self.assertTrue({"\u2212", "\u2015"} <= K._NUM_SEP)
+        self.assertIn("whatsapp:", K._URL_TOKENS)
+        for ch in COMBINING + ("\u0300", "\u20de"):
+            self.assertEqual((K._pii_char(ch), K._id_char(ch)), ("", ""), repr(ch))
+        self.assertEqual(K.pii_view("paws\u0307.my"), "paws.my")
+        self.assertEqual(K.text_codes("Mi\U0001d159lo", 10), {"TEXT_CHARS"})
+
+    def test_d1_i1_pii_end_to_end(self):
+        for s in D2_URLS:
+            self.assertIn("PII_URL", K.pii_codes(s), repr(s))
+            f, files = K.render_pack(pb(copy__en__cta=s))
+            self.assertEqual((K.codes(f), files), (["PII_URL"], None), repr(s))
+        for s in D2_NUMBERS:
+            self.assertIn("PII_NUMBER", K.pii_codes(s), repr(s))
+            f, files = K.render_pack(pb(copy__en__cta=s))
+            self.assertEqual((K.codes(f), files), (["PII_NUMBER"], None), repr(s))
+        files = pack()
+        for new, code in (("paws\u0307.my", "PII_URL"), ("paws.\u0307my", "PII_URL"), ("te\u0307l:9999", "PII_URL"),
+                          ("whatsapp:milo", "PII_URL"), ("012\u0307345\u03076789", "PII_NUMBER"),
+                          ("012\u2212345\u22126789", "PII_NUMBER"), ("012\u2015345\u20156789", "PII_NUMBER")):
+            rep = K.verify_files(K._forge(files, "Milo", new))
+            self.assertEqual(rep["status"], "SHARE_KIT_HOLD", repr(new))
+            self.assertIn(code, K.codes(rep), repr(new))
+        # Accented user text keeps rendering and verifying GO: marks are dropped from the scan views only.
+        f, ok = K.render_pack(pb(copy__en__cta="Caf\u00e9 cre\u0300me at the desk"))
+        self.assertEqual(f, [])
+        self.assertEqual(K.verify_files(ok, K._synthetic_ids())["status"], "SHARE_KIT_GO")
+
+    def test_d1_i1_combining_split_train_id(self):
+        ids = K._synthetic_ids()
+        leak = K.sha256(b"p7")[:9]
+        rsc = K.sha256(b"r3")[:32]
+        for ch in COMBINING:
+            f, files = K.render_pack(pb(pet_name=leak[:4] + ch + leak[4:]))
+            self.assertEqual(f, [], repr(ch))
+            rep = K.verify_files(files, ids)
+            self.assertEqual(rep["status"], "SHARE_KIT_HOLD", repr(ch))
+            self.assertIn("TRAIN_ID_LEAK", K.codes(rep), repr(ch))
+            self.assertGreater(rep["train_ids"]["nf"], 0, repr(ch))
+            self.assertEqual(K.id_hits("x" + leak[:3] + ch + leak[3:] + "x", ids), (0, 0, 1), repr(ch))
+            self.assertEqual(K.id_hits(rsc[:10] + ch + rsc[10:], ids), (0, 0, 1), repr(ch))
+        f, files = K.render_pack(pb(pet_name=leak[:4] + "\U0001d159" + leak[4:]))
+        self.assertIn("TEXT_CHARS", K.codes(f))
+        rep = K.verify_files(K._forge(pack(), "Milo", leak[:4] + "\U0001d159" + leak[4:]), ids)
+        self.assertIn("TRAIN_ID_LEAK", K.codes(rep))
+        self.assertIn("TEXT_CHARS", K.codes(rep))
+        self.assertEqual(K.id_hits(leak[:4] + "\U0001d159" + leak[4:], ids), (0, 0, 1))
+
+    # D1-I-2 -------------------------------------------------------------------------------------------------
+    def _zh_bad(self):
+        z = "\u732b" * 23 + "\uff09\u3002\u732b\u54aa"
+        files = pack(copy__zh__body=z)
+        zh = "card_zh_instagram_4x5.svg"
+        bad = K._svg_edit(K._svg_edit(files, zh, "\u732b" * 22 + "</text>", "\u732b" * 23 + "\uff09</text>"), zh,
+                          ">\u732b\uff09\u3002", ">\u3002")
+        return bad, zh
+
+    def test_d1_i2_rect_between_lines(self):
+        bad, zh = self._zh_bad()
+        second = "<text x=\"72\" y=\"526\""
+        r = "<rect x=\"72\" y=\"72\" width=\"1\" height=\"1\" fill=\"#ffd166\"/>"
+        rep = K.verify_files(K._svg_edit(bad, zh, second, r + "\n" + second))
+        self.assertEqual(K.codes(rep), ["SVG_LINE_BREAK"])
+
+    def test_d1_i2_reordered_text(self):
+        bad, zh = self._zh_bad()
+        lines = bad[zh].decode("utf-8").split("\n")
+        pet = [i for i, x in enumerate(lines) if x.endswith("class=\"pet\">Milo</text>")][0]
+        b2 = [i for i, x in enumerate(lines) if x.startswith("<text x=\"72\" y=\"526\"")][0]
+        moved = lines[:pet] + lines[pet + 1:b2] + [lines[pet]] + lines[b2:]
+        rep = K.verify_files(K._reseal(dict(bad, **{zh: "\n".join(moved).encode("utf-8")})))
+        self.assertEqual(K.codes(rep), ["SVG_LINE_BREAK"])
+        f, _r, _m = K.check_svg(zh, K._reseal(dict(bad, **{zh: "\n".join(moved).encode("utf-8")}))[zh])
+        self.assertEqual(K.codes(f), ["SVG_LINE_BREAK"])
+
+    # D1-I-3 -------------------------------------------------------------------------------------------------
+    def test_d1_i3_forged_ids_refused_fast(self):
+        leak = K.sha256(b"p7")[:9]
+        forged = K._forged_ids()
+        self.assertEqual(len(forged), 9)
+        files = pack()
+        for i, bad in enumerate(forged):
+            self.assertFalse(K.ids_ok(bad), str(i))
+            with self.assertRaises(K.Refusal, msg=str(i)):
+                K.id_hits(leak, bad)
+            with self.assertRaises(K.Refusal, msg=str(i)):
+                K.verify_files(files, bad)
+            self.assertLess(_ms(lambda: K._swallow(K.id_hits, "abc", bad)), 0.1, str(i))
+        self.assertTrue(K.ids_ok(K._synthetic_ids()))
+        self.assertTrue(K.ids_ok(K.build_ids([], [])))
+        self.assertTrue(K.ids_ok(K.build_ids(["A" * 32], ["abc123def"])))
+
+    # D1-N-1 -------------------------------------------------------------------------------------------------
+    def test_d1_n1_helpers_refuse(self):
+        class MyStr(str):
+            pass
+        calls = (
+            lambda: K.pii_view(None), lambda: K.pii_view(b"x"), lambda: K.pii_view(MyStr("x")),
+            lambda: K.chars_spacing_codes(None), lambda: K.chars_spacing_codes(5),
+            lambda: K.text_width(None, 12), lambda: K.text_width("a", 1.0), lambda: K.text_width("a", True),
+            lambda: K.text_width("a", -1), lambda: K.unesc(None), lambda: K.unesc(b"&amp;"),
+            lambda: K.build_ids(None, []), lambda: K.build_ids([], None), lambda: K.build_ids([1], []),
+            lambda: K.build_ids([""], []), lambda: K.build_ids("abc", []), lambda: K.build_ids({"a": 1}, []),
+        )
+        for i, c in enumerate(calls):
+            with self.assertRaises(K.Refusal, msg=str(i)):
+                c()
+        self.assertEqual(K.text_width("ab", 100), 144)
+        self.assertEqual(K.unesc("&lt;&amp;"), "<&")
+
+    def test_d1_n1_verify_pack_ids_first(self):
+        d = self.sub("p")
+        for n, b in pack().items():
+            self.put("p/" + n, b)
+        for target in ("/nonexistent/i754/p", d):
+            for bad in ({}, {"cs": 1}, K._forged_ids()[1]):
+                with self.assertRaises(K.Refusal):
+                    K.verify_pack(target, bad)
+        self.assertEqual(K.verify_pack(d, K._synthetic_ids())["status"], "SHARE_KIT_GO")
+
+    # D1-N-2 -------------------------------------------------------------------------------------------------
+    def test_d1_n2_line_cap_before_markup_view(self):
+        data = b"\n" * 65530 + b"href\n"
+        en = "card_en_whatsapp_1x1.svg"
+        f, _r, _m = K.check_svg(en, data)
+        self.assertEqual(K.codes(f), ["SVG_FORBIDDEN", "SVG_SYNTAX"])
+        self.assertLess(_ms(lambda: K.check_svg(en, data)), 1.0)
+
+    # matrix / bench / docs ----------------------------------------------------------------------------------
+    def test_d2_matrix_bench_docs(self):
+        names = [r[0] for r in K._pure_scenarios()]
+        for n in ("pii_combining_dot_before_dot", "pii_whatsapp", "pii_number_minus_sign", "go_text_accented",
+                  "train_leak_combining_u0307", "train_leak_invisible_null_notehead",
+                  "tamper_zh_line_start_rect_between", "tamper_zh_line_start_reordered", "ids_forged_refused",
+                  "helpers_refuse_non_str", "verify_pack_ids_first", "svg_65k_newlines_href"):
+            self.assertIn(n, names)
+        probes = [p[0] for p in K._probes()]
+        for n in ("markup_view_65k_newlines_href", "pii_64k_combining_flood", "id_hits_64k_combining_flood",
+                  "ids_ok_forged_pf_minus_500000"):
+            self.assertIn(n, probes)
+        doc = os.path.join(os.path.dirname(HERE), "docs", "v56_shelter_share_kit.md")
+        with open(doc, "rb") as f:
+            flat = b" ".join(f.read().split())
+        for word in (b"Delta2Tests", b"U+1D159", b"whatsapp:", b"`Mn`/`Me`", b"ids_ok"):
+            self.assertIn(word, flat)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)

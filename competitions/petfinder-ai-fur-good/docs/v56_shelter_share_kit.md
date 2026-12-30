@@ -22,8 +22,8 @@ normalised, without symlink components and in the exact case of the directory li
 |---|---|
 | `render-share-kit --input <profile.json> --out-dir <empty dir>` | validate, render, write 9 files; HOLD: none |
 | `verify-share-kit --pack-dir <dir> [--train-csv <train.csv>]` | independent fail-closed check of a pack |
-| `simulate-share-matrix [--fs-dir <empty dir>]` | 151 pure scenarios (+28 file-system ones with `--fs-dir`) |
-| `redos-bench` | 43 dual-GC timing probes, each must stay `<= 25.0 ms` |
+| `simulate-share-matrix [--fs-dir <empty dir>]` | 171 pure scenarios (+28 file-system ones with `--fs-dir`) |
+| `redos-bench` | 48 dual-GC timing probes, each must stay `<= 25.0 ms` |
 
 Oversized input: the CLI checks that `--input` is a regular one-link file of at most `65,536 B` before reading
 it, so a larger file is refused (`rc=2`, stdout empty, one `error:` line). The pure API (`validate_profile(bytes)`,
@@ -49,16 +49,20 @@ surrogates):
 Text rules: only Unicode letters, marks, numbers, punctuation, symbols and single ASCII spaces (no control,
 format, bidi or zero-width characters, no other `C*`/`Z*` character, and no invisible joiner, selector or filler:
 `U+034F`, `U+115F`/`U+1160`, `U+17B4`/`U+17B5`, `U+180B..U+180F`, `U+2800`, `U+3164`, `U+FE00..U+FE0F`,
-`U+FFA0`, `U+E0100..U+E01EF`; no leading/trailing/double spaces).
+`U+FFA0`, `U+1D159` (null notehead), `U+E0100..U+E01EF`; no leading/trailing/double spaces). Combining marks
+(`Mn`/`Me`) are allowed, so accented text such as `Caf\u00e9 cre\u0300me` renders.
 
 Personal data and links are refused. The PII rules run on a per-character view: every character whose NFKC +
 casefold form is ASCII (at most 8 characters) is replaced by it, the ideographic full stop becomes `.`, hidden
-characters are dropped, and every other character stays one character, so an NFKC expansion bomb such as
-`U+FDFA` is never expanded. Any at sign is `PII_EMAIL`; scheme, `www.`, `tel:` or `sms:` tokens (`http`, `://`,
-`javascript:`, `data:`, `mailto:` ..., also fullwidth) or a dot between an ASCII letter or digit and an ASCII
+characters and combining marks (`Mn`/`Me`, e.g. `U+0307`, `U+0301`, `U+20DD`) are dropped, and every other
+character stays one character, so an NFKC expansion bomb such as `U+FDFA` is never expanded and a combining mark
+cannot split a link or a number. Any at sign is `PII_EMAIL`; scheme, `www.`, `tel:`, `sms:` or `whatsapp:` tokens
+(`http`, `://`, `javascript:`, `data:`, `mailto:` ..., also fullwidth) or a dot between an ASCII letter or digit
+and an ASCII
 letter (`paws.my`, `pet99.com`, also with a fullwidth or ideographic full stop) is `PII_URL`; seven or more
-digits in a run that spaces, dashes, plus signs, brackets, dots, slashes, underscores, commas, colons and
-semicolons (also fullwidth) do not break is `PII_NUMBER` (phones, IC numbers, bank accounts). `<`, `>`, `&`, `"`
+digits in a run that spaces, dashes (including `U+2212` minus and `U+2015` horizontal bar), plus signs,
+brackets, dots, slashes, underscores, commas, colons and semicolons (also fullwidth) do not break is `PII_NUMBER`
+(phones, IC numbers, bank accounts). `<`, `>`, `&`, `"`
 and `'` are allowed and always escaped.
 
 Contrast is WCAG 2.x from exact relative luminance (sRGB linearisation, `0.2126/0.7152/0.0722`):
@@ -109,21 +113,28 @@ dimensions, the element and attribute whitelist, entity escaping (every `&` star
 `href` in a sentence is not markup and renders and verifies GO), safe-margin geometry, the contrast of each text
 against every earlier rect under any part of it (and the canvas unless one rect covers the whole text), no rect
 drawn over a text, the character and spacing rules on every text line, no ZH continuation line starting with
-closing punctuation (`SVG_LINE_BREAK`), fills from the manifest palette, EN/BM/ZH parity of every text role with
-the copy deck, the disclaimer, and the PII rules. A symlinked, FIFO, hard-linked or oversized pack file is
-`FILE_UNSAFE`/`FILE_OVERSIZE`; `PACK_LISTING` is still reported whenever the directory also has an extra or a
-missing name.
+closing punctuation (`SVG_LINE_BREAK`: every second or later line of a role, whatever rects or other texts come
+between, so an inserted rect or a reordered text cannot hide it), fills from the manifest palette, EN/BM/ZH
+parity of every text role with the copy deck, the disclaimer, and the PII rules. A card over the 160-line cap is
+refused before the markup view is built (its raw forbidden-token hits stand), so 65,530 newlines cost well under
+1 ms. A symlinked, FIFO, hard-linked or oversized pack file is `FILE_UNSAFE`/`FILE_OVERSIZE`; `PACK_LISTING` is
+still reported whenever the directory also has an extra or a missing name.
 
 With `--train-csv` it loads the `5,595` RescuerIDs and `14,993` PetIDs (`20,588`; any other count is refused) and
 counts ID windows in every pack file (JSON string values included) three ways: `cs` case-sensitive, `ci`
 casefolded, and `nf` extra hits that appear only in a per-character NFKC view (characters whose NFKC + casefold
 form is ASCII letters/digits are replaced by it, at most 4 characters each; hidden characters such as ZWSP,
-`U+034F`, variation selectors and Hangul fillers are dropped; `U+FDFA` stays one character). Any hit is
+`U+034F`, variation selectors, Hangul fillers and `U+1D159`, and combining marks (`Mn`/`Me`), are dropped;
+`U+FDFA` stays one character). Any hit is
 `TRAIN_ID_LEAK`. The sample pack reports `cs/ci/nf = 0/0/0`.
 
 The public Python API fails closed: wrong argument types or domains for `verify_files`, `check_svg`, `contrast`,
-`luminance`, `pii_codes`, `text_codes`, `wrap`, `id_hits`, `esc` and `escape_ok` raise `Refusal` (never a stray
-`TypeError`, `KeyError` or silent result).
+`luminance`, `pii_codes`, `text_codes`, `wrap`, `id_hits`, `esc`, `escape_ok`, `pii_view`,
+`chars_spacing_codes`, `text_width`, `unesc`, `build_ids` and `verify_pack` raise `Refusal` (never a stray
+`TypeError`, `KeyError` or silent result). An ID table must pass `ids_ok`: exact types, `n >= 0`, every length
+key an int `> 0`, and each prefix filter equal to (shortest length or 0, prefixes empty exactly when the table is),
+so a forged table with a negative or mismatched shortest length is refused in microseconds instead of missing IDs
+or scanning `500,000` windows; `verify_pack` checks the table before it opens the pack directory.
 
 Verifier codes: `PACK_DIR_UNSAFE`, `PACK_LISTING`, `FILE_UNSAFE`, `FILE_OVERSIZE`, `SUMS_FORMAT`, `SUMS_MISMATCH`,
 `MANIFEST_MALFORMED`, `MANIFEST_MISMATCH`, `DECK_MALFORMED`, `LANG_PARITY`, `VIDEO_STATUS`, `DISCLAIMER_MISSING`,
@@ -144,5 +155,5 @@ Verifier codes: `PACK_DIR_UNSAFE`, `PACK_LISTING`, `FILE_UNSAFE`, `FILE_OVERSIZE
 
 ## Tests
 
-`python3 -I -B -W error tests/test_v56_shelter_share_kit.py` (48 tests including 18 `Delta1Tests`, no stdout;
-temp dirs `/private/tmp/i754.*`).
+`python3 -I -B -W error tests/test_v56_shelter_share_kit.py` (58 tests including 18 `Delta1Tests` and 10
+`Delta2Tests`, no stdout; temp dirs `/private/tmp/i754.*`).
