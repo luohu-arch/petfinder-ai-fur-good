@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Fur Good v5.6 photo enhancer [simulated]</title>
+<link rel="stylesheet" href="app.css">
+<script src="enhancer.js" defer></script>
+</head>
+<body>
+<header class="top">
+<h1>AI Fur Good v5.6 photo enhancer</h1>
+<p class="banner">Zero upload: every pixel stays in this browser tab. Nothing is sent, posted or stored. Try the
+built-in synthetic sample first; no real pet photo is needed. <a href="../v56_portal/index.html">Back to the v5.6
+judge portal</a></p>
+<p class="status">Video status: MP4_HOLD_PENDING_KOKORO (the only demo video is the v5.2.2 baseline). BM and ZH
+copy elsewhere in v5.6: NEEDS_NATIVE_REVIEW. Readiness scores are a pixel heuristic, not a promise of adoption.</p>
+<noscript><p class="banner">This offline page needs scripts turned on in this browser. Nothing is sent
+anywhere.</p></noscript>
+</header>
+<main class="layout">
+<section class="panel" aria-labelledby="src-h">
+<h2 id="src-h">1. Pick a photo</h2>
+<label for="f-file">Local photo (read on this device only, max 25 MB)</label>
+<input id="f-file" type="file" accept="image/png,image/jpeg,image/webp">
+<label for="f-seed">Synthetic sample seed (1 to 999)</label>
+<input id="f-seed" type="number" min="1" max="999" step="1" value="7">
+<button id="b-sample" type="button">Make synthetic sample</button>
+<p class="note" id="src-note">No photo loaded yet.</p>
+</section>
+<section class="panel" aria-labelledby="adj-h">
+<h2 id="adj-h">2. Adjust</h2>
+<label for="r-bright">Brightness <output id="o-bright" for="r-bright">0</output></label>
+<input id="r-bright" type="range" min="-100" max="100" step="1" value="0">
+<label for="r-contrast">Contrast <output id="o-contrast" for="r-contrast">0</output></label>
+<input id="r-contrast" type="range" min="-100" max="100" step="1" value="0">
+<fieldset>
+<legend>White balance (RGB gain, percent)</legend>
+<label for="r-red">Red <output id="o-red" for="r-red">100</output></label>
+<input id="r-red" type="range" min="50" max="200" step="1" value="100">
+<label for="r-green">Green <output id="o-green" for="r-green">100</output></label>
+<input id="r-green" type="range" min="50" max="200" step="1" value="100">
+<label for="r-blue">Blue <output id="o-blue" for="r-blue">100</output></label>
+<input id="r-blue" type="range" min="50" max="200" step="1" value="100">
+<button id="b-auto" type="button">Auto white balance (gray world)</button>
+</fieldset>
+<label for="f-crop">Crop (centred)</label>
+<select id="f-crop">
+<option value="original">Original</option>
+<option value="1:1">1:1 square</option>
+<option value="4:3">4:3</option>
+<option value="16:9">16:9</option>
+</select>
+<button id="b-reset" type="button">Reset</button>
+<button id="b-save" type="button" disabled>Download enhanced PNG</button>
+</section>
+<section class="panel" aria-labelledby="view-h">
+<h2 id="view-h">3. Before and after</h2>
+<div class="pair">
+<figure><canvas id="c-before" width="320" height="200"></canvas><figcaption>Before</figcaption></figure>
+<figure><canvas id="c-after" width="320" height="200"></canvas><figcaption>After</figcaption></figure>
+</div>
+</section>
+<section class="panel" aria-labelledby="score-h">
+<h2 id="score-h">4. Adoption-photo readiness (0 to 100)</h2>
+<table class="scores">
+<caption>Deterministic pixel scores; delta is after minus before.</caption>
+<thead><tr><th scope="col">Signal</th><th scope="col">Before</th><th scope="col">After</th>
+<th scope="col">Delta</th></tr></thead>
+<tbody id="t-scores"></tbody>
+</table>
+<p class="note">Exposure: mean light and clipping. Contrast: spread of light. Sharpness: Laplacian variance.
+Framing: share of edge detail in the centre. Composite: 30/25/25/20 weighted mix.</p>
+</section>
+</main>
+</body>
+</html>

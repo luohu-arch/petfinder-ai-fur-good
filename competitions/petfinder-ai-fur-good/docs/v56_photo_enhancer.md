@@ -1,0 +1,85 @@
+# AI Fur Good v5.6 photo enhancer (Item 786)
+
+A static, offline page that helps a shelter volunteer make a pet photo clearer before it goes into an adoption
+listing. It runs entirely in the browser tab: zero upload, zero network, zero storage. A built-in synthetic sample
+lets a judge try every control without opening any real pet photo.
+
+Files (all new, nothing else in the repository changes):
+
+| Path | Role |
+| --- | --- |
+| `web/v56_photo_enhancer/index.html` | Page shell, strict CSP, controls, before/after canvases, score table |
+| `web/v56_photo_enhancer/app.css` | Layout and contrast-safe styles (no media queries, no URLs) |
+| `web/v56_photo_enhancer/enhancer.js` | Vanilla ES2020 canvas pipeline and readiness score |
+| `web/v56_photo_enhancer/MANIFEST.json` | Exact bytes + SHA-256 of the three files above, flags and holds |
+| `scripts/v56_photo_enhancer.py` | Stdlib-only fail-closed verifier (`verify`, `simulate-matrix`, `redos-bench`) |
+| `tests/test_v56_photo_enhancer.py` | Unit tests for the verifier (stdlib unittest, prints nothing to stdout) |
+| `docs/v56_photo_enhancer.md` | This note |
+
+## What the page does
+
+1. Pick a photo: a local PNG, JPEG or WebP (max 25 MB) is decoded by `createImageBitmap` on this device, or press
+   "Make synthetic sample" (seed 1 to 999) for a deterministic dim, blue-cast scene with a centred silhouette and
+   cluttered side stripes.
+2. Adjust: brightness and contrast (-100 to 100), RGB gain sliders (50 to 200 percent) with a one-click gray-world
+   auto white balance, a centred crop (`original`, `1:1`, `4:3`, `16:9`) and reset.
+3. Before and after canvases (the source is scaled so its long edge is at most 1280 px).
+4. Readiness table, before / after / delta, computed from pixels only on a luminance grid of at most 256 px:
+   - exposure: 100 minus the distance of mean light from mid gray, minus a clipping penalty;
+   - contrast: standard deviation of light, 60 maps to 100;
+   - sharpness: Laplacian variance proxy `100 * v / (v + 150)`;
+   - framing: share of edge energy inside the centre 60 percent box, 0.6 maps to 100;
+   - composite: weighted mix 30 / 25 / 25 / 20, rounded. Delta is after minus before.
+   The score uses integer rounding, no clock and no randomness, so the same pixels always give the same numbers.
+   It is a pixel heuristic, not a promise of adoption.
+5. Download the enhanced PNG: `canvas.toBlob` plus a temporary object URL on a local anchor. Nothing is sent.
+
+## Security and hygiene rules (checked by the verifier)
+
+- CSP meta: `default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`. No
+  `unsafe-inline`, no `unsafe-eval`, no external origin, and no `img-src` widening (canvas preview and
+  `createImageBitmap` need none).
+- HTML: tag and attribute whitelists, exactly one deferred `enhancer.js` script and one `app.css` stylesheet, no
+  inline script body, no inline handler attributes, no `style` attributes, no comments, one relative link to the
+  frozen v5.6 judge portal.
+- JavaScript: no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `Function`, `fetch`,
+  `XMLHttpRequest`, `WebSocket`, `sendBeacon`, storage, timers, clock or randomness; no global object access; no
+  backslash, backtick or line comment; no URL text. DOM output uses `createElement` and `textContent` only.
+- CSS: no `url(`, imports, escapes, comments or URL text.
+- All seven files: ASCII, LF, max 120 columns, zero literal or encoded at-signs, zero commercial words, and zero
+  real train IDs when `--train-csv` is given.
+
+## Verifier
+
+```
+python3 -I -B -W error scripts/v56_photo_enhancer.py verify [--root DIR] [--train-csv FILE] [--out FILE]
+python3 -I -B -W error scripts/v56_photo_enhancer.py simulate-matrix [--root DIR]
+python3 -I -B -W error scripts/v56_photo_enhancer.py redos-bench
+```
+
+Exit 0 means GO (`PHOTO_ENHANCER_GO`, `MATRIX_GO`, `REDOS_OK`), 1 means HOLD with a JSON report, 2 means the
+input was refused: stdout is empty and stderr holds one ASCII line. There is no `--help`.
+
+`verify` reads the four page files, the three own code files, 13 frozen files (11 prior `scripts/v56_*.py`, the
+v5.2.1 writeup draft and launch card; bytes + SHA-256) and six frozen web trees. Each frozen tree is pinned by its
+git tree object id, recomputed from the files on disk, so any added, removed or edited file fails:
+`web/v56` `6d8d897e6ca9`, `web/v56_share_studio` `768d2b05ed1b`, `web/v56_portal` `baaa0d23af05`, `web/v5`
+`c7160e0d2f69`, `web/v51` `093cdffaa9cb`, `web/v52` `d5bc3311421d`. With `--train-csv` the file must match the
+frozen `data/raw/train.csv` pin (6,690,166 B, `589f0edc5cac`) and its 20,588 RescuerID and PetID values are
+searched for in all seven own files. `--out` writes the same report to a new file outside the root.
+
+Paths must be absolute and normalised. Symlinks, wrong-case names, FIFOs, hard links and oversize files are
+refused; every open uses `O_NOFOLLOW | O_NONBLOCK`. MANIFEST parsing refuses duplicate keys, NaN, Infinity, any
+float (including `1e309`), long integers and deep or large documents.
+
+`simulate-matrix` applies in-memory mutations (DOM sinks, network calls, URLs, inline handlers and scripts, CSP
+weakening, encoded at-signs, commercial words, train IDs, MANIFEST tampering, frozen-tree edits) and expects each
+to be caught with its exact finding codes. `redos-bench` times every scanner on adversarial inputs at its size cap
+(median of three runs, GC on and off) against a 20 ms limit.
+
+## Holds and identity
+
+Holds are unchanged: `MP4_HOLD_PENDING_KOKORO` (the only demo video stays the v5.2.2 baseline) and
+`NEEDS_NATIVE_REVIEW` for the BM and ZH copy elsewhere in v5.6. Academic identity only. No GPU, no ffmpeg, no
+Kokoro, no network and no browser were used to build or check this page; the JavaScript was checked with
+`node --check` only, so on-screen behaviour still needs a manual look in a browser.

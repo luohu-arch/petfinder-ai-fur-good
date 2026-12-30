@@ -1,0 +1,25 @@
+{
+ "baseline_only_video": "v5.2.2",
+ "files": {
+  "app.css": {
+   "bytes": 2315,
+   "sha256": "0b730b57d3c4128c31214862ee8c1ae0ac656403489d18692ce81db86b8a1859"
+  },
+  "enhancer.js": {
+   "bytes": 13474,
+   "sha256": "491f2a90c87dee271c70c6f9ec9b19df37d3e8632aa0a8233e322270082273f2"
+  },
+  "index.html": {
+   "bytes": 4002,
+   "sha256": "3cd6d3935eeb2cd6065294ca498574218cec69648644c5e387e7f8f5210f5d21"
+  }
+ },
+ "identity": "academic",
+ "item": 786,
+ "kit": "petfinder-v56-photo-enhancer",
+ "offline_only": true,
+ "translation_status": "NEEDS_NATIVE_REVIEW",
+ "version": "1.0.0",
+ "video_status": "MP4_HOLD_PENDING_KOKORO",
+ "zero_upload": true
+}

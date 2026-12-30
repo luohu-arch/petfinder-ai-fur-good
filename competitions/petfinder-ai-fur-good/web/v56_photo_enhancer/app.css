@@ -1,0 +1,34 @@
+*, *::before, *::after { box-sizing: border-box; }
+html { font-family: system-ui, sans-serif; line-height: 1.5; color: #111111; background: #ffffff; }
+body { margin: 0; }
+.top { padding: 16px; background: #0b3d2e; color: #ffffff; }
+.top h1 { margin: 0 0 8px; font-size: 1.5rem; }
+.banner, .status { margin: 4px 0; overflow-wrap: anywhere; }
+.top a { color: #ffd166; font-weight: 700; }
+.layout { display: grid; gap: 16px; padding: 16px; max-width: 1280px; margin: 0 auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.panel { min-width: 0; padding: 16px; border: 2px solid #1a1a1a; border-radius: 8px; background: #ffffff; }
+.panel h2 { margin-top: 0; font-size: 1.2rem; }
+fieldset { margin: 12px 0; border: 1px solid #555555; border-radius: 6px; }
+legend { font-weight: 700; }
+label { display: block; margin: 8px 0 4px; font-weight: 600; }
+input[type="number"], input[type="file"], select { width: 100%; min-height: 44px; padding: 8px; font: inherit;
+  color: #111111; background: #ffffff; border: 2px solid #333333; border-radius: 4px; }
+input[type="range"] { width: 100%; min-height: 32px; }
+button { min-height: 44px; min-width: 44px; padding: 8px 16px; font: inherit; font-weight: 700; color: #ffffff;
+  background: #0b3d2e; border: 2px solid #0b3d2e; border-radius: 6px; cursor: pointer; margin: 8px 8px 0 0; }
+button:disabled { color: #333333; background: #dddddd; border-color: #555555; cursor: not-allowed; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 3px solid #b00060; outline-offset: 2px; }
+.pair { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+figure { margin: 0; }
+canvas { display: block; width: 100%; height: auto; border: 1px solid #333333; background: #eeeeee; }
+figcaption { font-weight: 700; margin-top: 4px; }
+.scores { width: 100%; border-collapse: collapse; }
+.scores th, .scores td { padding: 6px 8px; border: 1px solid #555555; text-align: left; }
+.scores caption { text-align: left; margin-bottom: 6px; }
+.up { color: #0b5d1e; font-weight: 700; }
+.down { color: #8a0000; font-weight: 700; }
+.note { color: #222222; overflow-wrap: anywhere; }
+output { font-weight: 400; }
+.layout .panel:nth-child(3), .layout .panel:nth-child(4) { grid-column: 1 / -1; }
