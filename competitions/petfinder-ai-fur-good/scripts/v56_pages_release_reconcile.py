@@ -47,7 +47,8 @@ V522_MP4_SHA12 = "8e29b8774057"
 TRAIN_SHA12 = "589f0edc5cac"
 TRAIN_IDS = 20588
 
-# (route, source dir relative to the competition dir, ((name, bytes, sha256), ...))
+# (route, source dir relative to the competition dir, ((name, bytes, sha256), ...), status keys required): when
+# the last field is True the route's MANIFEST.json must carry video_status and translation_status (pinned or not).
 DEPLOY_ROUTES = (
     ("/v56/", "web/v56", (
         ("MANIFEST.json", 823, "1dd9ac582f8ad31245c488e06501fa849bde9e20076ae6b880efe2a1981f4513"),
@@ -56,16 +57,16 @@ DEPLOY_ROUTES = (
         ("extras.js", 5661, "e6a47b4503b60841d5f327b603c0c4eb9c4677e19fbac32c304cb7419af1d275"),
         ("index.html", 5144, "48d1a526424b292e79c33432fe1db2233f7233b100185f85ff2456d441274264"),
         ("model_v51.js", 249117, "99b4f367d64c806dbdc21c49e96dff90233eb31e942dc7f8033047aaf7c80888"),
-        ("triage.js", 4966, "00760dd3a8af42a29bad2ff60c285efa47ebc930994e8d6df56394a11dc2293a"))),
+        ("triage.js", 4966, "00760dd3a8af42a29bad2ff60c285efa47ebc930994e8d6df56394a11dc2293a")), False),
     ("/v56_share_studio/", "web/v56_share_studio", (
         ("MANIFEST.json", 558, "b8631d3ac1ef23089e0dbb15148f73ebe7c89d1c8a5089601a4cdc874845f6eb"),
         ("app.css", 2164, "fdfda8fa5ab0ba11f74ac9a4ffa7e5a5a50f154ea056076be34329bc4c08a3b2"),
         ("index.html", 4512, "9dcf9db98fa8aa4311811836b5250575bd9ace52a8773b20de9e4a454b2cacf0"),
-        ("share_studio.js", 33824, "6fcf6a898ac15d077f6329bb77956072ab2dc22581c06d750dae4d66960b70f5"))),
+        ("share_studio.js", 33824, "6fcf6a898ac15d077f6329bb77956072ab2dc22581c06d750dae4d66960b70f5")), True),
     ("/v56_portal/", "web/v56_portal", (
         ("MANIFEST.json", 425, "7740f97175bb29f595adfe36e7b4a2f4918ddf85e133eab4b19ebb273ed7d1fb"),
         ("app.css", 1069, "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d"),
-        ("index.html", 2389, "16233d6374399242f2a0ba786b01d904814a7688ddb45d701d7f657c116591f1"))),
+        ("index.html", 2389, "16233d6374399242f2a0ba786b01d904814a7688ddb45d701d7f657c116591f1")), True),
 )
 
 # (route, source dir, recursive, file count, tree sha256): live routes that the release must not touch.
@@ -95,6 +96,7 @@ CSV_CAP = 8 * 1024 * 1024
 SCAN_CAP = 512 * 1024           # characters per scanned view
 JSON_CAP = 64 * 1024
 JSON_DEPTH = 32
+JSON_NUM_CHARS = 32
 REDOS_MAX_MS = 20.0
 TMP_PREFIX = "i776."
 
@@ -111,6 +113,15 @@ COMMERCIAL_WORD = tuple(s[::-1] for s in ("yfipa", "artnoc"))
 COMMERCIAL_RAW = tuple(s[::-1] for s in ("moc.artnoc", "tla-uhoulux"))
 VIDEO_MARKERS = ("youtu.be", "youtube", "vimeo", ".mp4", ".mov", ".webm", ".mkv")
 AT_FORMS = (AT, "\uff20", "\ufe6b", _j("&#", "64;"), _j("&#x", "40;"), _j("%", "40"), _j("&com", "mat;"))
+# Escaped forms (counted in strict text, media strings and non-code assets) and spelled-out tokens (matched on the
+# whitespace-free view, so spaces inside the brackets do not split them). Built from parts so this file does not
+# carry them.
+AT_ESCAPES = (_j("\\", "u0040"), _j("\\", "x40"), _j("\\", "u{40}"))
+AT_TOKENS = tuple(_j(o, "at", c) for o, c in (("[", "]"), ("(", ")"), ("{", "}"), ("<", ">")))
+# Commercial suffixes glued to the short marketplace name (the long names are caught on the compact view).
+COMMERCIAL_SUFFIX = ("hire", "store", "app", "pro", "work", "job", "gig", "talent", "freelanc", "profile",
+                     "market", "client", "com", "io", "hq", "official", "page", "link")
+DASHES = ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212", "\u2043", "\ufe63")
 
 
 class Refusal(Exception):
@@ -127,8 +138,19 @@ def _ctrl(s):
     return any(ord(c) < 32 or ord(c) == 127 for c in s)
 
 
+def _exact_name(parent, part, what):
+    """The name must be listed verbatim in its parent (a case-insensitive file system resolves wrong case too)."""
+    try:
+        names = os.listdir(parent or "/")
+    except OSError:
+        raise Refusal("BAD_PATH", "%s: a parent directory cannot be listed" % what) from None
+    if part not in names:
+        raise Refusal("BAD_PATH", "%s: a component does not match the on-disk name exactly" % what)
+
+
 def check_abs_path(path, what):
-    """Absolute, normalised, no control characters, and no symlink in any existing component."""
+    """Absolute, normalised, no control characters, no symlink in any existing component and every existing
+    component spelled exactly as listed on disk (case and normalisation included)."""
     if type(path) is not str or not path:
         raise Refusal("BAD_PATH", "%s must be a non-empty string" % what)
     if _ctrl(path) or not path.startswith("/") or os.path.normpath(path) != path or path.startswith("//"):
@@ -138,6 +160,7 @@ def check_abs_path(path, what):
     for i, part in enumerate(parts):
         if part in ("", ".", ".."):
             raise Refusal("PATH_TRAVERSAL", "%s has a bad component" % what)
+        parent = cur
         cur = cur + "/" + part
         try:
             st = os.lstat(cur)
@@ -147,6 +170,7 @@ def check_abs_path(path, what):
             raise Refusal("BAD_PATH", "%s: a parent directory is missing" % what) from None
         except OSError:
             raise Refusal("BAD_PATH", "%s cannot be inspected" % what) from None
+        _exact_name(parent, part, what)
         if stat.S_ISLNK(st.st_mode):
             raise Refusal("SYMLINK", "%s has a symlinked component" % what)
         if i < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
@@ -291,9 +315,20 @@ def _need_text(text, what="text"):
     return text
 
 
+# Unicode format characters (category Cf: zero-width space, soft hyphen, bidi controls, tag characters, ...). They
+# all sit in planes 0, 1 and 14; the table is built once at import (one C-level translate per folded view).
+_CF_TABLE = dict.fromkeys(c for r in (range(0x20000), range(0xE0000, 0xE1000)) for c in r
+                          if unicodedata.category(chr(c)) == "Cf")
+
+
 def fold(text):
-    """NFKC + casefold view (C-level passes), capped again after folding."""
-    v = unicodedata.normalize("NFKC", _need_text(text)).casefold()
+    """NFKC + casefold view with format (Cf) characters removed (C-level passes), capped again after folding.
+    Cf characters are removed from the input, before NFKC (so neighbours compose and the translate runs on the
+    shorter, unexpanded text); no NFKC or casefold output contains a Cf character on Python 3.9, 3.12 or 3.13."""
+    t = _need_text(text)
+    if not t.isascii():
+        t = t.translate(_CF_TABLE)
+    v = unicodedata.normalize("NFKC", t).casefold()
     if len(v) > SCAN_CAP:
         raise Refusal("OVERSIZE", "folded text is over the scan cap")
     return v
@@ -302,6 +337,8 @@ def fold(text):
 _ALNUM = bytes(range(48, 58)) + bytes(range(97, 123))
 _DROP_NON_ALNUM = bytes(b for b in range(256) if b not in _ALNUM)
 _SPACE_NON_ALNUM = bytes(b if b in _ALNUM else 32 for b in range(256))
+_DROP_NON_JSON_BRACKETS = bytes(b for b in range(256) if b not in b"[]{}")
+_CTRL_BYTES = bytes(b for b in range(32) if b not in (9, 10)) + b"\x7f"
 
 
 def compact(view):
@@ -309,19 +346,68 @@ def compact(view):
     return view.encode("ascii", "ignore").translate(None, _DROP_NON_ALNUM).decode("ascii")
 
 
-def at_sign_hits(text):
+def _entity_hits(low):
+    """Numeric HTML entities for the at sign with any zero padding: '&#' 0* '64' or '&#x' 0* '40' (the ';' is
+    optional, as browsers accept it). One split plus one lstrip per entity start, so linear."""
+    if "&#" not in low:
+        return 0
+    n = 0
+    for part in low.split("&#")[1:]:
+        if part[:1] == "x":
+            s = part[1:].lstrip("0")
+            n += s[:2] == "40" and s[2:3] not in _HEX_DIGITS
+        else:
+            s = part.lstrip("0")
+            n += s[:2] == "64" and s[2:3] not in _DEC_DIGITS
+    return n
+
+
+_HEX_DIGITS = tuple("0123456789abcdef")
+_DEC_DIGITS = tuple("0123456789")
+
+
+def at_sign_hits(text, escapes=True):
+    """At signs: plain, fullwidth and small forms, zero-padded numeric and named entities, percent encoding,
+    spelled-out bracket tokens (AT_TOKENS) and, when escapes is true, backslash escapes (AT_ESCAPES)."""
     t = _need_text(text)
     low = t.lower()
-    return sum(low.count(f) for f in AT_FORMS)
+    n = sum(low.count(f) for f in AT_FORMS) + _entity_hits(low)
+    if escapes:
+        n += sum(low.count(f) for f in AT_ESCAPES)
+    if "at" in low:
+        squeezed = "".join(low.split())
+        n += sum(squeezed.count(f) for f in AT_TOKENS)
+    return n
+
+
+def _word_hits(w):
+    """Short marketplace names in a ' '-padded word view: the whole word, or the word with digits or a known
+    commercial suffix glued on (so ordinary words that merely start with the same letters do not match)."""
+    hits = []
+    for tok in COMMERCIAL_WORD:
+        key = " " + tok
+        i = w.find(key)
+        while i >= 0:
+            j = i + len(key)
+            rest = w[j:w.find(" ", j)]
+            if not rest or rest.isdigit() or rest.startswith(COMMERCIAL_SUFFIX):
+                hits.append(tok)
+                break
+            i = w.find(key, j)
+    return hits
 
 
 def commercial_hits(text):
     v = fold(text)
     c = compact(v)
-    w = " " + v.encode("ascii", "replace").translate(_SPACE_NON_ALNUM).decode("ascii") + " "
+    dashless = v.replace("-", "").replace("_", "")
+    if not dashless.isascii():
+        for d in DASHES:
+            dashless = dashless.replace(d, "")
     hits = [tok for tok in COMMERCIAL_COMPACT if tok in c]
-    hits += [tok for tok in COMMERCIAL_WORD if " " + tok + " " in w]
-    hits += [tok for tok in COMMERCIAL_RAW if tok in v]
+    for view in (v, dashless):
+        hits += _word_hits(" " + view.encode("ascii", "replace").translate(_SPACE_NON_ALNUM).decode("ascii") + " ")
+    hits += [tok for tok in COMMERCIAL_RAW if tok in v or tok in dashless]
     return sorted(set(hits))
 
 
@@ -330,8 +416,14 @@ def video_marker_hits(text):
     return sorted(m for m in VIDEO_MARKERS if m in v)
 
 
+def _pending_view(text):
+    """Folded (NFKC, casefold, Cf removed) and whitespace-free, so '[ [pending_' and fullwidth forms count."""
+    return "".join(fold(text).split())
+
+
 def pending_count(text):
-    return _need_text(text).count("[[PENDING_")
+    """Every '[[PENDING_' placeholder start, folded and without a hit cap."""
+    return _pending_view(text).count("[[pending_")
 
 
 def word_count(text):
@@ -339,9 +431,14 @@ def word_count(text):
 
 
 def text_hygiene(text):
-    """(ascii, lf_only, max_col) without per-character Python loops."""
+    """(printable ascii, lf_only, max_col) without per-character Python loops; printable ascii is false when the
+    text is not ASCII or carries a C0 control or DEL other than tab and LF."""
     t = _need_text(text)
-    return t.isascii(), "\r" not in t, max((len(x) for x in t.split("\n")), default=0)
+    asc = t.isascii()
+    if asc:
+        a = t.encode("ascii")
+        asc = len(a.translate(None, _CTRL_BYTES)) == len(a)
+    return asc, "\r" not in t, max((len(x) for x in t.split("\n")), default=0)
 
 
 def build_id_table(ids):
@@ -359,17 +456,37 @@ def build_id_table(ids):
     return frozenset(out), lens
 
 
+_ALPHA_CACHE = [None, None]     # (ID set, bytes table that keeps only the characters any ID uses)
+
+
+def _id_alphabet(idset):
+    """A 256-byte translate table that keeps the characters used by the IDs and turns every other byte into a
+    space (hex IDs keep only 0-9a-f), so runs that cannot hold an ID are split before any window is looked up."""
+    if _ALPHA_CACHE[0] is not idset:
+        try:
+            chars = set("".join(idset).encode("ascii"))
+        except (TypeError, UnicodeEncodeError):
+            raise Refusal("BAD_INPUT", "table must come from build_id_table") from None
+        if not chars <= set(_ALNUM):
+            raise Refusal("BAD_INPUT", "table must come from build_id_table")
+        _ALPHA_CACHE[1] = bytes(b if b in chars else 32 for b in range(256))
+        _ALPHA_CACHE[0] = idset
+    return _ALPHA_CACHE[1]
+
+
 def id_hits(text, table):
     """Count of train-ID occurrences in the NFKC-casefolded text: every window of each ID length inside every
-    maximal ASCII alphanumeric run is one set lookup, so the cost is linear in the text length."""
+    maximal run of ID characters is one set lookup, so the cost is linear in the text length."""
     if type(table) is not tuple or len(table) != 2 or type(table[0]) is not frozenset or type(table[1]) is not tuple:
         raise Refusal("BAD_INPUT", "table must come from build_id_table")
     idset, lens = table
+    if len(lens) > 4 or any(type(k) is not int or not 0 < k <= 64 for k in lens) or list(lens) != sorted(set(lens)):
+        raise Refusal("BAD_INPUT", "table must come from build_id_table")
     if not lens:
         return 0
+    keep = _id_alphabet(idset)
     v = fold(text)
-    a = v.encode("ascii", "replace")
-    runs = a.translate(_SPACE_NON_ALNUM).split()
+    runs = v.encode("ascii", "replace").translate(keep).split()
     lo = lens[0]
     n = 0
     for r in runs:
@@ -398,7 +515,7 @@ def load_json_strict(data):
     for seg_i, seg in enumerate(stripped.split(b'"')):
         if seg_i % 2:
             continue
-        for ch in seg.translate(None, bytes(b for b in range(256) if b not in b"[]{}")):
+        for ch in seg.translate(None, _DROP_NON_JSON_BRACKETS):
             depth += 1 if ch in (91, 123) else -1
             if depth > JSON_DEPTH:
                 raise Refusal("MALFORMED", "json too deep")
@@ -414,8 +531,20 @@ def load_json_strict(data):
     def bad_const(x):
         raise Refusal("MALFORMED", "non-finite json number")
 
+    def num_int(s):
+        # Same answer on every Python: no int is built from more than 32 characters (3.9 has no digit limit).
+        if len(s) > JSON_NUM_CHARS:
+            raise Refusal("MALFORMED", "json number too long")
+        return int(s)
+
+    def num_float(s):
+        if len(s) > JSON_NUM_CHARS:
+            raise Refusal("MALFORMED", "json number too long")
+        return float(s)
+
     try:
-        return json.loads(data.decode("utf-8"), object_pairs_hook=pairs, parse_constant=bad_const)
+        return json.loads(data.decode("utf-8"), object_pairs_hook=pairs, parse_constant=bad_const,
+                          parse_int=num_int, parse_float=num_float)
     except Refusal:
         raise
     except (ValueError, RecursionError):
@@ -472,54 +601,72 @@ def override_seal(rec):
 
 
 OVERRIDE_KEYS = ("clears", "evidence_sha256", "item", "kind", "seal", "signer")
+OVERRIDE_CODES = ("OVERRIDE_SHAPE", "OVERRIDE_FIELDS", "OVERRIDE_CLEARS", "OVERRIDE_EVIDENCE", "OVERRIDE_SEAL")
 
 
 def check_override(rec):
     """An explicit signed override record. The seal is a SHA-256 integrity seal over the other fields, not a
     cryptographic signature: it proves the record was written as a whole, the owner still has to approve it."""
     f = []
-    if type(rec) is not dict or tuple(sorted(rec)) != OVERRIDE_KEYS:
+    if type(rec) is not dict or any(type(k) is not str for k in rec) or tuple(sorted(rec)) != OVERRIDE_KEYS:
         return ["OVERRIDE_SHAPE"]
-    if rec["kind"] != "hold-override" or rec["signer"] != "luohu-arch" or type(rec["item"]) is not str:
+    kind, signer, item, seal = rec["kind"], rec["signer"], rec["item"], rec["seal"]
+    if type(kind) is not str or kind != "hold-override" or type(signer) is not str or signer != "luohu-arch":
+        f.append("OVERRIDE_FIELDS")
+    elif type(item) is not str or not item or len(item) > 16 or not item.isascii() or not item.isdigit():
         f.append("OVERRIDE_FIELDS")
     cl = rec["clears"]
-    if type(cl) is not list or not cl or any(c not in (HOLD, NATIVE) for c in cl) or len(set(cl)) != len(cl):
+    if type(cl) is not list or not cl or len(cl) > 2 or any(type(c) is not str or c not in (HOLD, NATIVE)
+                                                            for c in cl) or len(set(cl)) != len(cl):
         f.append("OVERRIDE_CLEARS")
     ev = rec["evidence_sha256"]
     if type(ev) is not str or len(ev) != 64 or any(c not in "0123456789abcdef" for c in ev):
         f.append("OVERRIDE_EVIDENCE")
-    if not f and rec["seal"] != override_seal(rec):
+    if type(seal) is not str:
+        f.append("OVERRIDE_SEAL")
+    if not f and seal != override_seal(rec):
         f.append("OVERRIDE_SEAL")
     return f
 
 
-def _strings(obj, path, out, budget):
-    budget[0] -= 1
-    if budget[0] < 0:
-        raise Refusal("OVERSIZE", "candidate manifest too large")
-    if type(obj) is dict:
-        for k in sorted(obj):
-            if type(k) is not str:
+def _strings(obj, budget=10000):
+    """Every (path, str) leaf and key of a JSON-like value, walked with an explicit stack: at most budget nodes and
+    JSON_DEPTH levels; any other value type is refused."""
+    out = []
+    stack = [(obj, "", 0)]
+    while stack:
+        node, path, depth = stack.pop()
+        budget -= 1
+        if budget < 0:
+            raise Refusal("OVERSIZE", "candidate manifest too large")
+        if depth > JSON_DEPTH:
+            raise Refusal("MALFORMED", "candidate manifest too deep")
+        if type(node) is dict:
+            if any(type(k) is not str for k in node):
                 raise Refusal("BAD_INPUT", "non-str key")
-            out.append((path + "/" + k + "#key", k))
-            _strings(obj[k], path + "/" + k, out, budget)
-    elif type(obj) is list:
-        for i, x in enumerate(obj):
-            _strings(x, path + "/" + str(i), out, budget)
-    elif type(obj) is str:
-        out.append((path, obj))
-    elif obj is not None and type(obj) not in (bool, int, float):
-        raise Refusal("BAD_INPUT", "unsupported value type")
+            for k in sorted(node, reverse=True):
+                out.append((path + "/" + k + "#key", k))
+                stack.append((node[k], path + "/" + k, depth + 1))
+        elif type(node) is list:
+            for i in range(len(node) - 1, -1, -1):
+                stack.append((node[i], path + "/" + str(i), depth + 1))
+        elif type(node) is str:
+            out.append((path, node))
+        elif node is not None and type(node) not in (bool, int, float):
+            raise Refusal("BAD_INPUT", "unsupported value type")
+    return out
 
 
 def check_media(cand, override=None):
-    """Fail-closed hold check on a candidate release media block. Returns sorted finding codes."""
-    f = set()
+    """Fail-closed hold check on a candidate release media block. Returns sorted finding codes. Every value is
+    type-checked first (iterative walk, depth and node caps); a given override is always validated."""
+    strings = _strings(cand)
+    f = set(check_override(override)) if override is not None else set()
     if type(cand) is not dict or set(cand) != {"v522_baseline", "v56"}:
-        return ["MEDIA_SHAPE"]
+        return sorted(f | {"MEDIA_SHAPE"})
     base, v56 = cand["v522_baseline"], cand["v56"]
     if type(base) is not dict or type(v56) is not dict:
-        return ["MEDIA_SHAPE"]
+        return sorted(f | {"MEDIA_SHAPE"})
     want = media_block()
     if base != want["v522_baseline"]:
         f.add("V522_MEDIA_DRIFT")
@@ -533,18 +680,8 @@ def check_media(cand, override=None):
     if v56.get("video_url") is not None or v56.get("kokoro_mp4_rendered") is not False \
             or v56.get("kokoro_mp4_uploaded") is not False:
         cleared.add(HOLD)
-    if cleared:
-        if override is None:
-            f.add("HOLD_CLEARED_WITHOUT_OVERRIDE")
-        else:
-            of = check_override(override)
-            if of:
-                f.update(of)
-                f.add("HOLD_CLEARED_WITHOUT_OVERRIDE")
-            elif not cleared <= set(override["clears"]):
-                f.add("HOLD_CLEARED_WITHOUT_OVERRIDE")
-    strings = []
-    _strings(cand, "", strings, [10000])
+    if cleared and (override is None or f & set(OVERRIDE_CODES) or not cleared <= set(override["clears"])):
+        f.add("HOLD_CLEARED_WITHOUT_OVERRIDE")
     for p, s in strings:
         if p == "/v522_baseline/unlisted_demo_link" and s == V522_URL:
             continue
@@ -557,7 +694,16 @@ def check_media(cand, override=None):
 
 # ----------------------------------------------------------------------------------------------- pages manifest
 
-def _tree(root, rel, recursive, out):
+TREE_DEPTH = 16
+MAX_ROUTES = 64
+
+
+def _tree(root, rel, recursive, out, depth=0):
+    """Entries (rel, bytes, sha256) under a preserved route. Recursive routes also record every subdirectory as
+    (rel + "/", 0, "dir"), so adding or removing even an empty subdirectory changes the tree digest. Symlinks,
+    non-regular files and hard links are refused, as on deploy routes."""
+    if depth > TREE_DEPTH:
+        raise Refusal("OVERSIZE", "%s is nested too deep" % rel)
     path = _join_checked(root, rel)
     for name in _list_dir(path, rel):
         sub = rel + "/" + name
@@ -566,10 +712,13 @@ def _tree(root, rel, recursive, out):
             raise Refusal("SYMLINK", "%s is a symlink" % sub)
         if stat.S_ISDIR(st.st_mode):
             if recursive:
-                _tree(root, sub, recursive, out)
+                out.append((sub + "/", 0, "dir"))
+                _tree(root, sub, recursive, out, depth + 1)
             continue
         if not stat.S_ISREG(st.st_mode):
             raise Refusal("NON_REGULAR", "%s is not a regular file" % sub)
+        if st.st_nlink != 1:
+            raise Refusal("NON_REGULAR", "%s is hard-linked" % sub)
         b = read_regular(path + "/" + name, FILE_CAP, sub)
         out.append((sub, len(b), _sha(b)))
     return out
@@ -579,23 +728,65 @@ def tree_digest(entries):
     return _sha("".join("%s\t%d\t%s\n" % e for e in entries).encode("ascii"))
 
 
+def _route_key(route):
+    """'/a/b/' -> 'a/b' casefolded ('/' -> ''), so case and trailing-slash variants share one key."""
+    if type(route) is not str or not route.startswith("/") or _ctrl(route) or "\\" in route:
+        raise Refusal("PATH_TRAVERSAL", "bad route")
+    key = route.strip("/").casefold()
+    if key:
+        _safe_rel(key)
+    return key
+
+
+def _covers(a, b):
+    """True when key a is key b or one of its ancestors ('' is the ancestor of every key)."""
+    return a == b or a == "" or b.startswith(a + "/")
+
+
+def _check_routes(routes, preserve):
+    """Refuse malformed route tuples, duplicate routes or sources (case and trailing slash ignored) and any
+    ancestor/descendant overlap, on the route and on the source, except below a top-level-files preserved route
+    (which covers only its own files)."""
+    if type(routes) is not tuple or type(preserve) is not tuple or len(routes) + len(preserve) > MAX_ROUTES:
+        raise Refusal("BAD_INPUT", "routes must be short tuples")
+    keys = []
+    for r in routes:
+        if type(r) is not tuple or len(r) != 4 or type(r[2]) is not tuple or type(r[3]) is not bool:
+            raise Refusal("BAD_INPUT", "deploy route must be (route, src, files, status_required)")
+        keys.append((_route_key(r[0]), _safe_rel(r[1]).casefold(), True, r[0]))
+    for r in preserve:
+        if type(r) is not tuple or len(r) != 5 or type(r[2]) is not bool or type(r[3]) is not int \
+                or type(r[4]) is not str:
+            raise Refusal("BAD_INPUT", "preserved route must be (route, src, recursive, count, tree_sha256)")
+        keys.append((_route_key(r[0]), _safe_rel(r[1]).casefold(), r[2], r[0]))
+    for i, (ra, sa, ca, name) in enumerate(keys):
+        for rb, sb, cb, _n in keys[i + 1:]:
+            if ra == rb or sa == sb:
+                raise Refusal("DUPLICATE_ROUTE", "duplicate route or source %s" % name)
+            if (ca and (_covers(ra, rb) or _covers(sa, sb))) or (cb and (_covers(rb, ra) or _covers(sb, sa))):
+                raise Refusal("DUPLICATE_ROUTE", "route or source %s overlaps another route" % name)
+
+
+def _files_match(listed, want):
+    """Exact MANIFEST.json files map: same names, each {"bytes": int, "sha256": str} with exact types."""
+    if type(listed) is not dict or set(listed) != set(want):
+        return False
+    for name, w in want.items():
+        e = listed[name]
+        if type(e) is not dict or set(e) != {"bytes", "sha256"} or type(e["bytes"]) is not int \
+                or type(e["sha256"]) is not str or e["bytes"] != w["bytes"] or e["sha256"] != w["sha256"]:
+            return False
+    return True
+
+
 def build_pages(root, routes=DEPLOY_ROUTES, preserve=PRESERVE_ROUTES, pinned=True):
-    """(manifest dict, findings, blobs) for the deploy routes; refuses unsafe trees and duplicate targets."""
-    seen_routes, seen_src = set(), set()
-    for route, src, _files in routes:
-        _safe_rel(src)
-        if route in seen_routes or src.lower() in seen_src:
-            raise Refusal("DUPLICATE_ROUTE", "duplicate route or source %s" % route)
-        seen_routes.add(route)
-        seen_src.add(src.lower())
-    for route, src, _rec, _n, _pin in preserve:
-        _safe_rel(src)
-        if route in seen_routes or src.lower() in seen_src:
-            raise Refusal("DUPLICATE_ROUTE", "deploy target overlaps preserved route %s" % route)
+    """(manifest dict, findings, blobs) for the deploy routes; refuses unsafe trees and duplicate or overlapping
+    targets."""
+    _check_routes(routes, preserve)
     findings = []
     blobs = {}
     out_routes = []
-    for route, src, files in routes:
+    for route, src, files, need_status in routes:
         path = _join_checked(root, src)
         names = _list_dir(path, src)
         entries = []
@@ -618,14 +809,16 @@ def build_pages(root, routes=DEPLOY_ROUTES, preserve=PRESERVE_ROUTES, pinned=Tru
             findings.append("PAGES_MANIFEST_MISSING: " + route)
         else:
             m = load_json_strict(mf)
-            listed = m.get("files") if type(m) is dict else None
+            m = m if type(m) is dict else {}
             want = {e["name"]: {"bytes": e["bytes"], "sha256": e["sha256"]} for e in entries
                     if e["name"] != "MANIFEST.json"}
-            if listed != want:
+            if not _files_match(m.get("files"), want):
                 findings.append("PAGES_MANIFEST_MISMATCH: " + route)
-            if type(m) is dict and "video_status" in m and m.get("video_status") != HOLD:
+            if need_status and ("video_status" not in m or "translation_status" not in m):
+                findings.append("PAGES_STATUS_MISSING: " + route)
+            if "video_status" in m and m["video_status"] != HOLD:
                 findings.append("PAGES_HOLD_CLEARED: " + route)
-            if type(m) is dict and "translation_status" in m and m.get("translation_status") != NATIVE:
+            if "translation_status" in m and m["translation_status"] != NATIVE:
                 findings.append("PAGES_NATIVE_CLEARED: " + route)
         out_routes.append({"route": route, "source": src, "files": entries,
                            "tree_sha256": tree_digest([(src + "/" + e["name"], e["bytes"], e["sha256"])
@@ -634,11 +827,12 @@ def build_pages(root, routes=DEPLOY_ROUTES, preserve=PRESERVE_ROUTES, pinned=Tru
     locks = []
     for route, src, rec, count, pin in preserve:
         ents = _tree(root, src, rec, [])
+        nfiles = sum(1 for e in ents if e[2] != "dir")
         dig = tree_digest(ents)
-        if pinned and (len(ents) != count or dig != pin):
+        if pinned and (nfiles != count or dig != pin):
             findings.append("PRESERVE_DRIFT: " + route)
         locks.append({"route": route, "source": src, "scope": "recursive" if rec else "top-level files",
-                      "files": len(ents), "tree_sha256": dig, "mutate": False, "overwrite": False, "delete": False})
+                      "files": nfiles, "tree_sha256": dig, "mutate": False, "overwrite": False, "delete": False})
     return {"deploy": out_routes, "preserve": locks}, findings, blobs
 
 
@@ -646,9 +840,11 @@ def build_pages(root, routes=DEPLOY_ROUTES, preserve=PRESERVE_ROUTES, pinned=Tru
 
 def extract_v56_delta(src_bytes):
     """BEGIN + WRITEUP_BODY + END + LF from the pack script source, read with ast (never executed)."""
+    if type(src_bytes) is not bytes or len(src_bytes) > FILE_CAP:
+        raise Refusal("BAD_INPUT", "pack script source must be bytes within the file cap")
     try:
         tree = ast.parse(src_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, SyntaxError, ValueError):
+    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError, MemoryError):
         raise Refusal("MALFORMED", "pack script does not parse") from None
     consts = {}
     for node in tree.body:
@@ -685,8 +881,9 @@ def writeup_contract(v56_body, v522_text, table):
         f.append("V522_WORD_LIMIT")
     if pending_count(v56_body):
         f.append("V56_PENDING_PLACEHOLDER")
-    ph = sorted({v522_text[i:v522_text.find("]]", i) + 2] for i in _find_all(v522_text, "[[PENDING_")})
-    if tuple(ph) != V522_PLACEHOLDERS:
+    raw, unclosed = placeholders(v522_text)
+    ph = sorted(set(raw))
+    if unclosed or tuple(sorted(raw)) != V522_PLACEHOLDERS or pending_count(v522_text) != len(raw):
         f.append("V522_PLACEHOLDER_SET")
     for tag, t in (("V56", v56_body), ("V522", v522_text)):
         if at_sign_hits(t):
@@ -710,13 +907,17 @@ def writeup_contract(v56_body, v522_text, table):
     return diff, f
 
 
-def _find_all(text, needle):
-    out = []
-    i = text.find(needle)
-    while i >= 0 and len(out) < 64:
-        out.append(i)
-        i = text.find(needle, i + 1)
-    return out
+def placeholders(text):
+    """(exact '[[PENDING_...]]' placeholders in order, count of unclosed ones): one split, one bounded find per
+    part, no hit cap."""
+    out, unclosed = [], 0
+    for part in _need_text(text).split("[[PENDING_")[1:]:
+        j = part.find("]]")
+        if j < 0:
+            unclosed += 1
+        else:
+            out.append("[[PENDING_" + part[:j] + "]]")
+    return out, unclosed
 
 
 # ----------------------------------------------------------------------------------------------- verify
@@ -745,8 +946,11 @@ def scan_blob(name, b, table, strict_text):
         asc, lf, col = text_hygiene(t)
         if not asc or not lf or col > 120 or not t.endswith("\n"):
             f.append("OWN_HYGIENE: " + name)
-    if at_sign_hits(t) and strict_text:
-        f.append("AT_SIGN: " + name)
+    # Route assets: only .css is exempt (it carries at-rules); .js is scanned without the backslash-escape forms
+    # (scripts hold escape literals in their own at-sign filters); .html, .json and strict text get every form.
+    if strict_text or not name.endswith(".css"):
+        if at_sign_hits(t, escapes=strict_text or not name.endswith(".js")):
+            f.append("AT_SIGN: " + name)
     if commercial_hits(t):
         f.append("COMMERCIAL: " + name)
     if table is not None and id_hits(t, table):
@@ -813,6 +1017,13 @@ def _wr(path, data, mode="wb"):
         fh.write(data)
 
 
+def _fixture_manifest(**kw):
+    man = {"files": {"a.txt": {"bytes": 6, "sha256": _sha(b"alpha\n")}}, "video_status": HOLD,
+           "translation_status": NATIVE}
+    man.update(kw)
+    return man
+
+
 def _fixture(base):
     """A tiny synthetic competition tree with one deploy route and one preserved route."""
     os.mkdir(base + "/web")
@@ -821,9 +1032,8 @@ def _fixture(base):
     files = {"web/site/a.txt": b"alpha\n", "web/keep/b.txt": b"beta\n", "web/root.txt": b"root\n"}
     for rel, b in files.items():
         _wr(base + "/" + rel, b)
-    man = {"files": {"a.txt": {"bytes": 6, "sha256": _sha(b"alpha\n")}}}
-    _wr(base + "/web/site/MANIFEST.json", canon(man).encode("ascii"))
-    routes = (("/site/", "web/site", ()),)
+    _wr(base + "/web/site/MANIFEST.json", canon(_fixture_manifest()).encode("ascii"))
+    routes = (("/site/", "web/site", (), True),)
     keep = (("/keep/", "web/keep", True, 1, ""),)
     return routes, keep
 
@@ -928,20 +1138,35 @@ def simulate_matrix():
         fs("preserve_symlink", lambda d: os.symlink(d + "/web/root.txt", d + "/web/keep/l"), ["REFUSED_SYMLINK"])
         fs("preserve_fifo", lambda d: os.mkfifo(d + "/web/keep/p"), ["REFUSED_NON_REGULAR"])
         fs("traversal", None, ["REFUSED_PATH_TRAVERSAL"],
-           lambda r, k: ((("/x/", "web/../web/site", ()),), k))
-        fs("abs_source", None, ["REFUSED_PATH_TRAVERSAL"], lambda r, k: ((("/x/", "/etc", ()),), k))
-        fs("duplicate_route", None, ["REFUSED_DUPLICATE_ROUTE"], lambda r, k: (r + (("/site/", "web/keep", ()),), k))
+           lambda r, k: ((("/x/", "web/../web/site", (), False),), k))
+        fs("abs_source", None, ["REFUSED_PATH_TRAVERSAL"], lambda r, k: ((("/x/", "/etc", (), False),), k))
+        fs("duplicate_route", None, ["REFUSED_DUPLICATE_ROUTE"],
+           lambda r, k: (r + (("/site/", "web/keep", (), False),), k))
+        fs("duplicate_route_case", None, ["REFUSED_DUPLICATE_ROUTE"],
+           lambda r, k: (r + (("/SITE/", "web/x", (), False),), k))
+        fs("duplicate_route_slash", None, ["REFUSED_DUPLICATE_ROUTE"],
+           lambda r, k: (r + (("/site", "web/x", (), False),), k))
         fs("duplicate_source_case", None, ["REFUSED_DUPLICATE_ROUTE"],
-           lambda r, k: (r + (("/other/", "WEB/site", ()),), k))
+           lambda r, k: (r + (("/other/", "WEB/site", (), False),), k))
         fs("overlap_preserved", None, ["REFUSED_DUPLICATE_ROUTE"],
            lambda r, k: (r, k + (("/site/", "web/x", False, 0, ""),)))
+        fs("deploy_inside_preserved", None, ["REFUSED_DUPLICATE_ROUTE"],
+           lambda r, k: (r + (("/keep/sub/", "web/keep/sub", (), False),), k))
+        fs("preserve_twice", None, ["REFUSED_DUPLICATE_ROUTE"], lambda r, k: (r, k + k))
+        fs("route_tuple_short", None, ["REFUSED_BAD_INPUT"], lambda r, k: ((("/x/", "web/x", ()),), k))
+        fs("preserve_hardlink", lambda d: os.link(d + "/web/keep/b.txt", d + "/web/keep/h.txt"),
+           ["REFUSED_NON_REGULAR"])
         fs("manifest_mismatch", lambda d: _wr(d + "/web/site/a.txt", b"x", "ab"),
+           ["PAGES_MANIFEST_MISMATCH: /site/"])
+        fs("manifest_float_bytes", lambda d: _wr(d + "/web/site/MANIFEST.json", canon(_fixture_manifest(
+            files={"a.txt": {"bytes": 6.0, "sha256": _sha(b"alpha\n")}})).encode("ascii")),
            ["PAGES_MANIFEST_MISMATCH: /site/"])
         fs("manifest_dup_key", lambda d: _wr(d + "/web/site/MANIFEST.json", b'{"files":{},"files":{}}'),
            ["REFUSED_MALFORMED"])
-        fs("manifest_hold_cleared", lambda d: _wr(d + "/web/site/MANIFEST.json", 
-            canon({"files": {"a.txt": {"bytes": 6, "sha256": _sha(b"alpha\n")}}, "video_status": "READY"})
-            .encode("ascii")), ["PAGES_HOLD_CLEARED: /site/"])
+        fs("manifest_hold_cleared", lambda d: _wr(d + "/web/site/MANIFEST.json",
+           canon(_fixture_manifest(video_status="READY")).encode("ascii")), ["PAGES_HOLD_CLEARED: /site/"])
+        fs("manifest_status_missing", lambda d: _wr(d + "/web/site/MANIFEST.json",
+           canon({"files": _fixture_manifest()["files"]}).encode("ascii")), ["PAGES_STATUS_MISSING: /site/"])
     finally:
         _rmtree(tmp)
     ok = all(r["ok"] for r in rows)
@@ -970,7 +1195,7 @@ def _probes():
     zqrun = ("zq0000001" * (n // 9 + 1))[:n]
     return (
         ("at_sign_flood", lambda: at_sign_hits(AT * n)),
-        ("at_entity_flood", lambda: at_sign_hits("&#64" * (n // 4))),
+        ("at_entity_flood", lambda: at_sign_hits(_j("&#", "64") * (n // 4))),
         ("at_fullwidth_flood", lambda: at_sign_hits("\uff20" * n)),
         ("commercial_near_miss", lambda: commercial_hits("revif "[::-1] * (n // 6))),
         ("commercial_split_punct", lambda: commercial_hits("u-p-w-o-r-" * (n // 10))),
@@ -992,7 +1217,26 @@ def _probes():
         ("json_escaped_quotes", lambda: _case(lambda: load_json_strict(b'["' + b'\\"' * (n // 2 - 2) + b'"]'))),
         ("media_check_long_scope", lambda: check_media(dict(media_block(), v522_baseline=dict(
             media_block()["v522_baseline"], scope="x" * n)))),
+        ("json_empty_strings_64k", lambda: _case(lambda: load_json_strict(b"[" + b'"",' * 21840 + b'""]'))),
+        ("json_bigint_64k_refused", lambda: _case(lambda: load_json_strict(b"[" + b"9" * (n - 6) + b"]"))),
+        ("id_hits_u3389_65536_chars", lambda: id_hits("\u3389" * n, idt)),
+        ("fold_cf_interleaved", lambda: video_marker_hits("y\u200b" * (n // 2))),
+        ("at_entity_zero_pad", lambda: at_sign_hits(_j("&#", "000") * (n // 5))),
+        ("at_token_spaced", lambda: at_sign_hits("[ a t " * (n // 6))),
+        ("commercial_prefix_flood", lambda: commercial_hits((" " + COMMERCIAL_WORD[1] + "x") * (n // 8))),
+        ("commercial_dash_flood", lambda: commercial_hits("-".join(COMMERCIAL_WORD[1]) * (n // 11))),
+        ("pending_spaced_flood", lambda: pending_count("[ [ pending_ " * (n // 13))),
+        ("placeholders_unclosed", lambda: placeholders(_j("[[PEN", "DING_") * (n // 10))),
+        ("media_deep_refused", lambda: _case(lambda: check_media(_nested(n // 64)))),
+        ("hygiene_ctrl", lambda: text_hygiene("a\x01" * (n // 2))),
     )
+
+
+def _nested(depth):
+    obj = "x"
+    for _ in range(depth):
+        obj = [obj]
+    return {"v522_baseline": {}, "v56": {"video_url": obj}}
 
 
 def _median3(fn):
@@ -1058,8 +1302,21 @@ def _prepare_out(path, root):
     st = check_abs_path(path, "--out")
     if st is not None:
         raise Refusal("BAD_PATH", "--out must not exist")
-    if path == root or path.startswith(root + "/"):
+    p, r = path.casefold(), root.casefold()
+    if p == r or p.startswith(r + "/"):
         raise Refusal("BAD_PATH", "--out must be outside the competition dir")
+    try:
+        rst = os.stat(root)
+        cur = os.path.dirname(path)
+        while True:
+            st = os.lstat(cur)
+            if (st.st_dev, st.st_ino) == (rst.st_dev, rst.st_ino):
+                raise Refusal("BAD_PATH", "--out must be outside the competition dir")
+            if cur == "/":
+                break
+            cur = os.path.dirname(cur)
+    except OSError:
+        raise Refusal("BAD_PATH", "--out parent cannot be inspected") from None
     return path
 
 
@@ -1070,7 +1327,15 @@ def _write_out(path, data):
     except OSError:
         raise Refusal("BAD_PATH", "--out cannot be created") from None
     try:
-        os.write(fd, data)
+        view = memoryview(data)
+        while view:
+            try:
+                n = os.write(fd, view)
+            except OSError:
+                raise Refusal("BAD_PATH", "--out cannot be written") from None
+            if n <= 0:
+                raise Refusal("BAD_PATH", "--out write made no progress")
+            view = view[n:]
     finally:
         os.close(fd)
 

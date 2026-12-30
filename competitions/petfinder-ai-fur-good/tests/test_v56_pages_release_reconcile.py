@@ -1,11 +1,13 @@
 """Unit tests for scripts/v56_pages_release_reconcile.py (Item 776). Offline; temp dirs only under /private/tmp."""
 
+import gc
 import importlib.util
 import io
 import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -241,6 +243,243 @@ class EndToEndTests(unittest.TestCase):
         self.assertGreaterEqual(len(probes), 16)
         self.assertEqual(len({n for n, _ in probes}), len(probes))
         json.dumps([n for n, _ in probes])
+
+
+def worst_ms(fn):
+    """max(GC on, GC off) of the median of 3 runs, after one warm-up run."""
+    fn()
+    res = []
+    was = gc.isenabled()
+    try:
+        for on in (True, False):
+            gc.enable() if on else gc.disable()
+            ts = []
+            for _ in range(3):
+                t0 = time.perf_counter()
+                fn()
+                ts.append((time.perf_counter() - t0) * 1000.0)
+            res.append(sorted(ts)[1])
+    finally:
+        gc.enable() if was else gc.disable()
+    return max(res)
+
+
+class AlwaysEq(object):
+    def __eq__(self, other):
+        return True
+
+    def __ne__(self, other):
+        return False
+
+    __hash__ = object.__hash__
+
+
+def good_override(**kw):
+    rec = {"kind": "hold-override", "item": "7", "clears": [M.HOLD], "evidence_sha256": "b" * 64,
+           "signer": "luohu-arch", "seal": ""}
+    rec["seal"] = M.override_seal(rec)
+    rec.update(kw)
+    return rec
+
+
+def refused(test, code, fn):
+    with test.assertRaises(M.Refusal) as cm:
+        fn()
+    test.assertEqual(cm.exception.code, code)
+
+
+BIG = M.build_id_table({"zq" + "%07x" % i for i in range(20588)} | {"zq%030x" % i for i in range(64)})
+W0, W1 = M.COMMERCIAL_WORD
+BODY = "Model bundle bf84f90a4bc8 stays; copy carries NEEDS_NATIVE_REVIEW.\n"
+BASE = "Draft [[PENDING_V521_CODE_COMMIT]] [[PENDING_V521_VIDEO_URL]] bf84f90a4bc8\n"
+
+
+class Delta1Tests(TmpCase):
+    """One test per Item 776 R0 blind-review finding (I-1..I-5, N-1..N-3); each fails on the R0 commit."""
+
+    def test_i1_json_empty_strings_fast(self):
+        data = b"[" + b'"",' * 21840 + b'""]'
+        self.assertEqual(len(data), 65524)
+        self.assertEqual(len(M.load_json_strict(data)), 21841)
+        self.assertLessEqual(worst_ms(lambda: M.load_json_strict(data)), M.REDOS_MAX_MS)
+
+    def test_i1_json_long_numbers_refused_on_every_python(self):
+        for data in (b"[" + b"9" * 65530 + b"]", b"[" + b"1" * 33 + b"]", b"[1." + b"5" * 40 + b"]",
+                     b'{"a":-' + b"7" * 40 + b"}"):
+            refused(self, "MALFORMED", lambda: M.load_json_strict(data))
+        self.assertEqual(M.load_json_strict(b"[" + b"9" * 32 + b", 1.5]"), [int("9" * 32), 1.5])
+
+    def test_i2_check_abs_path_exact_case(self):
+        os.mkdir(self.tmp + "/RealCase")
+        self.write("RealCase/File.csv", b"x\n")
+        self.assertIsNotNone(M.check_abs_path(self.tmp + "/RealCase/File.csv", "t"))
+        for p in ("/realcase/file.csv", "/RealCase/file.csv", "/REALCASE/File.csv", "/realcase/new.csv"):
+            refused(self, "BAD_PATH", lambda: M.check_abs_path(self.tmp + p, "t"))
+        self.assertIsNone(M.check_abs_path(self.tmp + "/RealCase/new.csv", "t"))
+
+    def test_i2_prepare_out_case_and_inode_alias(self):
+        os.mkdir(self.tmp + "/CompDir")
+        root = self.tmp + "/CompDir"
+        refused(self, "BAD_PATH", lambda: M._prepare_out(self.tmp + "/compdir/escaped.json", root))
+        refused(self, "BAD_PATH", lambda: M._prepare_out(root + "/escaped.json", self.tmp + "/compdir"))
+        alias = "/tmp" + root[len("/private/tmp"):]
+        self.assertTrue(os.path.samefile(alias, root))
+        refused(self, "BAD_PATH", lambda: M._prepare_out(root + "/escaped.json", alias))
+        self.assertEqual(M._prepare_out(self.tmp + "/ok.json", root), self.tmp + "/ok.json")
+
+    def fixture(self):
+        d = self.tmp + "/fx"
+        os.mkdir(d)
+        routes, keep = M._fixture(d)
+        return d, routes, keep
+
+    def test_i3_preserved_hard_link_refused(self):
+        d, routes, keep = self.fixture()
+        os.link(d + "/web/keep/b.txt", d + "/web/keep/b_hardlink.txt")
+        refused(self, "NON_REGULAR", lambda: M.build_pages(d, routes, keep, pinned=False))
+
+    def test_i3_empty_subdir_in_preserved_route_drifts(self):
+        d, routes, keep = self.fixture()
+        dig = M.build_pages(d, routes, keep, pinned=False)[0]["preserve"][0]["tree_sha256"]
+        pinned = ((keep[0][0], keep[0][1], True, 1, dig),)
+        self.assertNotIn("PRESERVE_DRIFT: /keep/", M.build_pages(d, routes, pinned, pinned=True)[1])
+        os.mkdir(d + "/web/keep/injected_empty_dir")
+        self.assertIn("PRESERVE_DRIFT: /keep/", M.build_pages(d, routes, pinned, pinned=True)[1])
+
+    def test_i3_route_overlaps_and_duplicates(self):
+        d, routes, keep = self.fixture()
+        os.mkdir(d + "/web/keep/sub")
+        os.mkdir(d + "/web/other")
+
+        def mk(route, src):
+            return routes + ((route, src) + routes[0][2:],)
+
+        bad = (
+            (mk("/keep/sub/", "web/keep/sub"), keep),
+            (mk("/SITE/", "web/other"), keep),
+            (mk("/site", "web/other"), keep),
+            (mk("/other/", "web/site/x"), keep),
+            (mk("/site/x/", "web/other"), keep),
+            (routes, keep + keep),
+            (routes, keep + (("/KEEP", "web/other", False, 0, ""),)),
+            (routes, keep + (("/keep/sub/", "web/keep/sub", True, 0, ""),)),
+            (routes, keep + (("/z/", "web/keep/sub", False, 0, ""),)),
+        )
+        for r, k in bad:
+            refused(self, "DUPLICATE_ROUTE", lambda: M.build_pages(d, r, k, pinned=False))
+
+    def test_i4_format_chars_fail_closed(self):
+        self.assertEqual(M.video_marker_hits("https://you\u200btu.be/abc12345678"), ["youtu.be"])
+        self.assertEqual(M.video_marker_hits("https://you\u00adtu\u202e.be/x"), ["youtu.be"])
+        for sep in ("\u200b", "\u00ad", "\u202e", "\u2060", "\ufeff"):
+            self.assertEqual(M.id_hits("zq00" + sep + "00003", SYN), 1, repr(sep))
+            self.assertTrue(M.commercial_hits(W0[:2] + sep + W0[2:]), repr(sep))
+            self.assertTrue(M.commercial_hits(W1[:3] + sep + W1[3:] + ".com"), repr(sep))
+            self.assertEqual(M.pending_count("[[PEN" + sep + "DING_URL]]"), 1, repr(sep))
+        mb = M.media_block()
+        mb["v56"]["note"] = "you\u200btube"
+        self.assertIn("INVENTED_VIDEO_URL", M.check_media(mb))
+
+    def test_i4_placeholder_bypasses(self):
+        for extra in ("[[pending_url]]", "\uff3b\uff3bPENDING_URL\uff3d\uff3d", "[ [PENDING_URL]]",
+                      "[[PEN\u200bDING_URL]]"):
+            self.assertIn("V56_PENDING_PLACEHOLDER", M.writeup_contract(BODY + extra, BASE, None)[1], extra)
+        many = ("[[PENDING_V521_CODE_COMMIT]] " * 63) + "[[PENDING_V521_VIDEO_URL]] [[PENDING_EVIL_65TH]] " \
+            + "bf84f90a4bc8\n"
+        for v522 in (many, BASE + "[[PENDING_OPEN", BASE + "[[pending_x]]", BASE + "[[PENDING_V521_VIDEO_URL]]"):
+            self.assertIn("V522_PLACEHOLDER_SET", M.writeup_contract(BODY, v522, None)[1])
+        self.assertEqual(M.writeup_contract(BODY, BASE, None)[1], [])
+
+    def test_i4_at_sign_obfuscations(self):
+        e = "&" + "#"
+        forms = (e + "064;", e + "0064;", e + "64", e + "x0040;", e + "X40;", e + "x040", "\\" + "u0040",
+                 "\\" + "x40", "[" + "at]", "(" + "at)", "[ " + "at ]", "( " + "AT )", "{" + "at}")
+        for f in forms:
+            self.assertGreater(M.at_sign_hits("user" + f + "-host.net"), 0, f)
+        for clean in (e + "640;", e + "x400;", e + "x4;", "chat at noon", "(a)t", "data [atlas]", e + "6;4"):
+            self.assertEqual(M.at_sign_hits(clean), 0, clean)
+
+    def test_i4_control_bytes_in_strict_text(self):
+        for b in (b"hello\x00world\n", b"a\x1bb\n", b"a\x7fb\n", b"a\x0bb\n", b"a\x0cb\n"):
+            self.assertIn("OWN_HYGIENE: x.txt", M.scan_blob("x.txt", b, None, True), b)
+            self.assertFalse(M.text_hygiene(b.decode("ascii"))[0])
+        self.assertEqual(M.scan_blob("x.txt", b"tab\tok\n", None, True), [])
+
+    def test_i4_commercial_split_and_glued(self):
+        for t in ("-".join(W0), "-".join(W1), W0 + "store", W0 + "2", W1 + "hire", "_".join(W1),
+                  "\u2013".join(W0), "see " + W0.upper() + "-STORE today", W1 + "123"):
+            self.assertTrue(M.commercial_hits(t), t)
+        for t in ("gap if y", "contract", "contrast", "contrary", "contraption", "contralto",
+                  "contradict", "contraindicated", "a-p-i", "x = gap if y else z"):
+            self.assertEqual(M.commercial_hits(t), [], t)
+
+    def test_i5_check_override_types(self):
+        self.assertEqual(M.check_override(good_override()), [])
+        for kw in ({"seal": AlwaysEq()}, {"kind": AlwaysEq()}, {"signer": AlwaysEq()}, {"item": AlwaysEq()},
+                   {"item": ""}, {"item": "1a"}, {"item": "\uff11"}, {"item": 7}, {"clears": [AlwaysEq()]},
+                   {"clears": [M.HOLD, AlwaysEq()]}):
+            self.assertTrue(M.check_override(good_override(**kw)), kw)
+        mb = M.media_block()
+        mb["v56"]["video_status"] = "READY"
+        self.assertEqual(M.check_media(mb, good_override()), [])
+        self.assertIn("HOLD_CLEARED_WITHOUT_OVERRIDE", M.check_media(mb, good_override(seal=AlwaysEq())))
+        self.assertEqual(M.check_override({1: 2, "a": 3}), ["OVERRIDE_SHAPE"])
+
+    def test_i5_check_media_depth_and_override(self):
+        obj = "x"
+        for _ in range(1200):
+            obj = [obj]
+        mb = M.media_block()
+        mb["v56"]["video_url"] = obj
+        refused(self, "MALFORMED", lambda: M.check_media(mb))
+        self.assertEqual(M.check_media(M.media_block(), {"bad": 1}), ["OVERRIDE_SHAPE"])
+        self.assertIn("OVERRIDE_SEAL", M.check_media(M.media_block(), good_override(seal="0" * 64)))
+        self.assertEqual(M.check_media(M.media_block(), good_override()), [])
+
+    def test_i5_id_hits_and_extract_bad_input(self):
+        for t in ((frozenset({"abcdefghi"}), ("bad",)), (frozenset({"abcdefghi"}), (9.0,)),
+                  (frozenset({"abcdefghi"}), (9, 9)), (frozenset({7}), (9,)), (frozenset({"ABCDEFGHI"}), (9,))):
+            refused(self, "BAD_INPUT", lambda: M.id_hits("abcdefghi", t))
+        for src in ("BEGIN = 'a'", None, bytearray(b"x"), b"#" * (M.FILE_CAP + 1)):
+            refused(self, "BAD_INPUT", lambda: M.extract_v56_delta(src))
+
+    def test_n1_nfkc_expanding_input_fast(self):
+        text = "\u3389" * 65536
+        self.assertEqual(len(text.encode("utf-8")), 196608)
+        self.assertEqual(M.id_hits(text, BIG), 0)
+        self.assertLessEqual(worst_ms(lambda: M.id_hits(text, BIG)), M.REDOS_MAX_MS)
+
+    def test_n2_manifest_exact_types_and_status_keys(self):
+        d, routes, keep = self.fixture()
+        sha = M._sha(b"alpha\n")
+        st = {"video_status": M.HOLD, "translation_status": M.NATIVE}
+        for man, code in ((dict(st, files={"a.txt": {"bytes": 6.0, "sha256": sha}}), "PAGES_MANIFEST_MISMATCH: /site/"),
+                          ({"files": {"a.txt": {"bytes": 6, "sha256": sha}}, "video_status": M.HOLD},
+                           "PAGES_STATUS_MISSING: /site/"),
+                          ({"files": {"a.txt": {"bytes": 6, "sha256": sha}}, "translation_status": M.NATIVE},
+                           "PAGES_STATUS_MISSING: /site/")):
+            M._wr(d + "/web/site/MANIFEST.json", M.canon(man).encode("ascii"))
+            self.assertIn(code, M.build_pages(d, routes, keep, pinned=False)[1])
+        M._wr(d + "/web/site/a.txt", b"\x01")
+        M._wr(d + "/web/site/MANIFEST.json", M.canon(dict(st, files={"a.txt": {"bytes": True, "sha256": M._sha(
+            b"\x01")}})).encode("ascii"))
+        self.assertIn("PAGES_MANIFEST_MISMATCH: /site/", M.build_pages(d, routes, keep, pinned=False)[1])
+
+    def test_n3_short_write_and_asset_at_signs(self):
+        real = os.write
+        try:
+            os.write = lambda fd, b: real(fd, bytes(b[:3]))
+            M._write_out(self.tmp + "/o.json", b"0123456789" * 7)
+        finally:
+            os.write = real
+        with open(self.tmp + "/o.json", "rb") as fh:
+            self.assertEqual(fh.read(), b"0123456789" * 7)
+        blob = ("a" + M.AT + "b\n").encode("ascii")
+        for name in ("web/x/index.html", "web/x/MANIFEST.json", "web/x/app.js"):
+            self.assertIn("AT_SIGN: " + name, M.scan_blob(name, blob, None, False))
+        self.assertEqual(M.scan_blob("web/x/app.css", blob, None, False), [])
+        esc = ("x\\" + "u0040y\n").encode("ascii")
+        self.assertIn("AT_SIGN: web/x/index.html", M.scan_blob("web/x/index.html", esc, None, False))
 
 
 if __name__ == "__main__":
