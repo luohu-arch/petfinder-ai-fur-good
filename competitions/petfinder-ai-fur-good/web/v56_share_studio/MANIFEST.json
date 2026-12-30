@@ -1,0 +1,21 @@
+{
+ "files": {
+  "app.css": {
+   "bytes": 2164,
+   "sha256": "fdfda8fa5ab0ba11f74ac9a4ffa7e5a5a50f154ea056076be34329bc4c08a3b2"
+  },
+  "index.html": {
+   "bytes": 4512,
+   "sha256": "9dcf9db98fa8aa4311811836b5250575bd9ace52a8773b20de9e4a454b2cacf0"
+  },
+  "share_studio.js": {
+   "bytes": 30927,
+   "sha256": "ad0642ae22fb6fb04a5fb83e317ba048e7ef7387b83d39fd12875c53c3c50789"
+  }
+ },
+ "identity": "academic",
+ "kit": "petfinder-v56-share-studio",
+ "translation_status": "NEEDS_NATIVE_REVIEW",
+ "version": "1.0.0",
+ "video_status": "MP4_HOLD_PENDING_KOKORO"
+}

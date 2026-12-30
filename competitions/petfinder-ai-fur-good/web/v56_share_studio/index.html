@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; font-src 'none'; object-src 'none'; media-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Fur Good v5.6 share studio [simulated]</title>
+<link rel="stylesheet" href="app.css">
+<script src="share_studio.js" defer></script>
+</head>
+<body>
+<header class="top">
+<h1>AI Fur Good v5.6 share studio</h1>
+<p class="banner">[simulated] Synthetic demo data only. Everything runs on this device; nothing is uploaded, posted
+or paid. <a href="../v56/index.html">Back to the v5.6 shelter workflow</a></p>
+<p class="status" id="status">Video status: MP4_HOLD_PENDING_KOKORO (no narrated video yet). BM and ZH copy:
+NEEDS_NATIVE_REVIEW.</p>
+<noscript><p class="banner">This offline page needs JavaScript turned on in this browser. Nothing is sent
+anywhere.</p></noscript>
+</header>
+<main class="layout">
+<section class="panel" aria-labelledby="form-h">
+<h2 id="form-h">1. Edit the synthetic card</h2>
+<form id="studio-form" novalidate>
+<fieldset>
+<legend>Shelter and pet</legend>
+<label for="f-shelter">Shelter name (max 40)</label>
+<input id="f-shelter" type="text" maxlength="40" autocomplete="off" spellcheck="false">
+<label for="f-pet">Pet name (max 24)</label>
+<input id="f-pet" type="text" maxlength="24" autocomplete="off" spellcheck="false">
+<label for="f-agesex">Age and sex (max 24)</label>
+<input id="f-agesex" type="text" maxlength="24" autocomplete="off" spellcheck="false">
+<label for="f-city">City (max 24)</label>
+<input id="f-city" type="text" maxlength="24" autocomplete="off" spellcheck="false">
+</fieldset>
+<fieldset>
+<legend>Campaign</legend>
+<label for="f-campaign">Campaign</label>
+<select id="f-campaign">
+<option value="adoption">Adoption</option>
+<option value="fundraising">Fundraising</option>
+</select>
+<label for="f-goal">Goal in MYR (1 to 100,000, fundraising only)</label>
+<input id="f-goal" type="text" inputmode="numeric" maxlength="6" autocomplete="off">
+</fieldset>
+<fieldset>
+<legend>Card copy (<span id="edit-lang">EN</span>)</legend>
+<label for="f-lang">Language</label>
+<select id="f-lang">
+<option value="en">EN English</option>
+<option value="bm">BM Bahasa Melayu</option>
+<option value="zh">ZH Simplified Chinese</option>
+</select>
+<label for="f-note">Rescue note (max 200)</label>
+<textarea id="f-note" rows="4" maxlength="400" spellcheck="false"></textarea>
+<label for="f-cta">Call to action (max 32)</label>
+<input id="f-cta" type="text" maxlength="64" autocomplete="off" spellcheck="false">
+</fieldset>
+<fieldset>
+<legend>Format and look</legend>
+<label for="f-format">Format</label>
+<select id="f-format">
+<option value="whatsapp_1x1">WhatsApp 1:1 (1080 x 1080)</option>
+<option value="instagram_4x5">Instagram 4:5 (1080 x 1350)</option>
+</select>
+<label for="f-palette">Palette (WCAG AA checked)</label>
+<select id="f-palette">
+<option value="forest">Forest</option>
+<option value="night">Night</option>
+<option value="paper">Paper</option>
+</select>
+<div class="checks">
+<input id="b-mp4" type="checkbox"><label for="b-mp4">Show MP4_HOLD_PENDING_KOKORO badge</label>
+</div>
+<div class="checks">
+<input id="b-review" type="checkbox"><label for="b-review">Show NEEDS_NATIVE_REVIEW badge (BM, ZH)</label>
+</div>
+</fieldset>
+</form>
+</section>
+<section class="panel" aria-labelledby="preview-h">
+<h2 id="preview-h">2. Preview and download</h2>
+<div id="preview" class="preview" aria-live="polite"></div>
+<ul id="findings" class="findings" aria-live="assertive"></ul>
+<div class="actions">
+<button type="button" id="btn-svg">Download SVG</button>
+<button type="button" id="btn-png">Download PNG</button>
+</div>
+<p id="notice" class="note" role="status"></p>
+</section>
+<section class="panel" aria-labelledby="deck-h">
+<h2 id="deck-h">3. Trilingual caption deck</h2>
+<label for="deck">Caption deck (EN, BM, ZH; read only)</label>
+<textarea id="deck" rows="12" readonly spellcheck="false"></textarea>
+<button type="button" id="btn-copy">Copy caption deck</button>
+<p class="note">Client-side triage aid only: estimates are not a vet diagnosis. Cards and captions are synthetic
+demo material; no real pet, shelter, person or contact appears.</p>
+</section>
+</main>
+</body>
+</html>
