@@ -14,7 +14,10 @@ non-regular files and hard links are refused, and every open uses O_NOFOLLOW | O
 directory that cannot be listed is refused (exact case unprovable). Delta-1 (R0 I-1..I-5, N-1..N-3): balanced tags,
 meta whitelist, bound link/a roles, duplicate attributes, CSS whitespace/non-ASCII gates, case-free hex pins,
 parenthesised/slash/LF phones, tag-stripped and folded phrase views, capped linear honesty and id_hits, exact-type
-public helpers, bare domains, 3-run median bench and a hard train.csv read cap.
+public helpers, bare domains, 3-run median bench and a hard train.csv read cap. Delta-2 (D1-I-1..D1-I-3,
+D1-N-1..D1-N-2): an unterminated '<' never hides text from the tag-stripped view, honesty also reads the
+tag-stripped page and drops a 0x prefix, casefold/lower-case growth is capped, C-level phrase views, head before
+body, an exact-int CappedReader cap, parenthesised phones glued to a word, and an exact </code boundary.
 
 Commands (exit 0 GO, 1 HOLD with a JSON report on stdout, 2 refused: stdout empty, one ASCII error line on stderr):
   verify           [--root <abs competition dir>] [--train-csv <abs file>]
@@ -131,25 +134,37 @@ MAX_ID_LEN = 64
 _PRINTABLE_LF = bytes(range(32, 127)) + b"\n"
 _HEX = frozenset("0123456789abcdef")
 _O_RD = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-# Phone scan alphabet: digits -> "0", phone separators -> "s", letters -> "a", everything else -> " ".
-# Parentheses are dropped before the scan, so a parenthesised area code joins the digit run.
+# Phone scan alphabet: digits -> "0", phone separators -> "s", parentheses -> "p", letters -> "a", everything
+# else -> " ". A run of parentheses next to a separator (or alone) folds into ONE separator, so "(555) 123" keeps
+# single separators and a digit run in parentheses right after a word is not glued to that word.
 _PHONE_MAP = dict((c, "0") for c in range(48, 58))
 _PHONE_MAP.update((c, "s") for c in b" -.+/\n")
+_PHONE_MAP.update((c, "p") for c in b"()")
 _PHONE_MAP.update((c, "a") for c in range(65, 91))
 _PHONE_MAP.update((c, "a") for c in range(97, 123))
 _PHONE_TABLE = "".join(_PHONE_MAP.get(c, " ") for c in range(128))
 PHONE_DIGITS = 9
-# Hex token alphabet: hex digits (either case) -> lower-case hex, other letters -> "g", everything else -> " ".
+# Hex token alphabet: hex digits (either case) -> lower-case hex, x/X -> "x" (so a leading 0x prefix can be
+# dropped), other letters -> "g", everything else -> " ".
 _HEX_MAP = dict((c, chr(c)) for c in b"0123456789abcdef")
 _HEX_MAP.update((c, chr(c + 32)) for c in b"ABCDEF")
-_HEX_MAP.update((c, "g") for c in b"GHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz")
+_HEX_MAP.update((c, "g") for c in b"GHIJKLMNOPQRSTUVWYZghijklmnopqrstuvwyz")
+_HEX_MAP.update((c, "x") for c in b"Xx")
 _HEX_TABLE = "".join(_HEX_MAP.get(c, " ") for c in range(128))
 _HEX_CHARS = "0123456789abcdef"
 _THIRD = operator.itemgetter(2)
 _NOT_BRACES = bytes(c for c in range(256) if c not in (123, 125))
 _NON_ALNUM = bytes(c for c in range(256) if not (48 <= c < 58 or 97 <= c < 123))
-# Phrase view: letters and digits kept (lower case), every other ASCII byte becomes one space.
-_WORD_TABLE = "".join(chr(c).lower() if chr(c).isalnum() else " " for c in range(128))
+# Phrase view (bytes): ASCII letters and digits kept (lower case), every other byte becomes one space.
+_WORD_BYTES = bytes(c + 32 if 65 <= c < 91 else c if 48 <= c < 58 or 97 <= c < 123 else 32 for c in range(256))
+_COMPACT_BYTES = _COMPACT_DROP.encode("ascii")
+_ONE = (1).__add__
+_CODE_CLOSE = tuple(">\t\n\f\r ")  # what may follow </code in a closing tag
+
+
+def _ascii(text):
+    """text with every non-ASCII character replaced by '?' (C-level encode; ASCII text is returned as is)."""
+    return text if text.isascii() else text.encode("ascii", "replace").decode("ascii")
 
 
 class Refusal(Exception):
@@ -275,18 +290,22 @@ def hygiene(name, data, allow_long=()):
 
 
 def compact(low):
-    return low.translate(dict.fromkeys(map(ord, _COMPACT_DROP)))
+    """low without spaces and the _COMPACT_DROP punctuation (a non-ASCII character reads as '?'). C-level bytes."""
+    return low.encode("ascii", "replace").translate(None, _COMPACT_BYTES).decode("ascii")
 
 
 def phone_like(text):
-    """True when a run of >= 9 digits joined only by single phone separators (space - . + / LF; parentheses are
-    dropped first) stands free of letters on both sides. Digits glued to a letter (hex digests such as
-    8e29b8774057) never count. Linear."""
+    """True when a run of >= 9 digits joined only by single phone separators (space - . + / LF; a run of parentheses
+    is one separator and merges with a separator next to it) stands free of letters on both sides. Digits glued to
+    a letter (hex digests such as 8e29b8774057) never count. Linear (a run of parentheses halves on every pass)."""
     _need(text, str, "phone_like text")
-    t = text if text.isascii() else text.encode("ascii", "replace").decode("ascii")
-    t = t.replace("(", "").replace(")", "").translate(_PHONE_TABLE)
+    t = _ascii(text).translate(_PHONE_TABLE)
     if t.count("0") < PHONE_DIGITS:
         return False
+    if "p" in t:
+        while "pp" in t:
+            t = t.replace("pp", "p")
+        t = t.replace("sp", "s").replace("ps", "s").replace("p", "s")
     for chunk in t.split(" "):
         if chunk.count("0") < PHONE_DIGITS:
             continue
@@ -315,16 +334,25 @@ def _longest_group(piece):
 
 
 def strip_tags(text):
-    """text with every '<...>' span removed (so 'Pay<code>Pal</code>' reads 'PayPal'); text after a '<' with no
-    closing '>' is dropped from this view (the raw text is always scanned too). C-level map passes only."""
+    """text with every complete '<...>' span removed (so 'Pay<code>Pal</code>' reads 'PayPal'). A '<' with no '>'
+    before the next '<' is dropped but the text after it is kept (Delta-2: an unterminated '<' never hides text
+    from this view). C-level map passes only."""
+    if "<" not in text or ">" not in text:
+        return text
     parts = text.split("<")
-    return parts[0] + "".join(map(_THIRD, map(str.partition, parts[1:], itertools.repeat(">"))))
+    rest = parts[1:]
+    starts = map(_ONE, map(str.find, rest, itertools.repeat(">")))
+    return parts[0] + "".join(map(str.__getitem__, rest, map(slice, starts, itertools.repeat(None))))
 
 
 def words(text):
-    """Phrase view: ASCII letters/digits lower-cased, every other ASCII run (spaces, LF, hyphens, underscores,
-    punctuation) collapsed to one space, wrapped in single spaces."""
-    return " " + " ".join(text.translate(_WORD_TABLE).split()) + " "
+    """Phrase view: ASCII letters/digits lower-cased, every other run (spaces, LF, hyphens, underscores,
+    punctuation, non-ASCII characters) folded to one space, wrapped in single spaces. C-level bytes passes; a run
+    of spaces halves on every replace pass, so the fold loop runs at most log2(len) passes."""
+    b = b" " + text.encode("ascii", "replace").translate(_WORD_BYTES) + b" "
+    while b"  " in b:
+        b = b.replace(b"  ", b" ")
+    return b.decode("ascii")
 
 
 def alnum(low):
@@ -332,11 +360,23 @@ def alnum(low):
     return low.encode("ascii", "ignore").translate(None, _NON_ALNUM).decode("ascii")
 
 
-def _phrase_hit(tokens, views, compact_views):
+def _needles(tokens):
+    """(token, distinct plain needles (raw and word view), letters-and-digits needle or '') per token, built once."""
+    out = []
     for t in tokens:
         w = words(t).strip()
         c = alnum(t)
-        if any(t in v or w in v for v in views) or (len(c) >= 6 and any(c in v for v in compact_views)):
+        out.append((t, (t,) if w == t else (t, w), c if len(c) >= 6 else ""))
+    return tuple(out)
+
+
+_PAYMENT_NEEDLES = _needles(PAYMENT_TOKENS)
+_TAMPER_NEEDLES = _needles(HONESTY_TAMPER)
+
+
+def _phrase_hit(needles, views, compact_views):
+    for t, plain, c in needles:
+        if any(p in v for p in plain for v in views) or (c and any(c in v for v in compact_views)):
             return t
     return None
 
@@ -345,26 +385,32 @@ def scan_common(name, text, web):
     """PII, identity, payment and honesty-tamper gates shared by portal and own files. Phrases are matched on the
     raw text, on a tag-stripped copy, on the collapsed word view of both (LF, hyphens, underscores and double
     spaces fold to one space) and, for phrases of 6+ letters and the identity handle, on the letters-and-digits-only
-    view."""
+    view. The tag-stripped views are only scanned when they differ from the raw ones. text (and its lower-cased
+    copy) is capped at OWN_CAP characters (Refusal beyond)."""
     _need(name, str, "scan_common name")
     _need(text, str, "scan_common text")
     _need(web, bool, "scan_common web")
-    out = []
+    if len(text) > OWN_CAP:
+        raise Refusal("scan_common text over the size cap")
     low = text.lower()
+    if len(low) > OWN_CAP:
+        raise Refusal("scan_common text over the size cap once lower-cased")
+    out = []
     bare = strip_tags(low)
-    if AT_SIGN in text or any(r in low or r in bare for r in AT_REFS):
+    lows = (low, bare) if bare != low else (low,)
+    if AT_SIGN in text or any(r in v for r in AT_REFS for v in lows):
         out.append(_f("PII", name, "at sign or encoded at sign"))
-    if phone_like(text) or phone_like(bare):
+    if phone_like(text) or (len(lows) > 1 and phone_like(bare)):
         out.append(_f("PII", name, "phone-like digit run"))
-    packed = (alnum(low), alnum(bare))
+    packed = tuple(map(alnum, lows))
     if any(h in v for h in COMMERCIAL_HANDLES for v in packed + (compact(low),)):
         out.append(_f("IDENTITY_LEAK", name, "commercial identity handle"))
     if web:
-        views = (low, bare, words(low), words(bare))
-        hit = _phrase_hit(PAYMENT_TOKENS, views, packed)
+        views = lows + tuple(map(words, lows))
+        hit = _phrase_hit(_PAYMENT_NEEDLES, views, packed)
         if hit:
             out.append(_f("PAYMENT", name, hit))
-        hit = _phrase_hit(HONESTY_TAMPER, views, packed)
+        hit = _phrase_hit(_TAMPER_NEEDLES, views, packed)
         if hit:
             out.append(_f("HONESTY", name, "tamper phrase " + hit))
     return out
@@ -482,6 +528,8 @@ def _scan_html(text):
             continue
         parent = stack[-1] if stack else None
         if name in tops:
+            if name == "head" and tops["body"]:
+                add("HTML_SYNTAX", "<head> after <body>")
             tops[name] += 1
             if not broken and parent != (None if name == "html" else "html"):
                 add("HTML_SYNTAX", "<%s> in the wrong place" % name)
@@ -555,7 +603,8 @@ def _check_meta(attrs, parent, metas, add):
 
 def code_values(text):
     """Stripped contents of every <code ...>...</code> span (tag names in any case, attributes allowed), in
-    order. One pass over a lower-cased copy."""
+    order. A closing tag is '</code' followed by '>' or ASCII whitespace ('</codec>' does not close a span). One
+    pass over a lower-cased copy."""
     _need(text, str, "code_values text")
     low = text.lower()
     vals = []
@@ -566,6 +615,8 @@ def code_values(text):
             break
         if k == i + 5 or low[i + 5] == " ":
             j = low.find("</code", k + 1)
+            while j >= 0 and low[j + 6:j + 7] not in _CODE_CLOSE:
+                j = low.find("</code", j + 6)
             if j < 0:
                 break
             vals.append(text[k + 1:j].strip())
@@ -575,10 +626,20 @@ def code_values(text):
     return vals
 
 
+def _hex_norm(v):
+    """One leading 0x prefix is dropped; any other x is removed (so 0x0x<hex> still reads as a hex run)."""
+    if v[:2] == "0x":
+        v = v[2:]
+    return v.replace("x", "") if "x" in v else v
+
+
 def hex_tokens(text):
-    """Lower-cased hex runs of 12 or more characters that stand free of other letters and digits. Linear."""
-    t = text if text.isascii() else text.encode("ascii", "replace").decode("ascii")
-    return set(w for w in t.translate(_HEX_TABLE).split() if len(w) >= HEX_PIN_LEN and not w.strip(_HEX_CHARS))
+    """Lower-cased hex runs of 12 or more characters that stand free of other letters and digits, after dropping a
+    leading 0x/0X prefix (0x0123456789ab is the run 0123456789ab). Linear: only tokens of 12+ characters (a C-level
+    length filter) reach the Python-level normaliser."""
+    toks = _ascii(text).translate(_HEX_TABLE).split()
+    longs = itertools.compress(toks, map(HEX_PIN_LEN.__le__, map(len, toks)))
+    return set(w for w in map(_hex_norm, longs) if len(w) >= HEX_PIN_LEN and not w.strip(_HEX_CHARS))
 
 
 def honesty(html, card):
@@ -604,7 +665,7 @@ def honesty(html, card):
             out.append(_f("HONESTY", "index.html", "demo fact not in launch card " + fact))
     backed = set(w[:HEX_PIN_LEN] for w in hex_tokens(card)) if card is not None else set()
     backed.add(MODEL_SLICE[2][:HEX_PIN_LEN])
-    for v in sorted(hex_tokens(html)):
+    for v in sorted(hex_tokens(html) | hex_tokens(strip_tags(html))):
         if len(v) != HEX_PIN_LEN or v not in backed:
             out.append(_f("HONESTY", "index.html", "unbacked hash " + _safe(v[:24])))
     return out
@@ -712,6 +773,8 @@ def _id_hits(text, ids):
         raise Refusal("id_hits text over the size cap")
     m, prefixes = ids["pf"]
     t = text.casefold()
+    if len(t) > OWN_CAP:
+        raise Refusal("id_hits text over the size cap once casefolded")
     if not prefixes or len(t) < m:
         return 0
     hits = itertools.compress(range(len(t) - m + 1), map(prefixes.__contains__, _slices(t, m)))
@@ -1006,6 +1069,8 @@ class CappedReader(io.RawIOBase):
     that grows after fstat cannot be read past its cap. It never closes the fd."""
 
     def __init__(self, fd, cap):
+        if type(cap) is not int or cap < 0:
+            raise Refusal("CappedReader cap must be a non-negative int")
         super().__init__()
         self.fd, self.cap, self.got = fd, cap, 0
 
@@ -1316,7 +1381,40 @@ def _probes():
         ("common_phrase_flood", lambda: "pay -\n" * (o // 6), lambda t: scan_common("index.html", t, True)),
         ("phone_paren_flood", lambda: "(1) " * (o // 4), phone_like),
         ("phone_slash_lf_flood", lambda: "12/3\n" * (o // 5), phone_like),
+        # Delta-2 (D1-I-1..D1-I-3, D1-N-2) probes.
+        ("id_hits_128k_casefold_3x", lambda: "\ufb03" * o, _refused(lambda t: id_hits(t, real))),
+        ("id_hits_64k_casefold_2x_at_cap", lambda: "\u00df" * (o // 2), lambda t: id_hits(t, real)),
+        ("scan_common_128k_ascii_1char_words", lambda: "a " * (o // 2), lambda t: scan_common("index.html", t, True)),
+        ("scan_common_128k_non_ascii", lambda: "\u4e00\u00e9 " * (o // 3),
+         lambda t: scan_common("index.html", t, True)),
+        ("scan_common_128k_non_ascii_tags", lambda: "\u4e00<b>\u00e9" * (o // 5),
+         lambda t: scan_common("index.html", t, True)),
+        ("scan_common_128k_unterminated_lt", lambda: "a < b " * (o // 6) + ">",
+         lambda t: scan_common("index.html", t, True)),
+        ("scan_common_128k_lower_2x_refused", lambda: "\u0130" * o,
+         _refused(lambda t: scan_common("index.html", t, True))),
+        ("scan_common_64k_lower_2x_at_cap", lambda: "\u0130" * (o // 2), lambda t: scan_common("index.html", t, True)),
+        ("scan_common_128k_space_run", lambda: "a" + " " * (o - 2) + "a",
+         lambda t: scan_common("index.html", t, True)),
+        ("strip_tags_128k_lt_gt_mix", lambda: "<a<b>" * (o // 5), strip_tags),
+        ("honesty_0x_code_flood", lambda: "<code>0x0123456789ab</code>" * (h // 27), lambda t: honesty(t, "")),
+        ("honesty_0x_run_flood", lambda: "0x" * (h // 2), lambda t: honesty(t, "")),
+        ("honesty_split_code_flood", lambda: "<code>012345</code><code>6789ab</code> " * (h // 39),
+         lambda t: honesty(t, "")),
+        ("phone_paren_run_128k", lambda: "(" * (o - 10) + "01234" "56789", phone_like),
+        ("phone_glued_paren_flood", lambda: "a(1)" * (o // 4), phone_like),
+        ("code_values_codec_flood", lambda: "<code>x" + "</codec" * (h // 7), code_values),
     ]
+
+
+def _refused(fn):
+    def run(t):
+        try:
+            fn(t)
+        except Refusal:
+            return None
+        raise AssertionError("oversize input was not refused")
+    return run
 
 
 def _honesty_refused(t):

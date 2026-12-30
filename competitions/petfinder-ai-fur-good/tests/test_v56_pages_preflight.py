@@ -448,5 +448,99 @@ class Delta1Tests(TreeCase):
         self.assertNotIn("LINK_TARGET", P.codes(P.verify_files(files)))
 
 
+class Delta2Tests(TreeCase):
+    """One or more tests per Item 768 Delta-1 finding (D1-I-1..D1-I-3, D1-N-1..D1-N-2); every test fails on the
+    parent commit."""
+
+    def files(self):
+        return P.read_tree(self.root)[1]
+
+    # D1-I-1: an unterminated '<' must not hide text from the tag-stripped view.
+    def test_d1_i1_strip_tags_keeps_unterminated_text(self):
+        self.assertEqual(P.strip_tags("a < b <c>d"), "a  b d")
+        self.assertEqual(P.strip_tags("x <= 120 Pay<code>Pal</code>"), "x = 120 PayPal")
+        self.assertEqual(P.strip_tags("no tags < here"), "no tags < here")
+
+    def test_d1_i1_own_doc_tag_split_after_lt(self):
+        files = self.files()
+        h = P.COMMERCIAL_HANDLES[0]
+        doc = files[P.OWN[0]].decode("ascii")
+        end = doc.index("\n", doc.index("lines `<= 120` columns")) + 1
+        for ins, want in ((h[:2] + "<code>" + h[2:] + "</code>", "IDENTITY_LEAK"),
+                          ("01234" "<code>56789</code>", "PII"), ("&" "<code>commat;</code>", "PII")):
+            f = dict(files)
+            f[P.OWN[0]] = (doc[:end] + ins + "\n" + doc[end:]).encode("ascii")
+            self.assertEqual(P.codes(P.verify_files(f)), [want], ins)
+
+    def test_d1_i1_scan_common_unterminated_lt(self):
+        h = P.COMMERCIAL_HANDLES[0]
+        for t, web, want in (("a < b Pay<code>Pal</code>", True, "PAYMENT"),
+                             ("a < b the video<code> is ready</code>", True, "HONESTY"),
+                             ("a < b " + h[:2] + "<code>" + h[2:] + "</code>", False, "IDENTITY_LEAK"),
+                             ("a < b 01234" "<code>56789</code>", False, "PII"),
+                             ("a < b &" "<code>commat;</code>", False, "PII")):
+            self.assertEqual(P.codes(P.scan_common("index.html" if web else "x", t, web)), [want], t)
+
+    # D1-I-2: tag-split and 0x-prefixed hex runs on the portal.
+    def test_d1_i2_honesty_split_and_prefixed_hashes(self):
+        files = self.files()
+        for new in ("Privacy <code>012345</code><code>6789ab</code></h2>", "Privacy 012345<code>6789ab</code></h2>",
+                    "Privacy <code>0x0123456789ab</code></h2>", "Privacy <code>0X0123456789AB</code></h2>",
+                    "Privacy 0x0x0123456789ab</h2>"):
+            f = P._reseal(P._edit(files, P.PORTAL + "/index.html", "Privacy</h2>", new))
+            self.assertEqual(P.codes(P.verify_files(f)), ["HONESTY"], new)
+
+    def test_d1_i2_hex_tokens_prefix(self):
+        self.assertEqual(P.hex_tokens("0X0123456789AB"), {"0123456789ab"})
+        self.assertEqual(P.honesty(GOOD_HONESTY.replace("<code>8e29", "<code>0x8e29"), CARD), [])
+
+    # D1-I-3: casefold / lower-case expansion is capped and the scanners stay linear.
+    def test_d1_i3_id_hits_casefold_cap(self):
+        ids = P.build_ids([P.SYN_IDS[1]], [P.SYN_IDS[0]])
+        for t in ("\ufb03" * P.OWN_CAP, "\u00df" * (P.OWN_CAP // 2 + 1)):
+            with self.assertRaises(P.Refusal):
+                P.id_hits(t, ids)
+        self.assertEqual(P.id_hits("\u00df" * (P.OWN_CAP // 2), ids), 0)
+
+    def test_d1_i3_scan_common_cap(self):
+        for t in ("a" * (P.OWN_CAP + 1), "\u0130" * P.OWN_CAP):
+            with self.assertRaises(P.Refusal):
+                P.scan_common("x", t, False)
+        self.assertEqual(P.scan_common("index.html", "a " * (P.OWN_CAP // 2), True), [])
+
+    def test_d1_i3_bench_has_new_probes(self):
+        names = [n for n, _, _ in P._probes()]
+        for n in ("id_hits_128k_casefold_3x", "scan_common_128k_ascii_1char_words", "scan_common_128k_non_ascii"):
+            self.assertIn(n, names)
+
+    # D1-N-1: head after body; CappedReader cap type.
+    def test_d1_n1_head_after_body(self):
+        head = HTML[HTML.index("<head>"):HTML.index("</head>\n") + 8]
+        moved = HTML.replace(head, "", 1).replace("</body>\n", "</body>\n" + head, 1)
+        self.assertIn("<head> after <body>", [f["detail"] for f in P.scan_html(moved)])
+
+    def test_d1_n1_capped_reader_cap(self):
+        fd = os.open(os.path.join(COMP, P.OWN[0]), os.O_RDONLY)
+        try:
+            for bad in (-1, None, True, IntSub(8), 1.0):
+                with self.assertRaises(P.Refusal, msg=repr(bad)):
+                    P.CappedReader(fd, bad)
+            self.assertEqual(len(P.CappedReader(fd, 0).read(0)), 0)
+        finally:
+            os.close(fd)
+
+    # D1-N-2: a parenthesised digit run glued to a word; </code boundary.
+    def test_d1_n2_phone_glued_paren(self):
+        for t in ("call(01234" "56789)", "tel(+60)(12)34" "5 6789"):
+            self.assertTrue(P.phone_like(t), t)
+        for t in ("call (555) 12" "3-4567", "+1 (555) 12" "3-4567", "+60 (12) 34" "5 6789"):
+            self.assertTrue(P.phone_like(t), t)
+        for t in ("f(1234) g(5678)", "8e29b8774057 (bf84f90a4bc8)", "1234((  ))5678"):
+            self.assertFalse(P.phone_like(t), t)
+
+    def test_d1_n2_code_values_close_boundary(self):
+        self.assertEqual(P.code_values("<code>ab</codec>cd</code >x<code>e</code>"), ["ab</codec>cd", "e"])
+
+
 if __name__ == "__main__":
     unittest.main()

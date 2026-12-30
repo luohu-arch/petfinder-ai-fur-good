@@ -54,37 +54,46 @@ stdout empty, one `error:` line on stderr). There is no `--help`.
    links are refused, and every open uses `O_NOFOLLOW | O_NONBLOCK`. The exact case of every path component is
    proven from its parent's listing; a parent that cannot be listed (no read permission, or more than 4,096
    entries) is refused (`FILE_UNSAFE`, `SITE_LISTING`, or exit `2` for `--root` / `--train-csv`).
-4. Portal HTML: whitelisted tags and attributes only, no `on*` handlers, no `style`, no `<script>`, no comments,
-   no duplicate attribute on a tag, balanced tags (at most 32 deep; `html`, `head`, `body` exactly once, `meta`,
-   `link`, `title` only in `head`, everything else in `body`), the exact CSP line once and inside `head`, only the
-   whitelisted `meta` tags (`charset="utf-8"`, `name="referrer" content="no-referrer"`, the viewport line, the CSP
-   line; `HTML_META` otherwise), exactly one `<link rel="stylesheet" href="app.css">`, both relative links exactly
-   once as `<a href>` and resolving to listed files (checked on the parsed `href` list), no external URLs, bare
-   domains (`.com`, `.net`, `.org`, `t.me`, `wa.me`, `vimeo`, ...) or CDN names, only `&amp;`, `&lt;`, `&gt;`,
-   `&quot;` references.
+4. Portal HTML: whitelisted tags and attributes only, no `on*` handlers, no `style`, no `<script>`, no comments, no
+   duplicate attribute on a tag, balanced tags (at most 32 deep; `html`, `head`, `body` exactly once, `head` before
+   `body`, `meta`, `link`, `title` only in `head`, everything else in `body`), the exact CSP line once and inside
+   `head`, only the whitelisted `meta` tags (`charset="utf-8"`, `name="referrer" content="no-referrer"`, the
+   viewport line, the CSP line; `HTML_META` otherwise), exactly one `<link rel="stylesheet" href="app.css">`, both
+   relative links exactly once as `<a href>` and resolving to listed files (checked on the parsed `href` list), no
+   external URLs, bare domains (`.com`, `.net`, `.org`, `t.me`, `wa.me`, `vimeo`, ...) or CDN names, only `&amp;`,
+   `&lt;`, `&gt;`, `&quot;` references.
 5. Portal CSS: ASCII only, no comments, no forbidden token (`url(`, `content`, `image-set`, `src`, `var(`, ...),
    also checked with all whitespace removed, no at-rules, balanced braces at most two deep.
 6. Text gates on portal and own files: ASCII, LF, one trailing LF, lines `<= 120` columns (the CSP line is the
    one allowed exception), no at sign in any encoding (numeric, percent or the named HTML5 entity), no phone-like
-   digit runs (single separators space, `-`, `.`, `+`, `/` or LF; parentheses are ignored), no commercial identity
-   handle (also on the letters-and-digits-only and tag-stripped views), no payment tokens or honesty-tamper phrases
-   on the portal (raw, tag-stripped, and with LF, hyphens, underscores and repeated spaces folded), and both labels
-   present.
+   digit runs (single separators space, `-`, `.`, `+`, `/` or LF; a run of parentheses is one separator, so a
+   parenthesised run glued to a word still counts), no commercial identity handle (also on the
+   letters-and-digits-only and tag-stripped views), no payment tokens or honesty-tamper phrases on the portal (raw,
+   tag-stripped, and with LF, hyphens, underscores, other punctuation, non-ASCII and repeated spaces folded), and
+   both labels present. The tag-stripped view removes only complete `<...>` spans: text after a `<` that has no
+   `>` before the next `<` (such as a `<=` in this doc) stays in the view, so it cannot hide a split token.
 7. Honesty: every free-standing hex run of 12 or more characters on the portal, in any case, inside or outside a
-   `<code>` span, must be a 12-hex pin found in the launch card (or the model slice pin). The page is capped at
+   `<code>` span, on the raw page and on its tag-stripped view (so a run split across tags is joined), with a
+   leading `0x` / `0X` dropped (any other `x` inside the run is removed), must be a 12-hex pin found in the launch
+   card (or the model slice pin). The page is capped at
    16 KiB and the card at 256 KiB, and the card's pins are read once, so the check is linear.
 8. With `--train-csv`: 0 train IDs in the portal and own files. The CSV is read with a hard 8 MiB byte cap. Each
-   scanned text is capped at 128 KiB; when more than 1,024 windows share a train-ID prefix the scan stops and
-   reports 1,025 windows (`TRAIN_ID_LEAK`, fail closed).
+   scanned text is capped at 128 KiB, also after casefolding (a direct `id_hits` call whose casefolded text grows
+   past the cap is refused); when more than 1,024 windows share a train-ID prefix the scan stops and reports 1,025
+   windows (`TRAIN_ID_LEAK`, fail closed).
 
 The public helpers (`scan_html`, `scan_css`, `scan_common`, `phone_like`, `hygiene`, `honesty`, `manifest_obj`,
 `code_values`, `id_hits`, `load_train_ids`, `simulate_matrix`, `redos_bench`) check exact argument types and raise
 the module's `Refusal` instead of a built-in error; `ids_ok` never raises and only accepts a table exactly as
-`build_ids` makes it; `simulate_matrix` uses the default root only for `None`.
+`build_ids` makes it; `simulate_matrix` uses the default root only for `None`. `scan_common` refuses text over
+128 KiB (also after lower-casing), and `CappedReader` refuses a `cap` that is not an exact non-negative `int`.
 
-`redos-bench` runs 52 probes at or beyond each scanner's cap, including the R0 cases
+`redos-bench` runs 68 probes at or beyond each scanner's cap, including the R0 cases
 `f27_honesty_16k_codes_vs_256k_a_card`, `f28_id_hits_128k_overlap_9char_all_hit` and
-`f07_id_hits_128k_short_m1_all_hit`, a 20,588-ID synthetic hex table, tag, phrase, nesting and attribute floods.
+`f07_id_hits_128k_short_m1_all_hit`, the Delta-1 review cases `id_hits_128k_casefold_3x` (refused),
+`scan_common_128k_ascii_1char_words` and `scan_common_128k_non_ascii`, a 20,588-ID synthetic hex table, tag,
+unterminated `<`, `0x`, parenthesis, phrase, nesting and attribute floods. The phrase and compact views are built
+with C-level bytes passes, and the tag-stripped views are scanned only when they differ from the raw ones.
 
 ## Publish runbook
 
