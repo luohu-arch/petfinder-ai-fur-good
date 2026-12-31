@@ -2,8 +2,8 @@
   "eval_sha12": "4dd9b9043f62",
   "files": {
     "index.html": {
-      "bytes": 13094,
-      "sha256": "bc54810e9c1b52c50857fbdb1694f4937f679dbd8979ed58fcb48772bbb00eb8"
+      "bytes": 13046,
+      "sha256": "2dad906e94216ecfd7fa51074cccaf636ec77365e2281db5eb07ffe0b592b5ec"
     },
     "mondrian_eval_snapshot.json": {
       "bytes": 13551,
@@ -15,5 +15,5 @@
     "MP4_HOLD_PENDING_KOKORO"
   ],
   "pack873_sums_sha12": "643cf05f4aff",
-  "staged_only": true
+  "staged_only": false
 }

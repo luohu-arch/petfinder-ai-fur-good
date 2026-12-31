@@ -38,7 +38,7 @@ def needed_rels():
     rels = set(P.FROZEN) | set(P.OWN)
     for d, names in P.SITE_DIRS.items():
         rels.update(d + "/" + n for n in names)
-    rels.update(rel for _, rel in P.EARLIER_LINKS + P.V58_LINKS)
+    rels.update(rel for _, rel in P.EARLIER_LINKS + P.V58_LINKS + P.V59_LINKS)
     return sorted(rels)
 
 
@@ -598,8 +598,8 @@ class Item801DagTests(TreeCase):
         self.assertEqual(self.codes(), ["FROZEN_DRIFT", "SITE_MANIFEST"])
 
 
-# git tree id of web/v56_portal when index.html carries mode 100755 (git and layer 2 agree; Item 863 re-pin).
-EXEC_TREE_PREFIX = "638f4597a460"
+# git tree id of web/v56_portal when index.html carries mode 100755 (git and layer 2 agree; Item 890 re-pin).
+EXEC_TREE_PREFIX = "2a1e6d40edcd"
 
 
 class Item801Delta1Tests(TreeCase):
@@ -704,23 +704,23 @@ class V57Dem4Tests(TreeCase):
 
 
 class V58RepinTests(TreeCase):
-    """Item 863: the Item 860 portal links ../v58_shelter_posters/index.html (existence-only target, tree re-pin)."""
+    """Item 863 (re-pinned by Item 890): portal links ../v58_shelter_posters/index.html (existence-only target)."""
 
     V58 = "../v58_shelter_posters/index.html"
 
     def test_v58_hrefs_constant_and_tree_pin(self):
         self.assertEqual(P.V58_LINKS, ((self.V58, "web/v58_shelter_posters/index.html"),))
         self.assertEqual(P.V58_HREFS, (self.V58,))
-        self.assertEqual(P.HREFS, ("app.css",) + P.LINKS + P.EARLIER_HREFS + P.V58_HREFS)
-        self.assertEqual(P.PORTAL_TREE, "c0ab7dc089f45ab5ce322deaed87d5d5eda3bd86")
-        self.assertEqual(P.FROZEN["scripts/v56_photo_enhancer.py"][:12], "2b955db1552c")
+        self.assertEqual(P.HREFS, ("app.css",) + P.LINKS + P.EARLIER_HREFS + P.V58_HREFS + P.V59_HREFS)
+        self.assertEqual(P.PORTAL_TREE, "536bd9bf5ad8ac334f1e2ed86a9f5f8589fdd7ac")
+        self.assertEqual(P.FROZEN["scripts/v56_photo_enhancer.py"][:12], "da201bdda01b")
 
     def test_real_tree_go_reports_v58_link(self):
         rep = P.verify_tree(COMP)
         self.assertEqual((rep["status"], rep["findings"]), ("PAGES_PREFLIGHT_GO", []))
         self.assertEqual(rep["v58_links"], [self.V58])
-        self.assertEqual(rep["portal_files"]["index.html"]["bytes"], 3678)
-        self.assertEqual(rep["portal_files"]["index.html"]["sha256"][:12], "c774d69fcc46")
+        self.assertEqual(rep["portal_files"]["index.html"]["bytes"], 4173)
+        self.assertEqual(rep["portal_files"]["index.html"]["sha256"][:12], "86354055de40")
 
     def test_v58_href_exactly_once(self):
         anchor = '<a href="%s">' % self.V58
@@ -740,9 +740,52 @@ class V58RepinTests(TreeCase):
 
     def test_matrix_has_v58_rows(self):
         rep, rc = P.simulate_matrix(COMP)
-        self.assertEqual((rc, rep["status"], rep["scenarios"], rep["failed"]), (0, "MATRIX_GO", 85, 0))
+        self.assertEqual((rc, rep["status"], rep["scenarios"], rep["failed"]), (0, "MATRIX_GO", 88, 0))
         names = [r["scenario"] for r in rep["rows"]]
         for name in ("v58_link_dropped", "v58_link_root_absolute", "v58_target_missing", "native_label_removed"):
+            self.assertEqual(names.count(name), 1, name)
+
+
+class V59RepinTests(TreeCase):
+    """Item 890: portal links ../v59_mondrian_triage/index.html (existence-only target, tree re-pin)."""
+
+    V59 = "../v59_mondrian_triage/index.html"
+
+    def test_v59_hrefs_constant_and_tree_pin(self):
+        self.assertEqual(P.V59_LINKS, ((self.V59, "web/v59_mondrian_triage/index.html"),))
+        self.assertEqual(P.V59_HREFS, (self.V59,))
+        self.assertEqual(P.HREFS, ("app.css",) + P.LINKS + P.EARLIER_HREFS + P.V58_HREFS + P.V59_HREFS)
+        self.assertEqual(P.PORTAL_TREE, "536bd9bf5ad8ac334f1e2ed86a9f5f8589fdd7ac")
+        self.assertEqual(P.FROZEN["scripts/v56_photo_enhancer.py"][:12], "da201bdda01b")
+
+    def test_real_tree_go_reports_v59_link(self):
+        rep = P.verify_tree(COMP)
+        self.assertEqual((rep["status"], rep["findings"]), ("PAGES_PREFLIGHT_GO", []))
+        self.assertEqual(rep["v59_links"], [self.V59])
+        self.assertEqual(rep["portal_files"]["index.html"]["bytes"], 4173)
+        self.assertEqual(rep["portal_files"]["index.html"]["sha256"][:12], "86354055de40")
+
+    def test_v59_href_exactly_once(self):
+        anchor = '<a href="%s">' % self.V59
+        self.assertEqual(HTML.count(anchor), 1)
+        self.assertEqual(html_codes(anchor, '<a href="../v56/index.html">'), ["HTML_LINKS"])
+        dup = HTML.replace("</ol>\n</section>\n<section", '</ol>\n%sx</a>\n</section>\n<section' % anchor, 1)
+        self.assertNotEqual(dup, HTML)
+        self.assertIn("HTML_LINKS", P.codes(P.scan_html(dup)))
+
+    def test_v59_root_absolute_external_and_missing_target(self):
+        anchor = '<a href="%s">' % self.V59
+        self.assertEqual(html_codes(anchor, '<a href="/v59_mondrian_triage/index.html">'), ["HTML_HREF", "HTML_LINKS"])
+        self.assertIn("HTML_HREF", html_codes(anchor, '<a href="https://example.org/v59_mondrian_triage/">'))
+        self.assertIn("HTML_HREF", html_codes(anchor, '<a href="../v59_mondrian_triage/Index.html">'))
+        os.remove(self.p("web/v59_mondrian_triage/index.html"))
+        self.assertEqual(self.codes(), ["FILE_UNSAFE", "LINK_TARGET"])
+
+    def test_matrix_has_v59_rows(self):
+        rep, rc = P.simulate_matrix(COMP)
+        self.assertEqual((rc, rep["status"], rep["scenarios"], rep["failed"]), (0, "MATRIX_GO", 88, 0))
+        names = [r["scenario"] for r in rep["rows"]]
+        for name in ("v59_link_dropped", "v59_link_root_absolute", "v59_target_missing"):
             self.assertEqual(names.count(name), 1, name)
 
 

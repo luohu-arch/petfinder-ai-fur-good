@@ -156,6 +156,10 @@ the `/v56_portal/` pins moved again: `index.html` `3,678 B` `c774d69fcc46` (was 
 `MANIFEST.json` `425 B` `4656cce53f16` (was `334fbdfeb768`); `app.css` is unchanged. `PRESERVE_ROUTES`, the other
 three deploy routes and every scanner rule are unchanged.
 
+Item 890 (v5.9 promote/re-pin): added the `New in v5.9` panel linking `../v59_mondrian_triage/index.html`, so
+the `/v56_portal/` pins moved to `index.html` `4,173 B` `86354055de40` and `MANIFEST.json` `425 B`
+`f454b90d1174`; `app.css`, `PRESERVE_ROUTES`, the other three deploy routes and every scanner rule are unchanged.
+
 ## Limits
 
 The script cannot see the live site, the Pages deploy state or the video page. It does not deploy; the owner

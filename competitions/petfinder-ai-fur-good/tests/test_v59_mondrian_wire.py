@@ -35,10 +35,12 @@ MANIFEST_PATH = os.path.join(ROUTE_DIR, "MANIFEST.json")
 LOCAL_TRAIN_CSV = os.path.join(COMP, "data", "raw", "train.csv")
 
 BASE_COMMIT = "e2a029280092"
+ITEM886_COMMIT = "80e9b2368414"
 PACK873_SUMS_SHA12 = "643cf05f4aff"
 SELFTEST_SHA12 = "a5081048a7ef"
 EVAL_SHA12 = "4dd9b9043f62"
 TRAIN_ID_TOTAL = 20588
+V59_HREF = "../v59_mondrian_triage/index.html"
 
 PACK873_FILES = {
     "V59_JUDGE_IMPACT_NOTES.md": "34ea90accd465d42eca93426340ca98a24ba4b640e5f8cd58f4ed4125b9624e3",
@@ -56,13 +58,31 @@ EXPECTED_ADDED_PATHS = frozenset((
     "web/v59_mondrian_triage/mondrian_eval_snapshot.json",
     "docs/V59_MONDRIAN_WRITEUP_ADDENDUM.md",
     "tests/test_v59_mondrian_wire.py",
+    "tests/test_v59_promote_readiness.py",
 ))
+
+# Item 890 promote/re-pin modifications relative to BASE_COMMIT e2a029280092 (all other live files untouched).
+PROMOTED_V59_CHANGES = {
+    "web/v56_portal/index.html": "M",
+    "web/v56_portal/MANIFEST.json": "M",
+    "scripts/v56_photo_enhancer.py": "M",
+    "scripts/v56_pages_preflight.py": "M",
+    "scripts/v56_pages_release_reconcile.py": "M",
+    "tests/test_v56_photo_enhancer.py": "M",
+    "tests/test_v56_pages_preflight.py": "M",
+    "tests/test_v56_pages_release_reconcile.py": "M",
+    "docs/v56_photo_enhancer.md": "M",
+    "docs/v56_pages_preflight.md": "M",
+    "docs/v56_pages_release_reconcile.md": "M",
+    "tests/test_v58_impact_wire.py": "M",
+    "tests/test_v58_promote_readiness.py": "M",
+}
 
 LIVE_V58_PINS = {
     "web/v56_portal/index.html":
-        "c774d69fcc461571da968af374edee8674d0a1688a5de8896936f8199c1e0891",
+        "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc",
     "web/v56_portal/MANIFEST.json":
-        "4656cce53f16c264d6d9840aaa8eb26675b7d263749f75c43546ca1411b11286",
+        "f454b90d1174f414edc8d594434eb0387f706a0fa329f7aefef60af94f8f74f8",
     "web/v56_portal/app.css":
         "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d",
     "scripts/v58_impact/SHA256SUMS":
@@ -70,9 +90,9 @@ LIVE_V58_PINS = {
     "web/v58_shelter_posters/index.html":
         "4ac753795eb40a89746d8d019c0911d35a97114eed09785b8af1ac55558c4abe",
     "tests/test_v58_impact_wire.py":
-        "b606a03c52d7e4cb84b99bf169c121f12b189fff3ea0c5106f95cba7139a4022",
+        "82f48bb1c5d53c25bce45759e46995134c3ed8d74b0588119fe2199556767661",
     "tests/test_v58_promote_readiness.py":
-        "7040a0b65fec654fe2a2f993aa3fdeaf9fd0b8b17105a6afe64f6499620edfc7",
+        "e779a23255569abb1a659cfe6b27644f982e127f6c705f0adb56768667a39d04",
     "writeup/WRITEUP_V56_UNIFIED.md":
         "96efcddff806d1881fecee30aef1cc1b23734c68c0b79e22e5a821b4d81b2d71",
     "writeup/WRITEUP_V58_ADDENDUM_STAGING.md":
@@ -325,7 +345,7 @@ class StagingRouteAndDocsTests(unittest.TestCase):
         self.assertEqual(raw, json.dumps(man, indent=2, sort_keys=True) + "\n")
         self.assertEqual(man["pack873_sums_sha12"], PACK873_SUMS_SHA12)
         self.assertEqual(man["eval_sha12"], EVAL_SHA12)
-        self.assertIs(man["staged_only"], True)
+        self.assertIs(man["staged_only"], False)
         self.assertEqual(sorted(man["holds"]), list(CDEM1_HOLDS))
         self.assertEqual(sorted(man["files"].keys()), ["index.html", "mondrian_eval_snapshot.json"])
         for name, entry in man["files"].items():
@@ -369,8 +389,10 @@ class StagingRouteAndDocsTests(unittest.TestCase):
 
     def test_index_html_required_notices_holds_and_disclosures(self):
         text = _read_bytes(INDEX_PATH).decode("ascii")
+        self.assertNotIn("not yet linked", text.lower())
+        self.assertNotIn("staging route", text.lower())
         for needle in (
-            "staging route not yet linked from v56_portal",
+            "Linked from the v5.9 judge portal (../v56_portal/index.html).",
             "MP4_HOLD_PENDING_KOKORO",
             "HOLD_KOKORO_WEIGHTS_MISSING",
             "photo_health:no_photo",
@@ -445,7 +467,7 @@ class IsolationPrivacyAndHygieneTests(unittest.TestCase):
         run_re = re.compile(r"[0-9a-f]{9,}")
         hits = []
         surfaces = _all_added_file_paths()
-        self.assertEqual(len(surfaces), 9)
+        self.assertEqual(len(surfaces), 10)
         for path in surfaces:
             text = _read_bytes(path).decode("ascii").casefold()
             for match in run_re.finditer(text):
@@ -458,15 +480,18 @@ class IsolationPrivacyAndHygieneTests(unittest.TestCase):
                                 hits.append((os.path.relpath(path, COMP), tok[i:i + n]))
         self.assertEqual(hits, [])
 
-    def test_live_v58_pins_unchanged_and_portal_unlinked(self):
+    def test_live_v58_pins_and_portal_promoted_link(self):
         for rel, want_sha in LIVE_V58_PINS.items():
             actual = _sha256(_read_bytes(os.path.join(COMP, rel)))
             self.assertEqual(actual, want_sha, rel)
-        portal = _read_bytes(os.path.join(COMP, "web", "v56_portal", "index.html")).decode("utf-8")
-        self.assertNotIn("v59", portal.lower())
-        self.assertNotIn("mondrian", portal.lower())
+        portal = _read_bytes(os.path.join(COMP, "web", "v56_portal", "index.html")).decode("ascii")
+        self.assertEqual(portal.count('<a href="%s">' % V59_HREF), 1)
+        self.assertEqual(portal.count(V59_HREF), 1)
+        man = json.loads(_read_bytes(os.path.join(COMP, "web", "v56_portal", "MANIFEST.json")).decode("ascii"))
+        pbytes = portal.encode("ascii")
+        self.assertEqual(man["files"]["index.html"], {"bytes": len(pbytes), "sha256": _sha256(pbytes)})
 
-    def test_git_diff_strictly_additive_from_base(self):
+    def test_git_diff_against_base_is_exactly_scoped(self):
         git = shutil.which("git")
         repo_root = os.path.dirname(os.path.dirname(COMP))
         if git is None or not os.path.exists(os.path.join(repo_root, ".git")):
@@ -488,11 +513,44 @@ class IsolationPrivacyAndHygieneTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(diff.returncode, 0, diff.stderr)
+        modified = {}
+        added = set()
         for line in diff.stdout.decode("utf-8").splitlines():
             status, path = line.split("\t", 1)
             rel = path.split("competitions/petfinder-ai-fur-good/", 1)[-1]
-            self.assertEqual(status, "A", line)
-            self.assertIn(rel, EXPECTED_ADDED_PATHS, line)
+            if rel in EXPECTED_ADDED_PATHS:
+                self.assertEqual(status, "A", line)
+                added.add(rel)
+            else:
+                modified[rel] = status
+        self.assertEqual(added, EXPECTED_ADDED_PATHS)
+        self.assertEqual(modified, PROMOTED_V59_CHANGES)
+        chk886 = subprocess.run(
+            [git, "cat-file", "-e", ITEM886_COMMIT + "^{commit}"],
+            cwd=COMP,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if chk886.returncode == 0:
+            wdiff = subprocess.run(
+                [git, "diff", "--no-renames", "--name-status", ITEM886_COMMIT, "--", "web"],
+                cwd=COMP,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(wdiff.returncode, 0, wdiff.stderr)
+            web = sorted(
+                tuple(line.replace("competitions/petfinder-ai-fur-good/", "", 1).split("\t", 1))
+                for line in wdiff.stdout.decode("utf-8").splitlines()
+            )
+            self.assertEqual(web, [
+                ("M", "web/v56_portal/MANIFEST.json"),
+                ("M", "web/v56_portal/index.html"),
+                ("M", "web/v59_mondrian_triage/MANIFEST.json"),
+                ("M", "web/v59_mondrian_triage/index.html"),
+            ])
         porc = subprocess.run(
             [git, "status", "--porcelain", "--", "."],
             cwd=COMP,
@@ -501,11 +559,13 @@ class IsolationPrivacyAndHygieneTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(porc.returncode, 0, porc.stderr)
+        allowed_dirty = set(PROMOTED_V59_CHANGES) | EXPECTED_ADDED_PATHS
         for line in porc.stdout.decode("utf-8").splitlines():
-            code = line[:2]
-            self.assertNotIn("M", code, line)
+            code, path = line[:2], line[3:]
+            rel = path.split("competitions/petfinder-ai-fur-good/", 1)[-1]
             self.assertNotIn("D", code, line)
             self.assertNotIn("R", code, line)
+            self.assertIn(rel, allowed_dirty, line)
 
     def test_hygiene_all_added_files_ascii_lf_col120(self):
         at_ch = chr(64)

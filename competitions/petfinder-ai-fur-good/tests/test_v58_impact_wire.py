@@ -83,8 +83,8 @@ LIVE_PINS = {
     "web/v56/index.html": "48d1a526424b292e79c33432fe1db2233f7233b100185f85ff2456d441274264",
     "web/v56_photo_enhancer/MANIFEST.json": "825fc1d036523c9d0963dd5ec9d62751843a41238687d4515f92ec9973e63bb8",
     "web/v56_photo_enhancer/index.html": "3cd6d3935eeb2cd6065294ca498574218cec69648644c5e387e7f8f5210f5d21",
-    "web/v56_portal/MANIFEST.json": "4656cce53f16c264d6d9840aaa8eb26675b7d263749f75c43546ca1411b11286",
-    "web/v56_portal/index.html": "c774d69fcc461571da968af374edee8674d0a1688a5de8896936f8199c1e0891",
+    "web/v56_portal/MANIFEST.json": "f454b90d1174f414edc8d594434eb0387f706a0fa329f7aefef60af94f8f74f8",
+    "web/v56_portal/index.html": "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc",
     "web/v56_share_studio/MANIFEST.json": "b8631d3ac1ef23089e0dbb15148f73ebe7c89d1c8a5089601a4cdc874845f6eb",
     "web/v56_share_studio/index.html": "9dcf9db98fa8aa4311811836b5250575bd9ace52a8773b20de9e4a454b2cacf0",
     "writeup/WRITEUP_V5.md": "9c52256fb581f173298bcf0c046889d7d102dac1261a3daf0cb9cf1ac841632b",
@@ -102,8 +102,8 @@ HOLDS = {
 # Paths Item 850 adds (relative to the competition directory); every path under them must be status A.
 NEW_PREFIXES = ("scripts/v58_impact/", "web/v58_shelter_posters/", "writeup/WRITEUP_V58_ADDENDUM_STAGING.md",
                 "tests/test_v58_impact_wire.py")
-# Item 860 (promotion) and Item 863 (re-pin) changes outside NEW_PREFIXES: the exact path -> status map; nothing
-# else may differ from the base commit.
+# Item 860/863 (v5.8 promote/re-pin) and Item 886/890 (v5.9 staging + promote/re-pin) changes outside
+# NEW_PREFIXES: exact path -> status map; nothing else may differ from the base commit.
 PROMOTED_CHANGES = {
     "web/v56_portal/index.html": "M",
     "web/v56_portal/MANIFEST.json": "M",
@@ -117,6 +117,17 @@ PROMOTED_CHANGES = {
     "docs/v56_photo_enhancer.md": "M",
     "docs/v56_pages_preflight.md": "M",
     "docs/v56_pages_release_reconcile.md": "M",
+    # Item 886 + Item 890 (v5.9 Mondrian triage route and promotion).
+    "docs/V59_MONDRIAN_WRITEUP_ADDENDUM.md": "A",
+    "scripts/v59_mondrian/SHA256SUMS": "A",
+    "scripts/v59_mondrian/V59_JUDGE_IMPACT_NOTES.md": "A",
+    "scripts/v59_mondrian/mondrian_triage_calibrator.py": "A",
+    "scripts/v59_mondrian/test_pf59_mondrian.py": "A",
+    "tests/test_v59_mondrian_wire.py": "A",
+    "tests/test_v59_promote_readiness.py": "A",
+    "web/v59_mondrian_triage/MANIFEST.json": "A",
+    "web/v59_mondrian_triage/index.html": "A",
+    "web/v59_mondrian_triage/mondrian_eval_snapshot.json": "A",
 }
 # Item 850 commit: since then only the route index.html may change in the posters route (Item 863 wording).
 ITEM850_COMMIT = "928f15f501cb41eff32d90d98c02d72fc1cefc8a"
@@ -433,8 +444,14 @@ class LiveIsolationTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         web = sorted(tuple(line.replace("competitions/petfinder-ai-fur-good/", "", 1).split("\t", 1))
                      for line in r.stdout.decode("utf-8").splitlines())
-        self.assertEqual(web, [("M", "web/v56_portal/MANIFEST.json"), ("M", "web/v56_portal/index.html"),
-                               ("M", "web/v58_shelter_posters/index.html")])
+        self.assertEqual(web, [
+            ("A", "web/v59_mondrian_triage/MANIFEST.json"),
+            ("A", "web/v59_mondrian_triage/index.html"),
+            ("A", "web/v59_mondrian_triage/mondrian_eval_snapshot.json"),
+            ("M", "web/v56_portal/MANIFEST.json"),
+            ("M", "web/v56_portal/index.html"),
+            ("M", "web/v58_shelter_posters/index.html"),
+        ])
 
 
 def _find_train_csv():

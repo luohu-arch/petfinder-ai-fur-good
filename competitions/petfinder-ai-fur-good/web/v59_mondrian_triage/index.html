@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PetFinder v5.9 staging: Mondrian conformal triage calibration</title>
+<title>PetFinder v5.9: Mondrian conformal triage calibration</title>
 <style>
 body{margin:0;background:#f5f2eb;color:#1f2937;font-family:sans-serif;line-height:1.45}
 main{max-width:980px;margin:0 auto;padding:20px 16px 36px}
@@ -27,12 +27,11 @@ code{font-family:monospace;font-size:0.88em;background:#ece7dc;padding:1px 4px}
 </head>
 <body>
 <main>
-<h1>PetFinder v5.9 Staging: Mondrian Conformal Triage Calibration</h1>
+<h1>PetFinder v5.9: Mondrian Conformal Triage Calibration</h1>
 
 <div class="banner">
-<strong>Staging Status:</strong> This page is a <code>staging route not yet linked from v56_portal</code>.
-It is strictly additive on branch <code>feat/petfinder-v59-mondrian</code> off <code>e2a029280092</code>
-with zero edits to live v5.8 files or <code>web/v56_portal/</code>.
+<strong>Route Status:</strong> Linked from the v5.9 judge portal (../v56_portal/index.html).
+Offline pure-stdlib conformal calibration report with zero scripts, zero external URLs, and zero raw train IDs.
 Both C-DEM-1 holds remain active: <code>MP4_HOLD_PENDING_KOKORO</code> and
 <code>HOLD_KOKORO_WEIGHTS_MISSING</code>.
 </div>
@@ -237,8 +236,8 @@ full-snapshot rescuer listing counts (zero cross-fold leakage, 0/5,595 mismatche
 ablation removing the 3 shelter-volume predictors preserves Mondrian gains (<code>mondrian_tier</code> worst
 tier <code>0.9009</code>, QWK <code>0.3035</code>).
 Active C-DEM-1 holds (unchanged): <code>MP4_HOLD_PENDING_KOKORO</code> and
-<code>HOLD_KOKORO_WEIGHTS_MISSING</code>. Promotion to <code>web/v56_portal/</code> requires a separate
-post-review PR.
+<code>HOLD_KOKORO_WEIGHTS_MISSING</code>. Promoted and linked from the judge portal
+(<code>../v56_portal/index.html</code>) with all locked routes byte-identical.
 </p>
 </main>
 </body>

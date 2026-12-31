@@ -35,13 +35,14 @@ REAL_CSV = os.path.join(COMP, "data", "raw", "train.csv")
 MAIN_COMMIT = "9e62176d74bf1e2533b4776c8b6750268545b934"
 BASE_COMMIT = "928f15f501cb"
 V58_HREF = "../v58_shelter_posters/index.html"
-# Portal before promotion (v5.7 pin, unchanged since 9e62176d74bf) and after promotion (this item).
+V59_HREF = "../v59_mondrian_triage/index.html"
+# Portal before promotion (v5.7 pin, unchanged since 9e62176d74bf) and after v5.8 + v5.9 promotion (Item 890).
 OLD_PORTAL = (3191, "bf75bcf186cee48812f91460aab356a8fb8ae3834f61c8c10da5582af9f3eb87")
-NEW_PORTAL = (3678, "c774d69fcc461571da968af374edee8674d0a1688a5de8896936f8199c1e0891")
+NEW_PORTAL = (4173, "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc")
 PORTAL_CSS = (1069, "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d")
 PORTAL_CSP = ("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; "
               "img-src 'self' data:; form-action 'none'; base-uri 'none'\">")
-# The only bytes this item adds to the portal; removing them must give back the v5.7 portal exactly.
+# The v5.8 and v5.9 panels added to the portal; removing both must give back the v5.7 portal exactly.
 INSERTED = (
     b'<section class="panel" aria-labelledby="v58-h">\n'
     b'<h2 id="v58-h">New in v5.8</h2>\n'
@@ -53,6 +54,19 @@ INSERTED = (
     b'<code>UNVERIFIED_OFFLINE</code>; the BM and ZH copy is <code>NEEDS_NATIVE_REVIEW</code> and the QR box '
     b'encodes\n'
     b'nothing.</li>\n'
+    b'</ol>\n'
+    b'</section>\n'
+)
+V59_INSERTED = (
+    b'<section class="panel" aria-labelledby="v59-h">\n'
+    b'<h2 id="v59-h">New in v5.9</h2>\n'
+    b'<ol class="steps">\n'
+    b'<li><a href="../v59_mondrian_triage/index.html">Open the v5.9 Mondrian triage report</a>: offline 5-fold '
+    b'GroupKFold\n'
+    b'conformal calibration across 4 shelter tiers (14,993 pets, 5,595 rescuers), collapsing tier spread from '
+    b'7.02 pp to\n'
+    b'0.88 pp (<code>mondrian_tier</code>) and 0.58 pp (<code>mondrian_tier_type_age</code>), with honest\n'
+    b'<code>no_photo</code> subgroup disclosure.</li>\n'
     b'</ol>\n'
     b'</section>\n'
 )
@@ -125,7 +139,7 @@ HOLDS = {
     "HOLD_KOKORO_WEIGHTS_MISSING": ("scripts/v56_kokoro_recovery_preflight.py",
                                     "docs/v56_kokoro_recovery_preflight.md"),
 }
-# The only paths Items 860 and 863 may change relative to the 928f15f501cb base (competition-relative).
+# The only paths Items 860, 863, 886, and 890 may change relative to the 928f15f501cb base (competition-relative).
 ALLOWED_CHANGES = {
     "web/v56_portal/index.html": "M",
     "web/v56_portal/MANIFEST.json": "M",
@@ -142,6 +156,17 @@ ALLOWED_CHANGES = {
     "docs/v56_photo_enhancer.md": "M",
     "docs/v56_pages_preflight.md": "M",
     "docs/v56_pages_release_reconcile.md": "M",
+    # Item 886 + Item 890 (v5.9 Mondrian triage staging and promotion).
+    "docs/V59_MONDRIAN_WRITEUP_ADDENDUM.md": "A",
+    "scripts/v59_mondrian/SHA256SUMS": "A",
+    "scripts/v59_mondrian/V59_JUDGE_IMPACT_NOTES.md": "A",
+    "scripts/v59_mondrian/mondrian_triage_calibrator.py": "A",
+    "scripts/v59_mondrian/test_pf59_mondrian.py": "A",
+    "tests/test_v59_mondrian_wire.py": "A",
+    "tests/test_v59_promote_readiness.py": "A",
+    "web/v59_mondrian_triage/MANIFEST.json": "A",
+    "web/v59_mondrian_triage/index.html": "A",
+    "web/v59_mondrian_triage/mondrian_eval_snapshot.json": "A",
 }
 TRAIN_ID_TOTAL = 20588
 VOID = frozenset(("meta", "br", "hr", "img", "input", "link", "area", "base", "col", "embed", "source", "wbr"))
@@ -230,14 +255,16 @@ class PortalLinkTests(unittest.TestCase):
 
     def test_portal_is_v57_portal_plus_one_panel(self):
         self.assertEqual(self.raw.count(INSERTED), 1)
-        old = self.raw.replace(INSERTED, b"", 1)
+        self.assertEqual(self.raw.count(V59_INSERTED), 1)
+        old = self.raw.replace(INSERTED, b"", 1).replace(V59_INSERTED, b"", 1)
         self.assertEqual((len(old), _sha(old)), OLD_PORTAL)
-        self.assertEqual(len(self.raw) - len(old), len(INSERTED))
+        self.assertEqual(len(self.raw) - len(old), len(INSERTED) + len(V59_INSERTED))
 
     def test_v58_link_relative_and_unique(self):
         hrefs = [h for h, _ in self.doc.anchors]
         self.assertEqual(hrefs.count(V58_HREF), 1)
-        self.assertEqual(hrefs, OLD_PORTAL_HREFS[:3] + [V58_HREF] + OLD_PORTAL_HREFS[3:])
+        self.assertEqual(hrefs.count(V59_HREF), 1)
+        self.assertEqual(hrefs, OLD_PORTAL_HREFS[:3] + [V58_HREF, V59_HREF] + OLD_PORTAL_HREFS[3:])
         self.assertIn(("../v58_shelter_posters/index.html", "Open the v5.8 shelter posters"), self.doc.anchors)
 
     def test_v58_link_target_exists_inside_web(self):
@@ -256,7 +283,7 @@ class PortalLinkTests(unittest.TestCase):
     def test_html_balanced(self):
         self.assertEqual(self.doc.errors, [])
         self.assertEqual(self.doc.stack, [])
-        self.assertEqual(self.doc.tags.count("section"), 5)
+        self.assertEqual(self.doc.tags.count("section"), 6)
         self.assertEqual(self.raw.count(b'aria-labelledby="v58-h"'), 1)
         self.assertEqual(self.raw.count(b'id="v58-h"'), 1)
 
