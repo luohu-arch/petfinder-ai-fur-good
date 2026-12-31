@@ -142,8 +142,9 @@ as existence-only members; their bytes stay locked 40/40 by `tests/test_v60_rout
 `tests/test_v60_pr1_portal_wire.py`, and a missing target holds with `LINK_TARGET`. `PORTAL_TREE` moves
 `536bd9bf5ad8` -> `2d8837965257` (index.html 5,050 B `3b9d7869b1b0`, MANIFEST.json 425 B `1580877503fd`), the
 layer-2 verifier pin moves with it and its `FROZEN` sha256 here is now `565023dc66fc`. `simulate-matrix` gained
-9 rows (97 in total); the report lists `v60_links`. Merge hold applies per PR1 spec Section 0 until BM/ZH native
-review, real-phone/desktop smoke test, and Item 968 N1/N4 sign-off.
+9 rows (97 in total); the report lists `v60_links`. Merge hold applies per PR1 spec Section 0 (`merge == publish`:
+push/merge to `main` triggers `.github/workflows/pages.yml` and publishes all of `web/`) until BM/ZH native review,
+real-phone/desktop smoke test, and Item 968 N1/N4 sign-off.
 
 Item 801 Delta-1 (R0 `I-1`, `I-2`, `N-1`, `N-3`):
 

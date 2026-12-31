@@ -164,7 +164,8 @@ Item 989 (PR1 v6.0 portal wire, local unpushed staging): applied PR1 P1..P5 to `
 (`5,050 B` `3b9d7869b1b0`, linking `../v60_action_bridge/index.html`, `../v60_photo_coach/index.html`, and
 `../v60_fundraising_poster/index.html`) and resealed `MANIFEST.json` (`425 B` `1580877503fd`); `app.css`,
 `PRESERVE_ROUTES`, the other three deploy routes and every scanner rule are unchanged. Merge hold applies per
-PR1 spec Section 0 until BM/ZH native review, real-phone/desktop smoke test, and Item 968 N1/N4 sign-off.
+PR1 spec Section 0 (`merge == publish`: push/merge to `main` triggers `.github/workflows/pages.yml` and
+publishes all of `web/`) until BM/ZH native review, real-phone/desktop smoke test, and Item 968 N1/N4 sign-off.
 
 ## Limits
 

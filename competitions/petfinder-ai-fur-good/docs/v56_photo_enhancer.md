@@ -288,7 +288,8 @@ The portal hub now links this page, so the pins form one acyclic graph in five l
   `86354055de40`), so `FROZEN_TREES["web/v56_portal"]` moved `c0ab7dc089f4` -> `536bd9bf5ad8`.
 - Item 989 (PR1 v6.0 portal wire, local unpushed staging): applied PR1 P1..P5 to layer 1 (`index.html` 5,050 B
   `3b9d7869b1b0`, `MANIFEST.json` 425 B `1580877503fd`), so `FROZEN_TREES["web/v56_portal"]` moved
-  `536bd9bf5ad8` -> `2d8837965257`. Merge hold applies per PR1 spec Section 0 until BM/ZH native review,
+  `536bd9bf5ad8` -> `2d8837965257`. Merge hold applies per PR1 spec Section 0 (`merge == publish`: push/merge to
+  `main` triggers `.github/workflows/pages.yml` and publishes all of `web/`) until BM/ZH native review,
   real-phone/desktop smoke test, and Item 968 N1/N4 sign-off.
 - Layer 3: `scripts/v56_pages_preflight.py` pins layers 0, 1 and 2.
 - Layer 4: `scripts/v56_pages_release_reconcile.py` pins the four deploy routes and the four preserved routes.

@@ -1,4 +1,4 @@
-"""Item 989 W-PF60-PR1-PORTAL-WIRE-STAGE: stdlib unittest for local unpushed PR1 portal v6.0 patch.
+"""Item 989 / 998 W-PF60-PR1-PORTAL-WIRE: stdlib unittest for local unpushed PR1 portal v6.0 patch.
 
 Run from competitions/petfinder-ai-fur-good/:
   python3 -I -B -W error -m unittest discover -s tests -t . -p test_v60_pr1_portal_wire.py
@@ -12,13 +12,14 @@ Verifies:
      links (../v60_action_bridge/index.html, ../v60_photo_coach/index.html,
      ../v60_fundraising_poster/index.html) with 0 external, root-absolute, query, or fragment links.
   3. C-DEM-1 75/5 intact baseline (MP4_HOLD_PENDING_KOKORO 1->1, HOLD_KOKORO_WEIGHTS_MISSING 0->0
-     in portal index.html and MANIFEST.json; 75/5 across pre-v5.9 baseline).
+     in portal index.html and MANIFEST.json; 75/5 across pre-v5.9 baseline with explicit path check).
   4. 40/40 immutable v6.0 staged files byte-identical to a9c59be52cbd, docs/V60_ROUTES_WIRE_STAGING.md
      byte-identical to 30dffe11da8c, and v58/v59/v52/site-root byte-locked.
-  5. Bottom-up DAG re-pin consistency across Layers 2, 3, 4 and exact PR1 commit scope (including
-     tests/test_v60_routes_wire.py M with only the 2 portal pin lines in LIVE_UNTOUCHED_PINS).
+  5. Bottom-up DAG re-pin consistency across Layers 2, 3, 4, bounded PR1 commit scope
+     (30dffe11da8c..bfcd0d131a29, including exact 2-line tests/test_v60_routes_wire.py diff), and
+     post-PR1 immutability guards across bfcd0d131a29..HEAD.
   6. 0/20,588 streaming train.csv leak scan (raw + casefold + NFKC, no IDs printed), AST(3,9) and
-     stdlib-only check, strict hygiene, and Section 0 merge-hold doc notes.
+     stdlib-only check, strict hygiene, Section 0 merge == publish doc notes, and Delta1Tests.
 """
 
 import ast
@@ -31,6 +32,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import unicodedata
 import unittest
 
@@ -46,6 +49,7 @@ LOCAL_TRAIN_CSV = os.path.join(COMP, "data", "raw", "train.csv")
 BASE_MAIN = "21b4e6ca3415007892d724f8b22401731b91f9c5"
 WIRE_COMMIT = "a9c59be52cbdbeec66ace0df3652ee7d6083df74"
 PARENT_COMMIT = "30dffe11da8c1599befb56423e5ebe0c2bb7ede8"
+PR1_COMMIT = "bfcd0d131a29357c7add8317fbf2ca5dc084e2f4"
 
 PRE_PORTAL_HTML = (4173, "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc")
 PRE_PORTAL_MANIFEST = (425, "f454b90d1174f414edc8d594434eb0387f706a0fa329f7aefef60af94f8f74f8")
@@ -178,6 +182,43 @@ PR1_DOCS = (
     "docs/v56_pages_release_reconcile.md",
 )
 
+PR1_MUTABLE_META = frozenset(("tests/test_v60_pr1_portal_wire.py",) + PR1_DOCS)
+
+POST_PR1_LOCKED_FILES = frozenset(
+    (
+        "web/v56_portal/index.html",
+        "web/v56_portal/MANIFEST.json",
+        "web/v56_portal/app.css",
+        "scripts/v56_photo_enhancer.py",
+        "scripts/v56_pages_preflight.py",
+        "scripts/v56_pages_release_reconcile.py",
+        "docs/V60_ROUTES_WIRE_STAGING.md",
+        "web/index.html",
+    )
+    + IMMUTABLE_V60_PATHS
+)
+
+POST_PR1_LOCKED_PREFIXES = (
+    "web/v56_portal/",
+    "web/v52/",
+    "web/v58_",
+    "web/v59_",
+)
+
+CORE_TEST_CLASSES = (
+    "PostPr1PortalBytesTests",
+    "LinkAndHtmlInvariantTests",
+    "Cdem1AndImmutabilityTests",
+    "PrivacyHygieneAndDocTests",
+)
+
+ROUTES_WIRE_CORE_CLASSES = (
+    "VendoredPack949Tests",
+    "DeterministicRebuildTests",
+    "Cdem1AndStagingDocTests",
+    "IsolationLeakAndHygieneTests",
+)
+
 POST_BASELINE_ADDED = frozenset((
     "docs/JUDGE_60S_WALKTHROUGH_V59.md",
     "docs/KAGGLE_WRITEUP_V59_FINAL.md",
@@ -203,8 +244,8 @@ TRAIN_CSV_SHA256 = "589f0edc5cac690b64e123528025f7a5a571ffa096f620260187917b1c7c
 TRAIN_ID_TOTAL = 20588
 VOID_TAGS = frozenset(("meta", "link", "br", "hr", "img", "input"))
 ALLOWED_IMPORTS = frozenset((
-    "ast", "csv", "hashlib", "html", "io", "json", "os", "re", "shutil", "subprocess",
-    "unicodedata", "unittest",
+    "ast", "csv", "hashlib", "html", "io", "json", "os", "re", "shutil", "subprocess", "sys",
+    "tempfile", "unicodedata", "unittest",
 ))
 
 
@@ -241,6 +282,18 @@ def _git(*args):
         stderr=subprocess.PIPE,
         check=False,
     )
+
+
+def _resolve_pr1_commit():
+    anc = _git("merge-base", "--is-ancestor", PR1_COMMIT, "HEAD")
+    if anc is not None and anc.returncode == 0:
+        return PR1_COMMIT
+    rev = _git("rev-list", "--ancestry-path", "--reverse", PARENT_COMMIT + "..HEAD")
+    if rev is not None and rev.returncode == 0:
+        lines = [ln.strip() for ln in rev.stdout.decode("utf-8").splitlines() if ln.strip()]
+        if lines:
+            return lines[0]
+    return "HEAD"
 
 
 def _find_train_csv():
@@ -430,7 +483,12 @@ class Cdem1AndImmutabilityTests(unittest.TestCase):
             rel = line[len(prefix):]
             if rel in POST_BASELINE_ADDED:
                 continue
-            data = _read_bytes(os.path.join(COMP, *rel.split("/")))
+            path = os.path.join(COMP, *rel.split("/"))
+            self.assertTrue(
+                os.path.isfile(path),
+                "missing base-main file for C-DEM-1 75/5 baseline: " + rel,
+            )
+            data = _read_bytes(path)
             mp4_n += data.count(b"MP4_HOLD_PENDING_KOKORO")
             wt_n += data.count(b"HOLD_KOKORO_WEIGHTS_MISSING")
         self.assertEqual((mp4_n, wt_n), (75, 5))
@@ -487,8 +545,13 @@ class Cdem1AndImmutabilityTests(unittest.TestCase):
                 rel = path[len(prefix):]
                 seen[rel] = "A" if code in ("??", "A ", "AM") else "M"
             self.assertEqual(seen, PR1_SCOPE)
+            rw_diff = _git(
+                "diff", "--no-renames", "-U0", PARENT_COMMIT, "--",
+                "tests/test_v60_routes_wire.py",
+            )
         else:
-            diff = _git("diff", "--no-renames", "--name-status", PARENT_COMMIT + "..HEAD")
+            pr1_sha = _resolve_pr1_commit()
+            diff = _git("diff", "--no-renames", "--name-status", PARENT_COMMIT + ".." + pr1_sha)
             self.assertEqual(diff.returncode, 0, diff.stderr)
             seen = {}
             for line in diff.stdout.decode("utf-8").splitlines():
@@ -497,10 +560,33 @@ class Cdem1AndImmutabilityTests(unittest.TestCase):
                 seen[path[len(prefix):]] = status
             self.assertEqual(seen, PR1_SCOPE)
 
-        # Confirm tests/test_v60_routes_wire.py modified ONLY the 2 portal pin lines in LIVE_UNTOUCHED_PINS.
-        rw_diff = _git(
-            "diff", "--no-renames", "-U0", PARENT_COMMIT, "--", "tests/test_v60_routes_wire.py"
-        )
+            # Inspect PR1_COMMIT..HEAD: forbid post-PR1 changes to portal, v56 scripts, locked
+            # legacy routes, staging doc, or any of the 40 immutable v6.0 files.
+            post = _git("diff", "--no-renames", "--name-status", pr1_sha + "..HEAD")
+            self.assertEqual(post.returncode, 0, post.stderr)
+            for line in post.stdout.decode("utf-8").splitlines():
+                status, path = line.split("\t", 1)
+                if not path.startswith(prefix):
+                    continue
+                rel = path[len(prefix):]
+                self.assertNotIn(
+                    rel, POST_PR1_LOCKED_FILES,
+                    "locked file modified or deleted after PR1_COMMIT: " + line,
+                )
+                for locked_pfx in POST_PR1_LOCKED_PREFIXES:
+                    self.assertFalse(
+                        rel.startswith(locked_pfx),
+                        "locked tree touched after PR1_COMMIT: " + line,
+                    )
+                if rel in PR1_MUTABLE_META:
+                    self.assertEqual(status, "M", line)
+
+            rw_diff = _git(
+                "diff", "--no-renames", "-U0", PARENT_COMMIT + ".." + pr1_sha, "--",
+                "tests/test_v60_routes_wire.py",
+            )
+
+        # Confirm tests/test_v60_routes_wire.py modified ONLY the 2 portal pin lines in PR1.
         self.assertEqual(rw_diff.returncode, 0, rw_diff.stderr)
         removed = []
         added = []
@@ -601,10 +687,18 @@ class PrivacyHygieneAndDocTests(unittest.TestCase):
                 tree = ast.parse(text, filename=rel, feature_version=(3, 9))
                 self.assertIsInstance(tree, ast.Module)
 
-        # Every added/modified line introduced by PR1 (against PARENT_COMMIT) must be <= 119 chars.
+        # Every added/modified line introduced by PR1 (PARENT_COMMIT..PR1_COMMIT) must be <= 119
+        # chars; post-PR1 diff-hygiene is scoped strictly to PR1_MUTABLE_META.
         chk = _git("cat-file", "-e", PARENT_COMMIT + "^{commit}")
         if chk is not None and chk.returncode == 0:
-            diff_res = _git("diff", "--no-renames", "-U0", PARENT_COMMIT, "--", ".")
+            head_sha = _git("rev-parse", "HEAD").stdout.decode("utf-8").strip()
+            if head_sha == PARENT_COMMIT:
+                diff_res = _git("diff", "--no-renames", "-U0", PARENT_COMMIT, "--", ".")
+            else:
+                pr1_sha = _resolve_pr1_commit()
+                diff_res = _git(
+                    "diff", "--no-renames", "-U0", PARENT_COMMIT + ".." + pr1_sha, "--", "."
+                )
             self.assertEqual(diff_res.returncode, 0, diff_res.stderr)
             cur = ""
             for line in diff_res.stdout.decode("ascii").splitlines():
@@ -613,6 +707,21 @@ class PrivacyHygieneAndDocTests(unittest.TestCase):
                 elif line.startswith("+") and not line.startswith("+++"):
                     body = line[1:]
                     self.assertLessEqual(len(body), 119, "%s diff line len=%d" % (cur, len(body)))
+            if head_sha != PARENT_COMMIT:
+                meta_diff = _git(
+                    "diff", "--no-renames", "-U0", pr1_sha + "..HEAD", "--",
+                    *sorted(PR1_MUTABLE_META),
+                )
+                self.assertEqual(meta_diff.returncode, 0, meta_diff.stderr)
+                cur = ""
+                for line in meta_diff.stdout.decode("ascii").splitlines():
+                    if line.startswith("+++ b/"):
+                        cur = line[6:]
+                    elif line.startswith("+") and not line.startswith("+++"):
+                        body = line[1:]
+                        self.assertLessEqual(
+                            len(body), 119, "%s diff line len=%d" % (cur, len(body))
+                        )
 
         own_tree = ast.parse(
             _read_bytes(THIS_PATH).decode("ascii"), filename=THIS_PATH, feature_version=(3, 9)
@@ -636,9 +745,281 @@ class PrivacyHygieneAndDocTests(unittest.TestCase):
                 "1580877503fd",
                 "Merge hold",
                 "Section 0",
+                "merge == publish",
+                ".github/workflows/pages.yml",
+                "publishes all of",
+                "web/",
                 "Item 968",
             ):
                 self.assertIn(needle, text, (rel, needle))
+
+
+def _sandbox_git_env():
+    env = dict(os.environ)
+    email = "72773552+luohu-arch" + chr(64) + "users.noreply.github.com"
+    env["GIT_AUTHOR_NAME"] = "luohu-arch"
+    env["GIT_AUTHOR_EMAIL"] = email
+    env["GIT_COMMITTER_NAME"] = "luohu-arch"
+    env["GIT_COMMITTER_EMAIL"] = email
+    return env
+
+
+def _sb_git(cwd, *args):
+    git = shutil.which("git")
+    res = subprocess.run(
+        [git, "-C", cwd, "--no-optional-locks"] + list(args),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_sandbox_git_env(),
+        check=False,
+    )
+    if res.returncode != 0:
+        raise AssertionError(
+            "sandbox git failed %s: %s" % (args, res.stderr.decode("utf-8", "replace"))
+        )
+    return res.stdout.decode("utf-8", "replace").strip()
+
+
+class Delta1Tests(unittest.TestCase):
+    def _cleanup_sandbox(cls):
+        if cls._tmp is not None:
+            tmp_path = cls._tmp.name
+            cls._tmp.cleanup()
+            cls._tmp = None
+            if os.path.exists(tmp_path):
+                raise AssertionError("sandbox tempdir remained: " + tmp_path)
+
+    def _setup_sandbox(cls):
+        cls._tmp = None
+        cls._skip_reason = None
+        top_res = _git("rev-parse", "--show-toplevel")
+        if top_res is None or top_res.returncode != 0:
+            cls._skip_reason = "not a git checkout"
+            return
+        anc = _git("merge-base", "--is-ancestor", PR1_COMMIT, "HEAD")
+        if anc is None or anc.returncode != 0:
+            cls._skip_reason = "PR1_COMMIT not ancestor of HEAD"
+            return
+        top_dir = top_res.stdout.decode("utf-8").strip()
+        head_sha = _git("rev-parse", "HEAD").stdout.decode("utf-8").strip()
+
+        cls._tmp = tempfile.TemporaryDirectory(prefix="i998_d1_sb_")
+        cls.addClassCleanup(cls._cleanup_sandbox)
+        cls._sb_main = os.path.join(cls._tmp.name, "main")
+        cls._sb_wt = os.path.join(cls._tmp.name, "wt")
+        git = shutil.which("git")
+        clone_res = subprocess.run(
+            [git, "--no-optional-locks", "clone", "--no-hardlinks", "--no-checkout",
+             top_dir, cls._sb_main],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if clone_res.returncode != 0:
+            raise AssertionError(clone_res.stderr.decode("utf-8", "replace"))
+        _sb_git(cls._sb_main, "remote", "remove", "origin")
+        _sb_git(cls._sb_main, "checkout", "-q", "-B", "main", BASE_MAIN)
+        _sb_git(cls._sb_main, "branch", "-f", "feat_d1", head_sha)
+
+        cls._has_train_csv = False
+        train_src = _find_train_csv()
+        if train_src is not None:
+            train_dst = os.path.join(
+                cls._sb_main, "competitions", "petfinder-ai-fur-good",
+                "data", "raw", "train.csv",
+            )
+            os.makedirs(os.path.dirname(train_dst), exist_ok=True)
+            shutil.copyfile(train_src, train_dst)
+            cls._has_train_csv = True
+
+        _sb_git(cls._sb_main, "worktree", "add", cls._sb_wt, "feat_d1")
+        cls._wt_comp = os.path.join(cls._sb_wt, "competitions", "petfinder-ai-fur-good")
+        cls._main_comp = os.path.join(cls._sb_main, "competitions", "petfinder-ai-fur-good")
+
+        # Sync working-tree D1 test/doc edits into sandbox if run prior to committing.
+        changed = False
+        for rel in sorted(PR1_MUTABLE_META):
+            src_path = os.path.join(COMP, *rel.split("/"))
+            dst_path = os.path.join(cls._wt_comp, *rel.split("/"))
+            src_bytes = _read_bytes(src_path)
+            if _read_bytes(dst_path) != src_bytes:
+                with open(dst_path, "wb") as fh:
+                    fh.write(src_bytes)
+                _sb_git(cls._sb_wt, "add", "competitions/petfinder-ai-fur-good/" + rel)
+                changed = True
+        if changed:
+            _sb_git(cls._sb_wt, "-c", "commit.gpgsign=false", "commit", "-m", "d1 sandbox sync")
+        cls._feat_sha = _sb_git(cls._sb_wt, "rev-parse", "HEAD")
+
+    _cleanup_sandbox = classmethod(_cleanup_sandbox)
+    setUpClass = classmethod(_setup_sandbox)
+
+    def _reset_sandbox(self):
+        if self._tmp is None:
+            return
+        _sb_git(self._sb_main, "reset", "--hard", BASE_MAIN)
+        _sb_git(self._sb_main, "clean", "-fd")
+        _sb_git(self._sb_wt, "reset", "--hard", self._feat_sha)
+        _sb_git(self._sb_wt, "clean", "-fd")
+
+    def _run_suite(self, comp_dir, script_rel, targets):
+        script = os.path.join(comp_dir, *script_rel.split("/"))
+        args = [sys.executable, "-I", "-B", "-W", "error", script] + list(targets)
+        res = subprocess.run(
+            args,
+            cwd=comp_dir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        return res.returncode, res.stderr.decode("utf-8", "replace")
+
+    def test_delta1_pr4_additive_commit_passes_pr1_and_routes_wire(self):
+        if self._skip_reason:
+            self.skipTest(self._skip_reason)
+        self.addCleanup(self._reset_sandbox)
+        pr4_doc = os.path.join(self._wt_comp, "docs", "KAGGLE_WRITEUP_V60_FINAL.md")
+        pr4_tst = os.path.join(self._wt_comp, "tests", "test_v60_wire.py")
+        long_note = "# Dummy additive PR4 writeup " + ("x" * 105) + "\n"
+        with open(pr4_doc, "wb") as fh:
+            fh.write(long_note.encode("ascii"))
+        with open(pr4_tst, "wb") as fh:
+            fh.write(
+                b'"""Dummy additive PR4 wire test."""\nimport unittest\n\n\n'
+                b"class DummyPr4Test(unittest.TestCase):\n"
+                b"    def test_ok(self):\n"
+                b"        self.assertTrue(True)\n"
+            )
+        _sb_git(
+            self._sb_wt, "add",
+            "competitions/petfinder-ai-fur-good/docs/KAGGLE_WRITEUP_V60_FINAL.md",
+            "competitions/petfinder-ai-fur-good/tests/test_v60_wire.py",
+        )
+        _sb_git(self._sb_wt, "-c", "commit.gpgsign=false", "commit", "-m", "sim pr4 additive")
+
+        rc1, err1 = self._run_suite(
+            self._wt_comp, "tests/test_v60_pr1_portal_wire.py", CORE_TEST_CLASSES
+        )
+        self.assertEqual(rc1, 0, err1)
+        self.assertNotIn("ResourceWarning", err1)
+        self.assertIn("Ran 12 tests", err1)
+        if self._has_train_csv:
+            self.assertIn("\nOK\n", err1)
+            self.assertNotIn("skipped", err1)
+
+        rc2, err2 = self._run_suite(
+            self._wt_comp, "tests/test_v60_routes_wire.py", ROUTES_WIRE_CORE_CLASSES
+        )
+        self.assertEqual(rc2, 0, err2)
+        self.assertNotIn("ResourceWarning", err2)
+        self.assertIn("Ran 13 tests", err2)
+        if self._has_train_csv:
+            self.assertIn("\nOK\n", err2)
+            self.assertNotIn("skipped", err2)
+
+        # Also prove a later comment edit to tests/test_v60_routes_wire.py keeps PR1 green.
+        rw_path = os.path.join(self._wt_comp, "tests", "test_v60_routes_wire.py")
+        with open(rw_path, "ab") as fh:
+            fh.write(b"# post-pr1 routes wire comment\n")
+        _sb_git(
+            self._sb_wt, "add",
+            "competitions/petfinder-ai-fur-good/tests/test_v60_routes_wire.py",
+        )
+        _sb_git(self._sb_wt, "-c", "commit.gpgsign=false", "commit", "-m", "sim rw comment")
+        rc3, err3 = self._run_suite(
+            self._wt_comp,
+            "tests/test_v60_pr1_portal_wire.py",
+            ["Cdem1AndImmutabilityTests.test_pr1_commit_scope_and_routes_wire_2line_diff"],
+        )
+        self.assertEqual(rc3, 0, err3)
+
+    def test_delta1_ff_merge_head_equals_main_passes(self):
+        if self._skip_reason:
+            self.skipTest(self._skip_reason)
+        self.addCleanup(self._reset_sandbox)
+        _sb_git(self._sb_main, "merge", "--ff-only", "feat_d1")
+        self.assertEqual(_sb_git(self._sb_main, "rev-parse", "main"), self._feat_sha)
+        self.assertEqual(_sb_git(self._sb_main, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+        rc1, err1 = self._run_suite(
+            self._main_comp, "tests/test_v60_pr1_portal_wire.py", CORE_TEST_CLASSES
+        )
+        self.assertEqual(rc1, 0, err1)
+        self.assertNotIn("ResourceWarning", err1)
+        self.assertIn("Ran 12 tests", err1)
+        if self._has_train_csv:
+            self.assertIn("\nOK\n", err1)
+            self.assertNotIn("skipped", err1)
+
+        rc2, err2 = self._run_suite(
+            self._main_comp, "tests/test_v60_routes_wire.py", ROUTES_WIRE_CORE_CLASSES
+        )
+        self.assertEqual(rc2, 0, err2)
+        self.assertNotIn("ResourceWarning", err2)
+        self.assertIn("Ran 13 tests", err2)
+
+    def test_delta1_post_pr1_tamper_portal_or_immutable_fails_red(self):
+        if self._skip_reason:
+            self.skipTest(self._skip_reason)
+        self.addCleanup(self._reset_sandbox)
+        target = ["Cdem1AndImmutabilityTests.test_pr1_commit_scope_and_routes_wire_2line_diff"]
+
+        # 1. Post-PR1 commit modifying portal index.html must fail red.
+        idx_rel = "web/v56_portal/index.html"
+        with open(os.path.join(self._wt_comp, *idx_rel.split("/")), "ab") as fh:
+            fh.write(b"<!-- tamper -->\n")
+        _sb_git(self._sb_wt, "add", "competitions/petfinder-ai-fur-good/" + idx_rel)
+        _sb_git(self._sb_wt, "-c", "commit.gpgsign=false", "commit", "-m", "tamper portal")
+        rc1, err1 = self._run_suite(self._wt_comp, "tests/test_v60_pr1_portal_wire.py", target)
+        self.assertNotEqual(rc1, 0, err1)
+        self.assertIn("FAILED (failures=1)", err1)
+        self._reset_sandbox()
+
+        # 2. Post-PR1 commit modifying an immutable v6.0 file must fail red.
+        imm_rel = "web/v60_photo_coach/coach.css"
+        with open(os.path.join(self._wt_comp, *imm_rel.split("/")), "ab") as fh:
+            fh.write(b"/* tamper */\n")
+        _sb_git(self._sb_wt, "add", "competitions/petfinder-ai-fur-good/" + imm_rel)
+        _sb_git(self._sb_wt, "-c", "commit.gpgsign=false", "commit", "-m", "tamper immutable")
+        rc2, err2 = self._run_suite(self._wt_comp, "tests/test_v60_pr1_portal_wire.py", target)
+        self.assertNotEqual(rc2, 0, err2)
+        self.assertIn("FAILED (failures=1)", err2)
+        self._reset_sandbox()
+
+        # 3. Post-PR1 commit deleting a locked v56 script must fail red.
+        scr_rel = "scripts/v56_photo_enhancer.py"
+        _sb_git(self._sb_wt, "rm", "competitions/petfinder-ai-fur-good/" + scr_rel)
+        _sb_git(self._sb_wt, "-c", "commit.gpgsign=false", "commit", "-m", "tamper script rm")
+        rc3, err3 = self._run_suite(self._wt_comp, "tests/test_v60_pr1_portal_wire.py", target)
+        self.assertNotEqual(rc3, 0, err3)
+        self.assertIn("FAILED (failures=1)", err3)
+
+    def test_delta1_n3_missing_base_main_path_asserts_cleanly(self):
+        if self._skip_reason:
+            self.skipTest(self._skip_reason)
+        self.addCleanup(self._reset_sandbox)
+        victim_rel = "docs/v56_share_studio.md"
+        os.remove(os.path.join(self._wt_comp, *victim_rel.split("/")))
+        rc, err = self._run_suite(
+            self._wt_comp,
+            "tests/test_v60_pr1_portal_wire.py",
+            ["Cdem1AndImmutabilityTests.test_cdem1_portal_counts_and_75_5_baseline"],
+        )
+        self.assertNotEqual(rc, 0, err)
+        self.assertIn("FAILED (failures=1)", err)
+        self.assertNotIn("FileNotFoundError", err)
+        self.assertNotIn("errors=", err)
+        self.assertIn("missing base-main file for C-DEM-1 75/5 baseline: " + victim_rel, err)
+
+    def test_delta1_n2_merge_equals_publish_clause_in_docs(self):
+        for rel in PR1_DOCS:
+            raw = _read_bytes(os.path.join(COMP, *rel.split("/")))
+            text = raw.decode("ascii")
+            self.assertIn("merge == publish", text, rel)
+            self.assertIn(".github/workflows/pages.yml", text, rel)
+            self.assertIn("publishes all of `web/`", text, rel)
+            self.assertEqual(raw.count(b"MP4_HOLD_PENDING_KOKORO"), 1, rel)
+            self.assertEqual(raw.count(b"HOLD_KOKORO_WEIGHTS_MISSING"), 0, rel)
 
 
 if __name__ == "__main__":
