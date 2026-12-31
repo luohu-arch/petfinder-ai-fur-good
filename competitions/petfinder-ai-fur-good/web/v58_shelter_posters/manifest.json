@@ -1,0 +1,291 @@
+{
+  "files": [
+    {
+      "bytes": 4574,
+      "name": "SYN-MY-0001_en_whatsapp.svg",
+      "sha256": "516641743397a9f9370ce778b6e59e9c3ee1b9a504693fcd31edb646083c89da"
+    },
+    {
+      "bytes": 5423,
+      "name": "SYN-MY-0001_en_whatsapp.html",
+      "sha256": "b1ee324066c51fd099b2f044ef7d883c3400ea2fd877ebaad5fc48382f1d4925"
+    },
+    {
+      "bytes": 4630,
+      "name": "SYN-MY-0001_en_instagram.svg",
+      "sha256": "4cd5031fe87b3288ea466afb5d66cc0bcaba972f30688aa29f89d57c972a7270"
+    },
+    {
+      "bytes": 5480,
+      "name": "SYN-MY-0001_en_instagram.html",
+      "sha256": "7f309aca3c9825b1f7933eb044e217a5a6f331d5ad1df0eb6c9addedf5fef841"
+    },
+    {
+      "bytes": 4665,
+      "name": "SYN-MY-0001_en_xiaohongshu.svg",
+      "sha256": "5f5ccf2b14ef4b17dcb87c38f1b24dd54b532037286d60b15b18b6ca476f3ccc"
+    },
+    {
+      "bytes": 5517,
+      "name": "SYN-MY-0001_en_xiaohongshu.html",
+      "sha256": "e8c4bc73f23ba681f2cc24e60e146fda23c83736689b9fcdd4a17d2bb92a7775"
+    },
+    {
+      "bytes": 4610,
+      "name": "SYN-MY-0001_bm_whatsapp.svg",
+      "sha256": "3155a2853ddd7e05f71f74e6bc3444290e20b1db1d89a1ede50f93695ab8b4f2"
+    },
+    {
+      "bytes": 5481,
+      "name": "SYN-MY-0001_bm_whatsapp.html",
+      "sha256": "ad1a5aa042390b79225ba394420177e9bee350b5d340e27b733bb0cd243b9cd9"
+    },
+    {
+      "bytes": 4666,
+      "name": "SYN-MY-0001_bm_instagram.svg",
+      "sha256": "79d30b4cc6960cce9273c5ed00fcd60de3818253ceb76a0229da465c6fa837f6"
+    },
+    {
+      "bytes": 5538,
+      "name": "SYN-MY-0001_bm_instagram.html",
+      "sha256": "37a150e12788b258bec4e58c5ecee156027a377449ca32f0f314094a1bdcae71"
+    },
+    {
+      "bytes": 4701,
+      "name": "SYN-MY-0001_bm_xiaohongshu.svg",
+      "sha256": "4c27e4d4b0779603da9d10abc6feb4602729923e3da6ec84a195bb1d1637de9e"
+    },
+    {
+      "bytes": 5575,
+      "name": "SYN-MY-0001_bm_xiaohongshu.html",
+      "sha256": "379455ec6992fe2e6df2de7377543c7d3ae1bb63136b90bc2a7c7bbc78ec920a"
+    },
+    {
+      "bytes": 4621,
+      "name": "SYN-MY-0001_zh_whatsapp.svg",
+      "sha256": "d64cbb0eb2d08c6d8737f1dfff7f035ba1f38324aa996dcea968ecb1b33cb833"
+    },
+    {
+      "bytes": 5507,
+      "name": "SYN-MY-0001_zh_whatsapp.html",
+      "sha256": "aaae5fd367c6f1b718bc9352080afc0a709c59c0dcbcc854501a9c61f1652eaf"
+    },
+    {
+      "bytes": 4677,
+      "name": "SYN-MY-0001_zh_instagram.svg",
+      "sha256": "b583200022dff17d65b9610dfa24848905779e27f221f7353ddc790e0bd3662e"
+    },
+    {
+      "bytes": 5564,
+      "name": "SYN-MY-0001_zh_instagram.html",
+      "sha256": "1198b2e677ace2b580daee18d1cc6681f686e0753c67630ad715cf27ea436331"
+    },
+    {
+      "bytes": 4712,
+      "name": "SYN-MY-0001_zh_xiaohongshu.svg",
+      "sha256": "46114d03947aa8ec75d491f3b462552cb92153d6e9c5c1791383c98b19753d39"
+    },
+    {
+      "bytes": 5601,
+      "name": "SYN-MY-0001_zh_xiaohongshu.html",
+      "sha256": "cbc4d6a2dfa8155551b5cd0921c0b95ec72de96dbbc8e1d702f2c3ebad50e6e8"
+    },
+    {
+      "bytes": 5172,
+      "name": "SYN-MY-0002_en_whatsapp.svg",
+      "sha256": "e3963d4837be7c506940bae2f489f8df7d1aa58a79ba5162bd3fb898ebfb130e"
+    },
+    {
+      "bytes": 6034,
+      "name": "SYN-MY-0002_en_whatsapp.html",
+      "sha256": "277a58b0b71809ecfbf75fdb719f7ccb7365286ce0422b2814e131ed72ea617b"
+    },
+    {
+      "bytes": 5240,
+      "name": "SYN-MY-0002_en_instagram.svg",
+      "sha256": "b9ec9535803a744df3b915e99ede27d4414a4325265dbd4d3c7bb72efc95acd7"
+    },
+    {
+      "bytes": 6103,
+      "name": "SYN-MY-0002_en_instagram.html",
+      "sha256": "5ae4f13eca2d87514b09a1476d1e500e00f35a0f53b627d1411408810e7903b5"
+    },
+    {
+      "bytes": 5282,
+      "name": "SYN-MY-0002_en_xiaohongshu.svg",
+      "sha256": "ddb5c4c78726e9f487403355fd9a730cf60c735a2087b62395e9f2248c5a78be"
+    },
+    {
+      "bytes": 6147,
+      "name": "SYN-MY-0002_en_xiaohongshu.html",
+      "sha256": "463b692130a2a7897a708b94aafac43889212488e1db89dfd139ff7e5f881cba"
+    },
+    {
+      "bytes": 5204,
+      "name": "SYN-MY-0002_bm_whatsapp.svg",
+      "sha256": "04400f284382ac37083b27dc9c2b882120b5ce1bf10ee720648fd67331a0d764"
+    },
+    {
+      "bytes": 6086,
+      "name": "SYN-MY-0002_bm_whatsapp.html",
+      "sha256": "53dab713d5dd9fd04a16479692e19725bcaeb0982a07589aa2704f4a6ec56498"
+    },
+    {
+      "bytes": 5272,
+      "name": "SYN-MY-0002_bm_instagram.svg",
+      "sha256": "bbaf689531b0a622f7152f24bc4083d9c847c92df3497fec0832b16d48bd45d9"
+    },
+    {
+      "bytes": 6155,
+      "name": "SYN-MY-0002_bm_instagram.html",
+      "sha256": "e8c92eca74763556a4be9d1a313a28ca192a87a498239b248cb643bc4d2b5e94"
+    },
+    {
+      "bytes": 5314,
+      "name": "SYN-MY-0002_bm_xiaohongshu.svg",
+      "sha256": "ac98d4975c0ce67b1eccf4ac2d00d00d71f09e480e48608e4eb570eff4ca842d"
+    },
+    {
+      "bytes": 6199,
+      "name": "SYN-MY-0002_bm_xiaohongshu.html",
+      "sha256": "af1c77ff602ce8b4bfba0562b51f422f90582e61f6db888aefaf247c21ad1c26"
+    },
+    {
+      "bytes": 5204,
+      "name": "SYN-MY-0002_zh_whatsapp.svg",
+      "sha256": "87e3ab969d1c475d4c81f9f138ce66f9ab4d5c674a614e22adb15c76477e0b16"
+    },
+    {
+      "bytes": 6094,
+      "name": "SYN-MY-0002_zh_whatsapp.html",
+      "sha256": "31f43e5bbedfa949b699aa14594ded039aae3206a45e5868682733bdd38b4237"
+    },
+    {
+      "bytes": 5272,
+      "name": "SYN-MY-0002_zh_instagram.svg",
+      "sha256": "1f79882b804657f5d6627ae9c82ea8598ac8a72ec07e267b3e9e225c9b1bb4e7"
+    },
+    {
+      "bytes": 6163,
+      "name": "SYN-MY-0002_zh_instagram.html",
+      "sha256": "04be036f715c3b49020d2ff913c65b536752d0b61bf6a8fd571c89b0e1eff0e6"
+    },
+    {
+      "bytes": 5314,
+      "name": "SYN-MY-0002_zh_xiaohongshu.svg",
+      "sha256": "2e12f78aafa7d14085b79fa1b514ebf18a70b9e6a8c77b009403402b70c97751"
+    },
+    {
+      "bytes": 6207,
+      "name": "SYN-MY-0002_zh_xiaohongshu.html",
+      "sha256": "4701c0906f33575eb8deacc06b30565b7a617e46d86e3e1c02bf30a0d6023f88"
+    },
+    {
+      "bytes": 4959,
+      "name": "SYN-MY-0003_en_whatsapp.svg",
+      "sha256": "4887e2c711a784a8823fea45d301a81eec5e23b6dd634bb5c1a9e3f6e675cc44"
+    },
+    {
+      "bytes": 5815,
+      "name": "SYN-MY-0003_en_whatsapp.html",
+      "sha256": "0861d2275b6c95ffcf70782a49b8d0183fb0247f1340a1626161da621180b0b7"
+    },
+    {
+      "bytes": 5023,
+      "name": "SYN-MY-0003_en_instagram.svg",
+      "sha256": "81db53da421f84e8f80a8660961f508c95a6110aba3e4968c2ee543ae39a4a9e"
+    },
+    {
+      "bytes": 5880,
+      "name": "SYN-MY-0003_en_instagram.html",
+      "sha256": "e281d732d876ae5a63474cefacabc3bcb3362a8c71b22a35d5fcb179491931ef"
+    },
+    {
+      "bytes": 5067,
+      "name": "SYN-MY-0003_en_xiaohongshu.svg",
+      "sha256": "db03b8dcf2a71bc2ebbbcb161c35b192bd98ec8abf8e0feb2a7e8187b7b5f401"
+    },
+    {
+      "bytes": 5926,
+      "name": "SYN-MY-0003_en_xiaohongshu.html",
+      "sha256": "19788a9aba61ac6e280f5b24b45e483676d1c952e8de4652788170f20d7fc478"
+    },
+    {
+      "bytes": 5001,
+      "name": "SYN-MY-0003_bm_whatsapp.svg",
+      "sha256": "989f3efbf2986d832450b269ad72fe180e2c842be5267fc55377e54f4120269b"
+    },
+    {
+      "bytes": 5885,
+      "name": "SYN-MY-0003_bm_whatsapp.html",
+      "sha256": "547f4d389083005e91ec9cc7801294c01c7748f7eb055ac552d0cb3722e146d3"
+    },
+    {
+      "bytes": 5065,
+      "name": "SYN-MY-0003_bm_instagram.svg",
+      "sha256": "1e51b8c7c84f9047859dfbf4d7402dceca70061f26d2c89ccb03e4ccd2063207"
+    },
+    {
+      "bytes": 5950,
+      "name": "SYN-MY-0003_bm_instagram.html",
+      "sha256": "b040b205893eb11b34429a7e496b4768d88730f478c8a4171717d0ffca10b897"
+    },
+    {
+      "bytes": 5109,
+      "name": "SYN-MY-0003_bm_xiaohongshu.svg",
+      "sha256": "c87eafeffd780cff042c207331cd8f4c48662aec8fe9558db990d4f07c5001fe"
+    },
+    {
+      "bytes": 5996,
+      "name": "SYN-MY-0003_bm_xiaohongshu.html",
+      "sha256": "ffac9df2d95c4e4164ea3e051f2586f18379841661ed712718b9f31abbaeba4e"
+    },
+    {
+      "bytes": 5003,
+      "name": "SYN-MY-0003_zh_whatsapp.svg",
+      "sha256": "db76f0e7a4913ec530432b48e191a87b43c9e2cf21ee8fb63f6482e847dbce56"
+    },
+    {
+      "bytes": 5893,
+      "name": "SYN-MY-0003_zh_whatsapp.html",
+      "sha256": "d98161cfaaa4f1bd50b0e19f87b0e00869b599add2bcd45cdef4a71c624f5f1b"
+    },
+    {
+      "bytes": 5067,
+      "name": "SYN-MY-0003_zh_instagram.svg",
+      "sha256": "e8b484dce701e97f974359cf0a11999195dc4baf1de191dfa61639deb71c105c"
+    },
+    {
+      "bytes": 5958,
+      "name": "SYN-MY-0003_zh_instagram.html",
+      "sha256": "4efff36d15f7b7afc17090a189c41a3b15291817cc2d5b5569925400adaeb258"
+    },
+    {
+      "bytes": 5111,
+      "name": "SYN-MY-0003_zh_xiaohongshu.svg",
+      "sha256": "b7f8cd00255e7fe080b578f933dba3378403cb9b69bc88786196aef5ec5eab01"
+    },
+    {
+      "bytes": 6004,
+      "name": "SYN-MY-0003_zh_xiaohongshu.html",
+      "sha256": "be9e417d23b78d42498ca58be31b52fa87070fbfe4f2a8c2da620ca2b6bcb015"
+    }
+  ],
+  "formats": [
+    "whatsapp",
+    "instagram",
+    "xiaohongshu"
+  ],
+  "langs": [
+    "en",
+    "bm",
+    "zh"
+  ],
+  "profiles": [
+    "SYN-MY-0001",
+    "SYN-MY-0002",
+    "SYN-MY-0003"
+  ],
+  "schema": "pf58-poster-manifest-v1",
+  "synthetic_only": true
+}
