@@ -663,9 +663,10 @@ class Item801Tests(unittest.TestCase):
         self.assertEqual(findings, [])
         html = blobs["web/v56_portal/index.html"].decode("ascii")
         self.assertEqual(html.count('<a href="../v56_photo_enhancer/index.html">'), 1)
+        self.assertEqual(html.count('<a href="../v58_shelter_posters/index.html">'), 1)  # Item 863 (Item 860 panel)
         portal = dict((f[0], f[1:]) for f in M.DEPLOY_ROUTES[2][2])
-        self.assertEqual(portal["index.html"], (3191, M._sha(blobs["web/v56_portal/index.html"])))
-        self.assertEqual(portal["MANIFEST.json"][1][:12], "334fbdfeb768")
+        self.assertEqual(portal["index.html"], (3678, M._sha(blobs["web/v56_portal/index.html"])))
+        self.assertEqual(portal["MANIFEST.json"][1][:12], "4656cce53f16")
 
     def test_enhancer_pins_agree_with_layer3(self):
         frozen = _preflight_frozen()

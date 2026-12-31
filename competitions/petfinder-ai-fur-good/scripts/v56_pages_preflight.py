@@ -24,6 +24,8 @@ body, an exact-int CappedReader cap, parenthesised phones glued to a word, and a
 Item 801 Delta-1 (R0 I-1, I-2, N-1, N-3): the portal tree id carries each file's on-disk executable bit (100755 vs
 100644, as git and the layer-2 verifier do), an extra or unsafe entry in web/v56_portal clears portal_tree, and
 portal_tree_id / check_portal_tree check exact argument types (None or Refusal, never a built-in error).
+Item 863 (v5.8 re-pin): the portal also links ../v58_shelter_posters/index.html exactly once (existence-only
+target), and the layer-1 tree and layer-2 verifier pins follow the Item 860 portal (tree c0ab7dc089f4).
 
 Commands (exit 0 GO, 1 HOLD with a JSON report on stdout, 2 refused: stdout empty, one ASCII error line on stderr):
   verify           [--root <abs competition dir>] [--train-csv <abs file>]
@@ -79,7 +81,7 @@ FROZEN = {
     "web/v56_photo_enhancer/app.css": "0b730b57d3c4128c31214862ee8c1ae0ac656403489d18692ce81db86b8a1859",
     "web/v56_photo_enhancer/enhancer.js": "491f2a90c87dee271c70c6f9ec9b19df37d3e8632aa0a8233e322270082273f2",
     "web/v56_photo_enhancer/index.html": "3cd6d3935eeb2cd6065294ca498574218cec69648644c5e387e7f8f5210f5d21",
-    "scripts/v56_photo_enhancer.py": "b2b0abdb328cced08e82dc84c6257b12d22ec322da1649a0c0511b2ad744ae42",
+    "scripts/v56_photo_enhancer.py": "2b955db1552ce64d8e89588ba67186949f03d60fc491951e32b360f357d4ec2a",
 }
 FROZEN_SIZES = {"web/v56/MANIFEST.json": 823, "web/v56/model_v51.js": 249117,
                 "web/v56_share_studio/MANIFEST.json": 558, "web/v56_photo_enhancer/MANIFEST.json": 649}
@@ -97,7 +99,7 @@ SUB_STATUS = {"web/v56_share_studio": {"video_status": MP4_HOLD, "translation_st
 SITE_MANIFEST_DIRS = ("web/v56", "web/v56_share_studio", "web/v56_photo_enhancer")
 # Layer-1 portal tree as pinned by the layer-2 verifier (git tree object id of web/v56_portal, file modes included);
 # verify_tree enforces it on disk and holds with PORTAL_TREE on any drift.
-PORTAL_TREE = "bea98e1106a37be7a11bf5e38955a9206ec823b3"
+PORTAL_TREE = "c0ab7dc089f45ab5ce322deaed87d5d5eda3bd86"
 LAUNCH_CARD = "docs/v521_launch_card.md"
 DEMO_SHA12 = "8e29b8774057"
 DEMO_FACTS = ("v5.2.2", DEMO_SHA12, "172.5 s", "Kokoro-82M", LAUNCH_CARD)
@@ -106,7 +108,11 @@ LINKS = ("../v56/index.html", "../v56_share_studio/index.html", "../v56_photo_en
 EARLIER_LINKS = (("../", "web/index.html"), ("../v5/", "web/v5/index.html"),
                  ("../v51/", "web/v51/index.html"), ("../v52/", "web/v52/index.html"))
 EARLIER_HREFS = tuple(h for h, _ in EARLIER_LINKS)
-HREFS = ("app.css",) + LINKS + EARLIER_HREFS
+# v5.8 (Item 860 portal panel, re-pinned by Item 863): the shelter posters route -> its index page (existence
+# only; the route bytes stay locked by tests/test_v58_promote_readiness.py and tests/test_v58_impact_wire.py).
+V58_LINKS = (("../v58_shelter_posters/index.html", "web/v58_shelter_posters/index.html"),)
+V58_HREFS = tuple(h for h, _ in V58_LINKS)
+HREFS = ("app.css",) + LINKS + EARLIER_HREFS + V58_HREFS
 
 CAPS = {"index.html": 16384, "app.css": 8192, MANIFEST: 4096}
 OWN_CAP = 131072
@@ -567,7 +573,7 @@ def _scan_html(text):
             elif attr not in HTML_ATTRS:
                 add("HTML_ATTR", "<%s %s>" % (name, _safe(attr[:24])))
             elif attr == "href":
-                if (name, val) != ("link", "app.css") and (name != "a" or val not in LINKS + EARLIER_HREFS):
+                if (name, val) != ("link", "app.css") and (name != "a" or val not in LINKS + EARLIER_HREFS + V58_HREFS):
                     add("HTML_HREF", _safe(val[:60]))
                 if name == "a":
                     a_hrefs.append(val)
@@ -596,7 +602,7 @@ def _scan_html(text):
         out.append(_f("HTML_SYNTAX", "index.html", "too many tags"))
     if sheets != 1:
         out.append(_f("HTML_LINKS", "index.html", "stylesheet link must appear exactly once"))
-    for ln in LINKS + EARLIER_HREFS:
+    for ln in LINKS + EARLIER_HREFS + V58_HREFS:
         if a_hrefs.count(ln) != 1:
             out.append(_f("HTML_LINKS", "index.html", "%s must appear exactly once" % ln))
     low = text.replace(CSP_LINE, "", 1).lower()
@@ -823,7 +829,7 @@ def _norm_link(href):
 def verify_files(files, ids=None):
     """Pure check of a {relpath: bytes} map (portal, the three site directories, frozen and own paths) -> findings.
 
-    It never emits PORTAL_TREE: an in-memory map has no file modes, and the 82 simulate-matrix rows reseal the
+    It never emits PORTAL_TREE: an in-memory map has no file modes, and the 85 simulate-matrix rows reseal the
     portal on purpose, so their expected codes would all gain PORTAL_TREE. The layer-1 tree pin is enforced on
     disk by verify_tree (check_portal_tree with the real modes); report() on a verify_files result may therefore
     show GO next to portal_tree_matches_layer2_pin false, and only verify_tree output is a publish decision."""
@@ -902,6 +908,8 @@ def verify_files(files, ids=None):
                 out.append(_f("LINK_TARGET", "index.html", ln))
             if ln in EARLIER_HREFS and dict(EARLIER_LINKS)[ln] not in files:
                 out.append(_f("LINK_TARGET", "index.html", ln))
+            if ln in V58_HREFS and dict(V58_LINKS)[ln] not in files:
+                out.append(_f("LINK_TARGET", "index.html", ln))
     if ids is not None:
         for name, t in sorted(texts.items()):
             h = _id_hits(t, ids)
@@ -967,7 +975,7 @@ def report(findings, files, ids, portal_modes=None):
         "portal_files": dict((n, {"bytes": len(b), "sha256": sha256(b)}) for n, b in sorted(portal.items())),
         "portal_tree": tree, "portal_tree_matches_layer2_pin": tree == PORTAL_TREE,
         "frozen_pins": len(FROZEN), "model_slice": MODEL_SLICE[2][:12], "links": list(LINKS),
-        "earlier_links": list(EARLIER_HREFS),
+        "earlier_links": list(EARLIER_HREFS), "v58_links": list(V58_HREFS),
         "site_dirs": sorted(SITE_DIRS), "video_status": MP4_HOLD, "translation_status": NATIVE_REVIEW,
         "demo_reference": {"release": "v5.2.2", "mp4_sha12": DEMO_SHA12, "source": LAUNCH_CARD,
                            "link_in_repo": False},
@@ -1132,8 +1140,9 @@ def read_tree(root, modes=None):
     for rel in OWN:
         _read_member(root, rel, OWN_CAP, out, files)
     # The 4 EARLIER targets are read with O_NOFOLLOW | O_NONBLOCK as existence-only (regular file, nlink 1);
-    # their bytes stay locked by reconcile PRESERVE_ROUTES, so no new content pin is added here.
-    for _, rel in EARLIER_LINKS:
+    # their bytes stay locked by reconcile PRESERVE_ROUTES, so no new content pin is added here. Item 863: the
+    # v5.8 posters index is read the same way (its bytes are pinned by the v5.8 tests).
+    for _, rel in EARLIER_LINKS + V58_LINKS:
         _read_member(root, rel, FROZEN_CAP, out, files)
     if type(modes) is dict:
         for rel, executable in portal_modes.items():
@@ -1249,6 +1258,16 @@ def _html(old, new):
     return lambda fs: _reseal(_edit(fs, PORTAL + "/index.html", old, new))
 
 
+def _html_all(old, new):
+    """Like _html, but every occurrence is replaced (Item 863: the v5.8 panel repeats the NATIVE_REVIEW label)."""
+    def mut(fs):
+        out = _edit(fs, PORTAL + "/index.html", old, new)
+        while old.encode("ascii") in out[PORTAL + "/index.html"]:
+            out = _edit(out, PORTAL + "/index.html", old, new)
+        return _reseal(out)
+    return mut
+
+
 def _css(old, new):
     return lambda fs: _reseal(_edit(fs, PORTAL + "/app.css", old, new))
 
@@ -1284,6 +1303,7 @@ ANCHOR_LINK = "<a href=\"../v56_share_studio/index.html\">"
 ANCHOR_V56 = "<a href=\"../v56/index.html\">"
 ANCHOR_PE = "<a href=\"../v56_photo_enhancer/index.html\">"
 ANCHOR_V52 = "<a href=\"../v52/\">"
+ANCHOR_V58 = "<a href=\"../v58_shelter_posters/index.html\">"
 ANCHOR_SHEET = "<link rel=\"stylesheet\" href=\"app.css\">"
 
 
@@ -1336,7 +1356,7 @@ def scenarios():
         ("csp_removed", _html(CSP_LINE + "\n", ""), ["CSP"]),
         ("csp_duplicate", _html(CSP_LINE, CSP_LINE + "\n" + CSP_LINE), ["CSP", "URL"]),
         ("mp4_label_removed", _html("<code>" + MP4_HOLD + "</code>", "<code>MP4</code>"), ["HONESTY"]),
-        ("native_label_removed", _html("<code>" + NATIVE_REVIEW + "</code>", "<code>OK</code>"), ["HONESTY"]),
+        ("native_label_removed", _html_all("<code>" + NATIVE_REVIEW + "</code>", "<code>OK</code>"), ["HONESTY"]),
         ("tamper_video_ready", _html("there is no narrated", "the video is ready, no"), ["HONESTY"]),
         ("unbacked_demo_hash", _html(DEMO_SHA12, "8e29b8774058"), ["HONESTY"]),
         ("unbacked_code_hash", _html("<code>bf84f90a4bc8</code>", "<code>0123456789ab</code>"), ["HONESTY"]),
@@ -1401,6 +1421,11 @@ def scenarios():
         ("earlier_link_root_absolute", _html(ANCHOR_V52, "<a href=\"/v52/\">"),
          ["HTML_HREF", "HTML_LINKS"]),
         ("earlier_target_missing", _drop("web/v52/index.html"), ["LINK_TARGET"]),
+        # Item 863: the v5.8 shelter posters link (Item 860 panel).
+        ("v58_link_dropped", _html(ANCHOR_V58, "<a href=\"../v52/\">"), ["HTML_LINKS"]),
+        ("v58_link_root_absolute", _html(ANCHOR_V58, "<a href=\"/v58_shelter_posters/index.html\">"),
+         ["HTML_HREF", "HTML_LINKS"]),
+        ("v58_target_missing", _drop("web/v58_shelter_posters/index.html"), ["LINK_TARGET"]),
     ]
 
 

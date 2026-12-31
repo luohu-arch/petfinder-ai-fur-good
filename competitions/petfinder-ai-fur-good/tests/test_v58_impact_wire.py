@@ -8,6 +8,9 @@ strict XML/HTML escaping), the split-conformal urgency calibrator (deterministic
 coverage/width metrics), the staging Writeup addendum, 0 B diff on every live v5.7 file (pinned sha256 plus the
 git base 9e62176d74bf when git is available), both C-DEM-1 hold strings, and the 0/20,588 train-ID leak scan when
 the local train.csv exists. Temporary files go through tempfile (TMPDIR) and are removed by the tests.
+Item 863 re-pin: after the Item 860 promotion the 3 staging-only guards check the promoted v5.8 state instead:
+the judge portal (web/v56_portal index.html + MANIFEST.json) carries its Item 860 pins and links the route
+exactly once, and the git diff against the base is an exact path -> status map. Every other live pin is kept.
 """
 
 import csv
@@ -60,7 +63,8 @@ ITEM847 = {
     ("0.20", "naive"): (0.7542, 22.7587, "SYN-SH-06", 0.5667),
 }
 ITEM847_QUEUE = {"point_ranking": (0.6250, 0.5417), "conformal_upper_ranking": (0.6667, 0.5069)}
-# Live v5.7 files at main 9e62176d74bf (full sha256); every one must stay byte-identical.
+# Live v5.7 files at main 9e62176d74bf (full sha256); every one must stay byte-identical, except the two
+# web/v56_portal files, which carry the Item 860 promoted pins (re-pinned by Item 863).
 LIVE_PINS = {
     "docs/v56_kokoro_recovery_preflight.md": "2b7129f6ea044bca22a60b8da1a80504b82bcc33c9f3a40d30af341f4141e0bc",
     "scripts/v56_kokoro_recovery_preflight.py": "60a62c5f420fc0e4cda1982967954006015f331d33dd23eeadb1b3ef3d33fe7f",
@@ -79,8 +83,8 @@ LIVE_PINS = {
     "web/v56/index.html": "48d1a526424b292e79c33432fe1db2233f7233b100185f85ff2456d441274264",
     "web/v56_photo_enhancer/MANIFEST.json": "825fc1d036523c9d0963dd5ec9d62751843a41238687d4515f92ec9973e63bb8",
     "web/v56_photo_enhancer/index.html": "3cd6d3935eeb2cd6065294ca498574218cec69648644c5e387e7f8f5210f5d21",
-    "web/v56_portal/MANIFEST.json": "334fbdfeb768a27e58f12bf8e753a7109343bd6a167a6e36aa6d32f72c2d0d85",
-    "web/v56_portal/index.html": "bf75bcf186cee48812f91460aab356a8fb8ae3834f61c8c10da5582af9f3eb87",
+    "web/v56_portal/MANIFEST.json": "4656cce53f16c264d6d9840aaa8eb26675b7d263749f75c43546ca1411b11286",
+    "web/v56_portal/index.html": "c774d69fcc461571da968af374edee8674d0a1688a5de8896936f8199c1e0891",
     "web/v56_share_studio/MANIFEST.json": "b8631d3ac1ef23089e0dbb15148f73ebe7c89d1c8a5089601a4cdc874845f6eb",
     "web/v56_share_studio/index.html": "9dcf9db98fa8aa4311811836b5250575bd9ace52a8773b20de9e4a454b2cacf0",
     "writeup/WRITEUP_V5.md": "9c52256fb581f173298bcf0c046889d7d102dac1261a3daf0cb9cf1ac841632b",
@@ -95,9 +99,28 @@ HOLDS = {
     "HOLD_KOKORO_WEIGHTS_MISSING": ("scripts/v56_kokoro_recovery_preflight.py",
                                     "docs/v56_kokoro_recovery_preflight.md"),
 }
-# Paths this item adds (relative to the competition directory); nothing else may differ from the base commit.
+# Paths Item 850 adds (relative to the competition directory); every path under them must be status A.
 NEW_PREFIXES = ("scripts/v58_impact/", "web/v58_shelter_posters/", "writeup/WRITEUP_V58_ADDENDUM_STAGING.md",
                 "tests/test_v58_impact_wire.py")
+# Item 860 (promotion) and Item 863 (re-pin) changes outside NEW_PREFIXES: the exact path -> status map; nothing
+# else may differ from the base commit.
+PROMOTED_CHANGES = {
+    "web/v56_portal/index.html": "M",
+    "web/v56_portal/MANIFEST.json": "M",
+    "tests/test_v58_promote_readiness.py": "A",
+    "scripts/v56_photo_enhancer.py": "M",
+    "scripts/v56_pages_preflight.py": "M",
+    "scripts/v56_pages_release_reconcile.py": "M",
+    "tests/test_v56_photo_enhancer.py": "M",
+    "tests/test_v56_pages_preflight.py": "M",
+    "tests/test_v56_pages_release_reconcile.py": "M",
+    "docs/v56_photo_enhancer.md": "M",
+    "docs/v56_pages_preflight.md": "M",
+    "docs/v56_pages_release_reconcile.md": "M",
+}
+# Item 850 commit: since then only the route index.html may change in the posters route (Item 863 wording).
+ITEM850_COMMIT = "928f15f501cb41eff32d90d98c02d72fc1cefc8a"
+V58_HREF = "../v58_shelter_posters/index.html"
 TRAIN_ID_TOTAL = 20588
 VOID = frozenset(("meta", "br", "hr", "img", "input", "link", "area", "base", "col", "embed", "source", "wbr"))
 URL_ATTRS = frozenset(("href", "src", "action", "formaction", "srcset", "poster", "data", "xlink:href", "background"))
@@ -366,10 +389,19 @@ class LiveIsolationTests(unittest.TestCase):
             for rel in rels:
                 self.assertIn(hold.encode("ascii"), _read(os.path.join(COMP, rel)), (hold, rel))
 
-    def test_portal_does_not_link_v58(self):
-        self.assertNotIn(b"v58", _read(os.path.join(COMP, "web", "v56_portal", "index.html")))
+    def test_portal_links_v58_exactly_once(self):
+        portal = _read(os.path.join(COMP, "web", "v56_portal", "index.html"))
+        self.assertEqual(portal.count(("<a href=\"%s\">" % V58_HREF).encode("ascii")), 1)
+        self.assertEqual(portal.count(b"v58"), 3)
+        self.assertEqual(portal.count(V58_HREF.encode("ascii")), 1)
+        man = json.loads(_read(os.path.join(COMP, "web", "v56_portal", "MANIFEST.json")).decode("ascii"))
+        self.assertEqual(man["files"]["index.html"], {"bytes": len(portal), "sha256": _sha(portal)})
+        route_index = _read(os.path.join(ROUTE, "index.html"))
+        self.assertIn(b"Linked from the v5.8 judge portal (../v56_portal/index.html).", route_index)
+        self.assertNotIn(b"not linked", route_index)
+        self.assertNotIn(b"v5.7 portal", route_index)
 
-    def test_git_diff_against_base_is_additions_only(self):
+    def test_git_diff_against_base_is_exactly_scoped(self):
         git = shutil.which("git")
         if git is None or not os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(COMP)), ".git")) and \
                 not os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(COMP)), ".git")):
@@ -381,11 +413,28 @@ class LiveIsolationTests(unittest.TestCase):
         r = subprocess.run([git, "diff", "--no-renames", "--name-status", BASE_COMMIT, "--", "."], cwd=COMP,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
+        promoted = {}
         for line in r.stdout.decode("utf-8").splitlines():
             status, path = line.split("\t", 1)
-            self.assertEqual(status, "A", line)
             rel = path.split("competitions/petfinder-ai-fur-good/", 1)[-1]
-            self.assertTrue(rel.startswith(NEW_PREFIXES), line)
+            if not rel.startswith("web/v56_portal/"):
+                self.assertNotIn(rel, LIVE_PINS, line)
+            if rel.startswith(NEW_PREFIXES):
+                self.assertEqual(status, "A", line)
+            else:
+                promoted[rel] = status
+        self.assertEqual(promoted, PROMOTED_CHANGES)
+        r = subprocess.run([git, "cat-file", "-e", ITEM850_COMMIT + "^{commit}"], cwd=COMP, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, check=False)
+        if r.returncode != 0:
+            self.skipTest("Item 850 commit not available")
+        r = subprocess.run([git, "diff", "--no-renames", "--name-status", ITEM850_COMMIT, "--", "web"], cwd=COMP,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        web = sorted(tuple(line.replace("competitions/petfinder-ai-fur-good/", "", 1).split("\t", 1))
+                     for line in r.stdout.decode("utf-8").splitlines())
+        self.assertEqual(web, [("M", "web/v56_portal/MANIFEST.json"), ("M", "web/v56_portal/index.html"),
+                               ("M", "web/v58_shelter_posters/index.html")])
 
 
 def _find_train_csv():

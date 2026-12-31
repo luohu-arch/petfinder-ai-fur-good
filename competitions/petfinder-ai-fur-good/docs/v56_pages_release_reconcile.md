@@ -151,6 +151,11 @@ file); no other verifier pins this file. Four Item 801 unit tests check the rout
 blob, that the photo enhancer pins agree with the layer-3 preflight (read with `ast`) and the unified writeup
 budget and gate (`test_unified_writeup_budget_and_gate`).
 
+Item 863 (v5.8 re-pin): Item 860 added the `New in v5.8` panel linking `../v58_shelter_posters/index.html`, so
+the `/v56_portal/` pins moved again: `index.html` `3,678 B` `c774d69fcc46` (was `3,191 B` `bf75bcf186ce`) and
+`MANIFEST.json` `425 B` `4656cce53f16` (was `334fbdfeb768`); `app.css` is unchanged. `PRESERVE_ROUTES`, the other
+three deploy routes and every scanner rule are unchanged.
+
 ## Limits
 
 The script cannot see the live site, the Pages deploy state or the video page. It does not deploy; the owner

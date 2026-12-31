@@ -93,7 +93,7 @@ class DagLayerTests(unittest.TestCase):
     DOWNSTREAM = ("scripts/v56_pages_preflight.py", "scripts/v56_pages_release_reconcile.py")
 
     def test_portal_tree_repinned_to_three_link_hub(self):
-        self.assertEqual(pe.FROZEN_TREES["web/v56_portal"], "bea98e1106a37be7a11bf5e38955a9206ec823b3")
+        self.assertEqual(pe.FROZEN_TREES["web/v56_portal"], "c0ab7dc089f45ab5ce322deaed87d5d5eda3bd86")
         with open(os.path.join(ROOT, "web/v56_portal/index.html"), "rb") as fh:
             html = fh.read().decode("ascii")
         self.assertEqual(html.count('<a href="../v56_photo_enhancer/index.html">'), 1)
@@ -120,7 +120,7 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(pe.dumps(a), pe.dumps(b))
         self.assertEqual(a["frozen_trees"]["web/v56"], "6d8d897e6ca9")
         self.assertEqual(a["frozen_trees"]["web/v56_share_studio"], "768d2b05ed1b")
-        self.assertEqual(a["frozen_trees"]["web/v56_portal"], "bea98e1106a3")
+        self.assertEqual(a["frozen_trees"]["web/v56_portal"], "c0ab7dc089f4")
 
     def test_matrix_go(self):
         rep, rc = pe.simulate_matrix(ROOT)

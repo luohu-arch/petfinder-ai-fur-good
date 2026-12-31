@@ -6,9 +6,10 @@ The judge portal is web/v56_portal/ (route cards, MANIFEST.json, the MP4 C-DEM-1
 one panel to web/v56_portal/index.html that links ../v58_shelter_posters/index.html, and reseals
 web/v56_portal/MANIFEST.json. The site-root web/index.html, web/v5, web/v51, the 7 non-portal live v5.7 routes
 (v52, v54, v54_poster, v55, v56, v56_photo_enhancer, v56_share_studio), the 54 generated poster files and both
-C-DEM-1 holds stay byte-identical. Pre-existing v5.7 pins that deliberately freeze the old portal bytes
-(scripts/v56_pages_preflight.py, scripts/v56_pages_release_reconcile.py, tests/test_v58_impact_wire.py) are left
-untouched; their expected portal-pin mismatches are reported by Item 860, not weakened here.
+C-DEM-1 holds stay byte-identical. Item 863 re-pinned the v5.7 portal pins that froze the old portal bytes
+(scripts/v56_photo_enhancer.py, scripts/v56_pages_preflight.py, scripts/v56_pages_release_reconcile.py, their
+tests and docs, tests/test_v58_impact_wire.py) and replaced the stale route wording in
+web/v58_shelter_posters/index.html, so ROUTE_INDEX_SHA and ALLOWED_CHANGES below carry the Item 863 values.
 Read-only: no file is written; git is only queried when available.
 """
 
@@ -111,8 +112,10 @@ OTHER_PINS = {
     "writeup/WRITEUP_V521_DRAFT.md": "c5b0608aeec8b99fcf49fda1d642a9da433493731d3408c625748784a11f055b",
     "writeup/WRITEUP_V56_UNIFIED.md": "96efcddff806d1881fecee30aef1cc1b23734c68c0b79e22e5a821b4d81b2d71",
 }
-# Item 850 staging route (928f15f501cb): index, manifest and the Item 847 digest of the 54 cards plus manifest.
-ROUTE_INDEX_SHA = "70ac9306b124a7ce210849e8451d8c6b271bb4711dea7eea7f36a079eda956d2"
+# Item 850 staging route (928f15f501cb): manifest and the Item 847 digest of the 54 cards plus manifest. The
+# route index.html is the Item 863 wording (was 70ac9306b124, which still said it was not linked from v5.7).
+ROUTE_INDEX_SHA = "4ac753795eb40a89746d8d019c0911d35a97114eed09785b8af1ac55558c4abe"
+ROUTE_INDEX_LINE = b"Status: UNVERIFIED_OFFLINE. Linked from the v5.8 judge portal (../v56_portal/index.html).\n"
 ROUTE_MANIFEST_SHA = "b9242823705bf9230bda867a077fa3109ed99d30b19ce6c5a4c1d3726d36d259"
 CARD_TREE_DIGEST = "3b484ef74152"
 CARD_COUNT = 54
@@ -122,11 +125,23 @@ HOLDS = {
     "HOLD_KOKORO_WEIGHTS_MISSING": ("scripts/v56_kokoro_recovery_preflight.py",
                                     "docs/v56_kokoro_recovery_preflight.md"),
 }
-# The only paths this item may change relative to the 928f15f501cb base (competition-relative).
+# The only paths Items 860 and 863 may change relative to the 928f15f501cb base (competition-relative).
 ALLOWED_CHANGES = {
     "web/v56_portal/index.html": "M",
     "web/v56_portal/MANIFEST.json": "M",
     "tests/test_v58_promote_readiness.py": "A",
+    # Item 863 re-pin.
+    "web/v58_shelter_posters/index.html": "M",
+    "tests/test_v58_impact_wire.py": "M",
+    "scripts/v56_photo_enhancer.py": "M",
+    "scripts/v56_pages_preflight.py": "M",
+    "scripts/v56_pages_release_reconcile.py": "M",
+    "tests/test_v56_photo_enhancer.py": "M",
+    "tests/test_v56_pages_preflight.py": "M",
+    "tests/test_v56_pages_release_reconcile.py": "M",
+    "docs/v56_photo_enhancer.md": "M",
+    "docs/v56_pages_preflight.md": "M",
+    "docs/v56_pages_release_reconcile.md": "M",
 }
 TRAIN_ID_TOTAL = 20588
 VOID = frozenset(("meta", "br", "hr", "img", "input", "link", "area", "base", "col", "embed", "source", "wbr"))
@@ -332,7 +347,10 @@ class LiveRouteTests(unittest.TestCase):
             self.assertEqual(_sha(_read(os.path.join(COMP, rel))), digest, rel)
 
     def test_poster_cards_byte_identical(self):
-        self.assertEqual(_sha(_read(os.path.join(ROUTE, "index.html"))), ROUTE_INDEX_SHA)
+        route_index = _read(os.path.join(ROUTE, "index.html"))
+        self.assertEqual(_sha(route_index), ROUTE_INDEX_SHA)
+        self.assertEqual(route_index.count(ROUTE_INDEX_LINE), 1)
+        self.assertNotIn(b"not linked", route_index)
         man_raw = _read(os.path.join(ROUTE, "manifest.json"))
         self.assertEqual(_sha(man_raw), ROUTE_MANIFEST_SHA)
         entries = json.loads(man_raw.decode("ascii"))["files"]

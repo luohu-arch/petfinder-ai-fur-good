@@ -55,13 +55,13 @@ OWN_CODE = ("docs/v56_photo_enhancer.md", "scripts/v56_photo_enhancer.py", "test
 OWN = tuple(APP + "/" + n for n in APP_NAMES) + OWN_CODE
 
 # Frozen web trees: git tree object id (SHA-1) of each flat directory at base 53b9041e9e4f, except web/v56_portal,
-# re-pinned by Item 801 to the portal hub that links this page (DAG layer 1 below this layer-2 verifier).
+# re-pinned by Item 801 (and Item 863 for the v5.8 panel) to the portal hub that links this page (DAG layer 1).
 FROZEN_TREES = {
     "web/v5": "c7160e0d2f69e3a8af3980735c94923d36865397",
     "web/v51": "093cdffaa9cb65deb7fdf88da50470a97a42d7cc",
     "web/v52": "d5bc3311421d1ebd1e916e7ac07c1244e5f9cb21",
     "web/v56": "6d8d897e6ca9867fbab1fda3211c966e659b803a",
-    "web/v56_portal": "bea98e1106a37be7a11bf5e38955a9206ec823b3",
+    "web/v56_portal": "c0ab7dc089f45ab5ce322deaed87d5d5eda3bd86",
     "web/v56_share_studio": "768d2b05ed1bc3ceedb8827d9aa390efeb5712be",
 }
 # Frozen files: (bytes, SHA-256). Item 801: the downstream verifiers scripts/v56_pages_preflight.py (layer 3) and
