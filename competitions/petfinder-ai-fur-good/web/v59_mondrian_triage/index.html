@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PetFinder v5.9 staging: Mondrian conformal triage calibration</title>
+<style>
+body{margin:0;background:#f5f2eb;color:#1f2937;font-family:sans-serif;line-height:1.45}
+main{max-width:980px;margin:0 auto;padding:20px 16px 36px}
+h1{margin:0 0 10px;font-size:1.45rem;color:#111827}
+h2{margin:22px 0 8px;font-size:1.1rem;color:#111827;border-bottom:1px solid #d6d3cd;padding-bottom:4px}
+p{margin:8px 0}
+.banner{background:#fff7db;border:1px solid #d9b44a;padding:10px 12px;margin:10px 0}
+.warn{background:#fdecec;border:1px solid #dc8c8c;padding:10px 12px;margin:10px 0}
+.meta{font-size:0.9rem;color:#374151}
+.chart-wrap{background:#ffffff;border:1px solid #d6d3cd;padding:10px;margin:10px 0;overflow-x:auto}
+svg{display:block;width:100%;max-width:860px;height:auto}
+table{width:100%;border-collapse:collapse;background:#ffffff;margin:10px 0;font-size:0.88rem}
+th,td{border:1px solid #cfc9be;padding:5px 7px;text-align:right}
+th:first-child,td:first-child{text-align:left}
+thead th{background:#ece7dc;color:#111827}
+.hi{background:#edf7f1;font-weight:bold}
+.lo{color:#991b1b;font-weight:bold}
+code{font-family:monospace;font-size:0.88em;background:#ece7dc;padding:1px 4px}
+</style>
+</head>
+<body>
+<main>
+<h1>PetFinder v5.9 Staging: Mondrian Conformal Triage Calibration</h1>
+
+<div class="banner">
+<strong>Staging Status:</strong> This page is a <code>staging route not yet linked from v56_portal</code>.
+It is strictly additive on branch <code>feat/petfinder-v59-mondrian</code> off <code>e2a029280092</code>
+with zero edits to live v5.8 files or <code>web/v56_portal/</code>.
+Both C-DEM-1 holds remain active: <code>MP4_HOLD_PENDING_KOKORO</code> and
+<code>HOLD_KOKORO_WEIGHTS_MISSING</code>.
+</div>
+
+<p class="meta">
+Source: offline pure-stdlib 5-fold GroupKFold by SHA-256-hashed <code>RescuerID</code> on PetFinder
+<code>train.csv</code> (N = 14,993 pets, 5,595 unique rescuers, 0 cross-fold overlap, alpha = 0.10,
+target = 0.9000, seed = 873, min_group_n = 30).
+Pinned artifacts: <code>PACK873</code> SHA256SUMS <code>643cf05f4aff</code>,
+<a href="mondrian_eval_snapshot.json">mondrian_eval_snapshot.json</a> (<code>4dd9b9043f62</code>),
+<a href="MANIFEST.json">MANIFEST.json</a>. Zero raw PetID or RescuerID strings emitted (0/20,588 leak scan).
+</p>
+
+<h2>1. Per-Shelter-Tier Coverage Across All 6 Conformal Arms</h2>
+<p>
+Global split-conformal calibration (<code>baseline_abs</code>) exhibits a <strong>7.02 pp</strong>
+across-tier coverage spread (<code>0.8713</code> on <code>singleton</code> vs <code>0.9415</code> on
+<code>large</code>). Global normalized residuals (<code>baseline_norm</code>) invert the gap to
+<strong>4.66 pp</strong> (<code>0.8775</code> on <code>large</code>). Stratifying by shelter intake-volume
+tier collapses spread from <strong>7.02 pp -&gt; 0.88 pp</strong> (<code>mondrian_tier</code>) and
+<strong>0.58 pp</strong> (<code>mondrian_tier_type_age</code>), while preserving shared base OOF accuracy
+(QWK <code>0.3061</code>, MAE <code>0.9449</code>, long-stay Ridge Brier <code>0.1735</code>,
+ECE <code>0.0098</code>).
+</p>
+
+<div class="chart-wrap">
+<svg viewBox="0 0 860 400" role="img" aria-label="Per-shelter-tier coverage chart for six conformal arms">
+<rect x="0" y="0" width="860" height="400" fill="#ffffff"/>
+<text x="16" y="24" font-size="14" font-weight="bold" fill="#111827">
+Per-Shelter-Tier Coverage (alpha = 0.10, target = 0.9000)</text>
+<rect x="210" y="34" width="12" height="10" fill="#b45309"/>
+<text x="226" y="43" font-size="11" fill="#1f2937">singleton (n=3,783)</text>
+<rect x="348" y="34" width="12" height="10" fill="#2563eb"/>
+<text x="364" y="43" font-size="11" fill="#1f2937">small (n=3,836)</text>
+<rect x="466" y="34" width="12" height="10" fill="#0f766e"/>
+<text x="482" y="43" font-size="11" fill="#1f2937">medium (n=3,015)</text>
+<rect x="596" y="34" width="12" height="10" fill="#6d28d9"/>
+<text x="612" y="43" font-size="11" fill="#1f2937">large (n=4,359)</text>
+<line x1="712" y1="39" x2="732" y2="39" stroke="#b91c1c" stroke-width="2" stroke-dasharray="4 3"/>
+<text x="736" y="43" font-size="11" fill="#b91c1c">0.90 target</text>
+
+<line x1="210" y1="54" x2="210" y2="366" stroke="#9ca3af" stroke-width="1"/>
+<line x1="290" y1="54" x2="290" y2="366" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="370" y1="54" x2="370" y2="366" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="450" y1="54" x2="450" y2="366" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="610" y1="54" x2="610" y2="366" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="690" y1="54" x2="690" y2="366" stroke="#e5e7eb" stroke-width="1"/>
+<line x1="770" y1="54" x2="770" y2="366" stroke="#e5e7eb" stroke-width="1"/>
+<text x="782" y="64" font-size="11" font-weight="bold" fill="#374151">Spread</text>
+
+<text x="202" y="88" text-anchor="end" font-size="11" font-weight="bold" fill="#111827">baseline_abs</text>
+<rect x="210" y="64" width="205.2" height="9" fill="#b45309"/>
+<rect x="210" y="74" width="228.0" height="9" fill="#2563eb"/>
+<rect x="210" y="84" width="323.2" height="9" fill="#0f766e"/>
+<rect x="210" y="94" width="486.0" height="9" fill="#6d28d9"/>
+<text x="782" y="88" font-size="11" font-weight="bold" fill="#991b1b">7.02 pp</text>
+
+<text x="202" y="138" text-anchor="end" font-size="11" font-weight="bold" fill="#111827">baseline_norm</text>
+<rect x="210" y="114" width="416.4" height="9" fill="#b45309"/>
+<rect x="210" y="124" width="376.8" height="9" fill="#2563eb"/>
+<rect x="210" y="134" width="258.4" height="9" fill="#0f766e"/>
+<rect x="210" y="144" width="230.0" height="9" fill="#6d28d9"/>
+<text x="782" y="138" font-size="11" font-weight="bold" fill="#991b1b">4.66 pp</text>
+
+<text x="202" y="188" text-anchor="end" font-size="11" font-weight="bold" fill="#111827">mondrian_tier</text>
+<rect x="210" y="164" width="326.8" height="9" fill="#b45309"/>
+<rect x="210" y="174" width="309.2" height="9" fill="#2563eb"/>
+<rect x="210" y="184" width="315.2" height="9" fill="#0f766e"/>
+<rect x="210" y="194" width="291.6" height="9" fill="#6d28d9"/>
+<text x="782" y="188" font-size="11" font-weight="bold" fill="#065f46">0.88 pp</text>
+
+<text x="202" y="238" text-anchor="end" font-size="11" font-weight="bold" fill="#111827">mondrian_tier_type_age</text>
+<rect x="210" y="214" width="338.4" height="9" fill="#b45309"/>
+<rect x="210" y="224" width="326.8" height="9" fill="#2563eb"/>
+<rect x="210" y="234" width="315.2" height="9" fill="#0f766e"/>
+<rect x="210" y="244" width="326.4" height="9" fill="#6d28d9"/>
+<text x="782" y="238" font-size="11" font-weight="bold" fill="#065f46">0.58 pp</text>
+
+<text x="202" y="288" text-anchor="end" font-size="11" font-weight="bold" fill="#111827">
+mondrian_tier_photo_health</text>
+<rect x="210" y="264" width="327.6" height="9" fill="#b45309"/>
+<rect x="210" y="274" width="306.0" height="9" fill="#2563eb"/>
+<rect x="210" y="284" width="324.8" height="9" fill="#0f766e"/>
+<rect x="210" y="294" width="291.6" height="9" fill="#6d28d9"/>
+<text x="782" y="288" font-size="11" font-weight="bold" fill="#065f46">0.90 pp</text>
+
+<text x="202" y="338" text-anchor="end" font-size="11" font-weight="bold" fill="#111827">mondrian_adaptive</text>
+<rect x="210" y="314" width="330.8" height="9" fill="#b45309"/>
+<rect x="210" y="324" width="316.4" height="9" fill="#2563eb"/>
+<rect x="210" y="334" width="340.4" height="9" fill="#0f766e"/>
+<rect x="210" y="344" width="280.4" height="9" fill="#6d28d9"/>
+<text x="782" y="338" font-size="11" font-weight="bold" fill="#065f46">1.50 pp</text>
+
+<line x1="530" y1="54" x2="530" y2="366" stroke="#b91c1c" stroke-width="2" stroke-dasharray="5 3"/>
+<text x="210" y="384" text-anchor="middle" font-size="10" fill="#4b5563">0.82</text>
+<text x="290" y="384" text-anchor="middle" font-size="10" fill="#4b5563">0.84</text>
+<text x="370" y="384" text-anchor="middle" font-size="10" fill="#4b5563">0.86</text>
+<text x="450" y="384" text-anchor="middle" font-size="10" fill="#4b5563">0.88</text>
+<text x="530" y="384" text-anchor="middle" font-size="10" font-weight="bold" fill="#b91c1c">0.90</text>
+<text x="610" y="384" text-anchor="middle" font-size="10" fill="#4b5563">0.92</text>
+<text x="690" y="384" text-anchor="middle" font-size="10" fill="#4b5563">0.94</text>
+<text x="770" y="384" text-anchor="middle" font-size="10" fill="#4b5563">0.96</text>
+</svg>
+</div>
+
+<h2>2. Six-Arm Comparison Summary</h2>
+<table>
+<thead>
+<tr>
+<th>Arm</th><th>Overall Cov</th><th>Mean Width</th><th>Set Size</th>
+<th>Worst Tier</th><th>Gain vs Abs</th><th>Worst Type/Age</th><th>no_photo</th><th>Shrinkage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>baseline_abs</code></td><td>0.8991</td><td>3.1264</td><td>3.3744</td>
+<td class="lo">singleton (0.8713)</td><td>+0.0000</td><td>0.8761</td><td class="lo">0.8452</td><td>0/0</td>
+</tr>
+<tr>
+<td><code>baseline_norm</code></td><td>0.9001</td><td>3.0573</td><td>3.3282</td>
+<td class="lo">large (0.8775)</td><td>+0.0062</td><td>0.8932</td><td class="lo">0.8638</td><td>0/0</td>
+</tr>
+<tr class="hi">
+<td><code>mondrian_tier</code></td><td>0.8974</td><td>3.1040</td><td>3.3506</td>
+<td>large (0.8929)</td><td>+0.0216</td><td>0.8926</td><td class="lo">0.8421</td><td>0/20</td>
+</tr>
+<tr class="hi">
+<td><code>mondrian_tier_type_age</code></td><td>0.9018</td><td>3.1370</td><td>3.3864</td>
+<td>medium (0.8988)</td><td>+0.0275</td><td>0.8963</td><td class="lo">0.8483</td><td>1/80</td>
+</tr>
+<tr>
+<td><code>mondrian_tier_photo_health</code></td><td>0.8978</td><td>3.1124</td><td>3.3602</td>
+<td>large (0.8929)</td><td>+0.0216</td><td>0.8926</td><td class="lo">0.8731</td><td>29/60</td>
+</tr>
+<tr>
+<td><code>mondrian_adaptive</code></td><td>0.8986</td><td>3.0645</td><td>3.3286</td>
+<td>large (0.8901)</td><td>+0.0188</td><td>0.8930</td><td class="lo">0.8514</td><td>0/20</td>
+</tr>
+</tbody>
+</table>
+
+<h2>3. Per-Shelter-Tier Coverage Table</h2>
+<table>
+<thead>
+<tr>
+<th>Arm</th><th>singleton (3,783)</th><th>small (3,836)</th>
+<th>medium (3,015)</th><th>large (4,359)</th><th>Tier Spread</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>baseline_abs</code></td><td class="lo">0.8713</td><td class="lo">0.8770</td>
+<td>0.9008</td><td>0.9415</td><td class="lo">7.02 pp</td>
+</tr>
+<tr>
+<td><code>baseline_norm</code></td><td>0.9241</td><td>0.9142</td>
+<td class="lo">0.8846</td><td class="lo">0.8775</td><td class="lo">4.66 pp</td>
+</tr>
+<tr class="hi">
+<td><code>mondrian_tier</code></td><td>0.9017</td><td>0.8973</td>
+<td>0.8988</td><td>0.8929</td><td>0.88 pp</td>
+</tr>
+<tr class="hi">
+<td><code>mondrian_tier_type_age</code></td><td>0.9046</td><td>0.9017</td>
+<td>0.8988</td><td>0.9016</td><td>0.58 pp</td>
+</tr>
+<tr>
+<td><code>mondrian_tier_photo_health</code></td><td>0.9019</td><td>0.8965</td>
+<td>0.9012</td><td>0.8929</td><td>0.90 pp</td>
+</tr>
+<tr>
+<td><code>mondrian_adaptive</code></td><td>0.9027</td><td>0.8991</td>
+<td>0.9051</td><td>0.8901</td><td>1.50 pp</td>
+</tr>
+</tbody>
+</table>
+
+<h2>4. Honest Subgroup Limitation Disclosure</h2>
+<div class="warn">
+<strong>Unresolved Subgroup Gap:</strong> Across all six conformal arms,
+<code>photo_health:no_photo</code> (<code>n=323</code>, 2.15% of <code>train.csv</code>) remains the hardest
+cohort. Direct stratification via <code>mondrian_tier_photo_health</code> improves
+<code>photo_health:no_photo</code> coverage from <strong>0.8452 -&gt; 0.8731</strong> (+2.79 pp),
+which is still <strong>&lt; 0.90</strong> target because each <code>(tier, no_photo)</code> calibration cell
+averages ~16 pets and triggers hierarchical shrinkage on 29/60 cells (8 fallback-only).
+Closing the remaining gap requires pooling <code>no_photo</code> into a dedicated stratum or prompting
+shelters to upload at least one photo before triage.
+</div>
+
+<h2>5. Urgency Queue, Prospective Note, and Active Holds</h2>
+<p>
+Urgency queue (<code>CRITICAL</code> top 10% = 1,499; <code>HIGH</code> next 20% = 2,999;
+<code>STANDARD</code> = 10,495; target <code>AdoptionSpeed == 4</code>, 4,197 pets):
+point ranking achieves <code>0.5630</code> CRITICAL precision / <code>0.5108</code> CRITICAL+HIGH recall;
+<code>mondrian_tier</code> upper-bound ranking improves both to <code>0.5784</code> / <code>0.5197</code>;
+<code>mondrian_adaptive</code> achieves <code>0.5791</code> / <code>0.5173</code>;
+<code>baseline_norm</code> achieves <code>0.5804</code> / <code>0.5206</code>.
+</p>
+<p class="meta">
+Audit pin: Item 881 blind review <code>CLOSE_GO (0B/0I/4N)</code>. Prospective note (N4): offline CV uses
+full-snapshot rescuer listing counts (zero cross-fold leakage, 0/5,595 mismatches); an independent 24-feature
+ablation removing the 3 shelter-volume predictors preserves Mondrian gains (<code>mondrian_tier</code> worst
+tier <code>0.9009</code>, QWK <code>0.3035</code>).
+Active C-DEM-1 holds (unchanged): <code>MP4_HOLD_PENDING_KOKORO</code> and
+<code>HOLD_KOKORO_WEIGHTS_MISSING</code>. Promotion to <code>web/v56_portal/</code> requires a separate
+post-review PR.
+</p>
+</main>
+</body>
+</html>
