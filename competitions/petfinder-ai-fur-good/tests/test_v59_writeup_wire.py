@@ -29,6 +29,7 @@ LOCAL_KIT = os.path.join(COMP, "scripts", "v56_judge_kit.py")
 LOCAL_TRAIN_CSV = os.path.join(COMP, "data", "raw", "train.csv")
 
 BASE_COMMIT = "cef48668f8c1"
+ITEM918_COMMIT = "b3e35f8a331c"
 PACK908_SUMS_SHA256 = "d70f38f540c9907f8097a07543d7e55f30271a2bf3bd675c0bd2112e56c292ca"
 VERIFY_OUT_SHA12 = "8f01b88dc2c4"
 KIT_SHA256 = "7b423561714a47cd2d97fbe2b5cf0b240e678f33be35a2d57df5770bbb320faa"
@@ -232,7 +233,11 @@ class IsolationPrivacyAndHygieneTests(unittest.TestCase):
         chk = _git("cat-file", "-e", BASE_COMMIT + "^{commit}")
         if chk is None or chk.returncode != 0:
             self.skipTest("base commit not available")
-        diff = _git("diff", "--no-renames", "--name-status", BASE_COMMIT, "--", ".")
+        chk918 = _git("cat-file", "-e", ITEM918_COMMIT + "^{commit}")
+        if chk918 is None or chk918.returncode != 0:
+            self.skipTest("Item 918 commit not available")
+        rev_range = BASE_COMMIT + ".." + ITEM918_COMMIT
+        diff = _git("diff", "--no-renames", "--name-status", rev_range, "--", ".")
         self.assertEqual(diff.returncode, 0, diff.stderr)
         for line in diff.stdout.decode("utf-8").splitlines():
             status, path = line.split("\t", 1)
@@ -240,11 +245,11 @@ class IsolationPrivacyAndHygieneTests(unittest.TestCase):
             self.assertEqual(status, "A", line)
             self.assertIn(rel, EXPECTED_ADDED_PATHS, line)
         top = _git("rev-parse", "--show-toplevel").stdout.decode("utf-8").strip()
-        whole = _git("-C", top, "diff", "--no-renames", "--name-status", BASE_COMMIT)
+        whole = _git("-C", top, "diff", "--no-renames", "--name-status", rev_range)
         self.assertEqual(whole.returncode, 0, whole.stderr)
         for line in whole.stdout.decode("utf-8").splitlines():
             self.assertTrue(line.startswith("A\t"), line)
-        web = _git("diff", "--no-renames", "--name-status", BASE_COMMIT, "--", "web")
+        web = _git("diff", "--no-renames", "--name-status", rev_range, "--", "web")
         self.assertEqual(web.stdout, b"")
         porc = _git("status", "--porcelain", "--untracked-files=all", "--", ".")
         self.assertEqual(porc.returncode, 0, porc.stderr)

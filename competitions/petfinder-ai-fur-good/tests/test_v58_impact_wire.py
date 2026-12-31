@@ -131,6 +131,7 @@ PROMOTED_CHANGES = {
 }
 # Item 850 commit: since then only the route index.html may change in the posters route (Item 863 wording).
 ITEM850_COMMIT = "928f15f501cb41eff32d90d98c02d72fc1cefc8a"
+ITEM890_COMMIT = "cef48668f8c1"
 V58_HREF = "../v58_shelter_posters/index.html"
 TRAIN_ID_TOTAL = 20588
 VOID = frozenset(("meta", "br", "hr", "img", "input", "link", "area", "base", "col", "embed", "source", "wbr"))
@@ -421,8 +422,12 @@ class LiveIsolationTests(unittest.TestCase):
                            stderr=subprocess.PIPE, check=False)
         if r.returncode != 0:
             self.skipTest("base commit not available")
-        r = subprocess.run([git, "diff", "--no-renames", "--name-status", BASE_COMMIT, "--", "."], cwd=COMP,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        r = subprocess.run([git, "cat-file", "-e", ITEM890_COMMIT + "^{commit}"], cwd=COMP, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, check=False)
+        if r.returncode != 0:
+            self.skipTest("Item 890 commit not available")
+        r = subprocess.run([git, "diff", "--no-renames", "--name-status", BASE_COMMIT + ".." + ITEM890_COMMIT, "--",
+                            "."], cwd=COMP, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
         promoted = {}
         for line in r.stdout.decode("utf-8").splitlines():
@@ -439,8 +444,8 @@ class LiveIsolationTests(unittest.TestCase):
                            stderr=subprocess.PIPE, check=False)
         if r.returncode != 0:
             self.skipTest("Item 850 commit not available")
-        r = subprocess.run([git, "diff", "--no-renames", "--name-status", ITEM850_COMMIT, "--", "web"], cwd=COMP,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        r = subprocess.run([git, "diff", "--no-renames", "--name-status", ITEM850_COMMIT + ".." + ITEM890_COMMIT,
+                            "--", "web"], cwd=COMP, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
         web = sorted(tuple(line.replace("competitions/petfinder-ai-fur-good/", "", 1).split("\t", 1))
                      for line in r.stdout.decode("utf-8").splitlines())

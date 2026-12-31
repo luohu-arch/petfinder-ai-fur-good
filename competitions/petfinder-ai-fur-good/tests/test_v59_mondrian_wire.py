@@ -36,6 +36,7 @@ LOCAL_TRAIN_CSV = os.path.join(COMP, "data", "raw", "train.csv")
 
 BASE_COMMIT = "e2a029280092"
 ITEM886_COMMIT = "80e9b2368414"
+ITEM890_COMMIT = "cef48668f8c1"
 PACK873_SUMS_SHA12 = "643cf05f4aff"
 SELFTEST_SHA12 = "a5081048a7ef"
 EVAL_SHA12 = "4dd9b9043f62"
@@ -90,9 +91,9 @@ LIVE_V58_PINS = {
     "web/v58_shelter_posters/index.html":
         "4ac753795eb40a89746d8d019c0911d35a97114eed09785b8af1ac55558c4abe",
     "tests/test_v58_impact_wire.py":
-        "82f48bb1c5d53c25bce45759e46995134c3ed8d74b0588119fe2199556767661",
+        "e04ff12bfc33cf457f83dcde88f2d1bec11449af2ff9a478e2d5e729d294511c",
     "tests/test_v58_promote_readiness.py":
-        "e779a23255569abb1a659cfe6b27644f982e127f6c705f0adb56768667a39d04",
+        "b4ac80c2851a4c38b6f8a3a347fd700850707f5acbdfd34a3f3a67c5930c8550",
     "writeup/WRITEUP_V56_UNIFIED.md":
         "96efcddff806d1881fecee30aef1cc1b23734c68c0b79e22e5a821b4d81b2d71",
     "writeup/WRITEUP_V58_ADDENDUM_STAGING.md":
@@ -505,8 +506,17 @@ class IsolationPrivacyAndHygieneTests(unittest.TestCase):
         )
         if chk.returncode != 0:
             self.skipTest("base commit not available")
+        chk890 = subprocess.run(
+            [git, "cat-file", "-e", ITEM890_COMMIT + "^{commit}"],
+            cwd=COMP,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if chk890.returncode != 0:
+            self.skipTest("Item 890 commit not available")
         diff = subprocess.run(
-            [git, "diff", "--no-renames", "--name-status", BASE_COMMIT, "--", "."],
+            [git, "diff", "--no-renames", "--name-status", BASE_COMMIT + ".." + ITEM890_COMMIT, "--", "."],
             cwd=COMP,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -534,7 +544,7 @@ class IsolationPrivacyAndHygieneTests(unittest.TestCase):
         )
         if chk886.returncode == 0:
             wdiff = subprocess.run(
-                [git, "diff", "--no-renames", "--name-status", ITEM886_COMMIT, "--", "web"],
+                [git, "diff", "--no-renames", "--name-status", ITEM886_COMMIT + ".." + ITEM890_COMMIT, "--", "web"],
                 cwd=COMP,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

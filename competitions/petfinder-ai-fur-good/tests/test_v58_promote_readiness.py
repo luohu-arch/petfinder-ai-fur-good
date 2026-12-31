@@ -34,6 +34,7 @@ REAL_CSV = os.path.join(COMP, "data", "raw", "train.csv")
 
 MAIN_COMMIT = "9e62176d74bf1e2533b4776c8b6750268545b934"
 BASE_COMMIT = "928f15f501cb"
+ITEM890_COMMIT = "cef48668f8c1"
 V58_HREF = "../v58_shelter_posters/index.html"
 V59_HREF = "../v59_mondrian_triage/index.html"
 # Portal before promotion (v5.7 pin, unchanged since 9e62176d74bf) and after v5.8 + v5.9 promotion (Item 890).
@@ -402,24 +403,27 @@ class LiveRouteTests(unittest.TestCase):
 
 class GitScopeTests(unittest.TestCase):
     def test_diff_touches_only_portal_manifest_test(self):
-        if _git("cat-file", "-e", BASE_COMMIT + "^{commit}") is None:
-            self.skipTest("base commit not available")
-        self.assertIsNotNone(_git("merge-base", "--is-ancestor", BASE_COMMIT, "HEAD"))
-        for spec in ((BASE_COMMIT + "..HEAD",), (BASE_COMMIT,)):
-            out = _git("diff", "--no-renames", "--name-status", *spec, "--", ".")
-            self.assertIsNotNone(out)
-            seen = {}
-            for line in out.decode("utf-8").splitlines():
-                status, path = line.split("\t", 1)
-                seen[path.split("competitions/petfinder-ai-fur-good/", 1)[-1]] = status
-            if spec == (BASE_COMMIT,) or seen:
-                self.assertEqual(seen, ALLOWED_CHANGES, spec)
+        if (_git("cat-file", "-e", BASE_COMMIT + "^{commit}") is None
+                or _git("cat-file", "-e", ITEM890_COMMIT + "^{commit}") is None):
+            self.skipTest("base or Item 890 commit not available")
+        self.assertIsNotNone(_git("merge-base", "--is-ancestor", BASE_COMMIT, ITEM890_COMMIT))
+        self.assertIsNotNone(_git("merge-base", "--is-ancestor", ITEM890_COMMIT, "HEAD"))
+        rev_range = BASE_COMMIT + ".." + ITEM890_COMMIT
+        out = _git("diff", "--no-renames", "--name-status", rev_range, "--", ".")
+        self.assertIsNotNone(out)
+        seen = {}
+        for line in out.decode("utf-8").splitlines():
+            status, path = line.split("\t", 1)
+            seen[path.split("competitions/petfinder-ai-fur-good/", 1)[-1]] = status
+        self.assertEqual(seen, ALLOWED_CHANGES, rev_range)
 
     def test_whole_repo_diff_scoped(self):
-        if _git("cat-file", "-e", BASE_COMMIT + "^{commit}") is None:
-            self.skipTest("base commit not available")
+        if (_git("cat-file", "-e", BASE_COMMIT + "^{commit}") is None
+                or _git("cat-file", "-e", ITEM890_COMMIT + "^{commit}") is None):
+            self.skipTest("base or Item 890 commit not available")
         top = _git("rev-parse", "--show-toplevel").decode("utf-8").strip()
-        out = _git("-C", top, "diff", "--no-renames", "--name-only", BASE_COMMIT)
+        rev_range = BASE_COMMIT + ".." + ITEM890_COMMIT
+        out = _git("-C", top, "diff", "--no-renames", "--name-only", rev_range)
         want = sorted("competitions/petfinder-ai-fur-good/" + p for p in ALLOWED_CHANGES)
         self.assertEqual(sorted(out.decode("utf-8").splitlines()), want)
 

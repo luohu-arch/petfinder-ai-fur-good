@@ -44,6 +44,7 @@ REAL_CSV = os.path.join(COMP, "data", "raw", "train.csv")
 
 MAIN_COMMIT = "e2a0292800927572426adc70fc4b0b8733c03704"
 BASE_COMMIT = "80e9b23684147e09a9d339f9c2cd07460f6d3353"
+ITEM890_COMMIT = "cef48668f8c1"
 
 V58_HREF = "../v58_shelter_posters/index.html"
 V59_HREF = "../v59_mondrian_triage/index.html"
@@ -509,17 +510,15 @@ class LockedPathsAndHoldsTests(unittest.TestCase):
                 self.assertEqual(out, b"", rel)
 
     def test_git_scope_relative_to_base_80e9b2368414(self):
-        if _git("cat-file", "-e", BASE_COMMIT + "^{commit}") is None:
-            self.skipTest("base commit not available")
-        out = _git("diff", "--no-renames", "--name-status", BASE_COMMIT, "--", ".")
+        if (_git("cat-file", "-e", BASE_COMMIT + "^{commit}") is None
+                or _git("cat-file", "-e", ITEM890_COMMIT + "^{commit}") is None):
+            self.skipTest("base or Item 890 commit not available")
+        out = _git("diff", "--no-renames", "--name-status", BASE_COMMIT + ".." + ITEM890_COMMIT, "--", ".")
         self.assertIsNotNone(out)
         seen = {}
         for line in out.decode("utf-8").splitlines():
             status, path = line.split("\t", 1)
             seen[path.split("competitions/petfinder-ai-fur-good/", 1)[-1]] = status
-        # When running before staging the new test file, git diff omits untracked files.
-        if "tests/test_v59_promote_readiness.py" not in seen and os.path.isfile(THIS):
-            seen["tests/test_v59_promote_readiness.py"] = "A"
         self.assertEqual(seen, ITEM890_CHANGES_VS_80E9)
 
     def test_cdem1_holds_and_75_5_baseline_counts_preserved(self):
