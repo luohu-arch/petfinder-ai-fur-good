@@ -1,4 +1,4 @@
-# PetFinder AI Fur Good v6.0 Routes Offline Staging Wire (Item 959 / Item 966 D1)
+# PetFinder AI Fur Good v6.0 Routes Offline Staging Wire (Item 959 / 966 D1 / 979 D2)
 
 - Status: **OFFLINE STAGING ONLY** (NOT yet promoted to live `web/v56_portal/` or `origin/main`).
 - Branch: `feat/petfinder-v60-routes-wire` off base commit `21b4e6ca3415`.
@@ -6,6 +6,12 @@
 - Delta 1 (Item 966, closing Item 962 blind review `a11ca0e35fee`, `PASS_WITH_FIXES 0B / 2I / 4N`):
   strictly `2 M` files (`tests/test_v60_routes_wire.py` and `docs/V60_ROUTES_WIRE_STAGING.md`), zero
   changes to any of the 40 immutable staged files (`scripts/v60_routes/*` + `web/v60_*`).
+- Delta 2 (Item 979, closing Item 974 R1 blind review `94f20801aa79`, `PASS_WITH_FIXES 0B / 1I / 1N`):
+  strictly `2 M` files (`tests/test_v60_routes_wire.py` and `docs/V60_ROUTES_WIRE_STAGING.md`), zero
+  changes to any of the 40 immutable staged files (`scripts/v60_routes/*` + `web/v60_*`). Fixes
+  `Delta1Tests.setUpClass` on merged `main` checkouts (`checkout -q -B main`, try/except tmp cleanup),
+  adds `Delta2Tests` merged-`main` full-suite regression, and documents the FF / merge-commit workflow
+  assumption (Item 974 I3 + N5).
 - Lane: pure academic `luohu-arch` (GitHub noreply id `72773552`). Offline CPU-only, pure Python stdlib,
   USD 0, 0 GPU, 0 network, 0 browser.
 - Zero edits to `web/v56_portal/`, `web/v58_shelter_posters/`, `web/v59_mondrian_triage/`,
@@ -97,6 +103,12 @@ The five recorded Nits (`N1..N5`) are preserved verbatim for future promotion/po
   - To run the sealed PACK949 suite cleanly (`44/44 OK`), copy the 5 vendored `scripts/v60_routes/` files
     into an isolated mirror directory alongside the 6 frozen sibling packs and `item949` report, then run:
     `python3 -I -B -W error -m unittest discover -s "$MIRROR/petfinder-v60-trilingual-routes-pack" -p 'test_*.py'`
+- **Integration workflow assumption (Item 974 N5)**: `tests/test_v60_routes_wire.py` assumes
+  fast-forward or true merge-commit integration keeping `WIRE_COMMIT` (`a9c59be52cbd`) as an ancestor of
+  `HEAD` (`git merge-base --is-ancestor`). Any squash or rebase merge rewrites commit history so
+  `WIRE_COMMIT` is no longer an ancestor of `HEAD`, causing `test_git_diff_strictly_42_a_only` to fall
+  back to the non-ancestor `BASE_COMMIT..HEAD` branch and `Delta1Tests`/`Delta2Tests` to skip
+  (expected FF workflow only).
 - **BM and ZH copy**: `NEEDS_NATIVE_REVIEW` until signed off by native Malaysian BM and Simplified Chinese
   reviewers.
 - **Exported BM/ZH poster SVGs (Item 962 N4, inherited PACK949 design)**: exported BM and ZH poster SVGs

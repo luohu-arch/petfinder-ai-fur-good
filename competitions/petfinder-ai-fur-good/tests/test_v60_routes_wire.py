@@ -1,4 +1,4 @@
-"""Item 959 / 966 W-PF60-ROUTES-WIRE: stdlib unittest for PetFinder v6.0 routes offline staging wire.
+"""Item 959 / 966 / 979 W-PF60-ROUTES-WIRE: stdlib unittest for PetFinder v6.0 routes staging wire.
 
 Run from competitions/petfinder-ai-fur-good/:
   python3 -I -B -W error -m unittest discover -s tests -t . -p test_v60_routes_wire.py
@@ -10,7 +10,7 @@ Verifies bounded 42 A-only wire commit 21b4e6ca3415..a9c59be52cbd, post-wire imm
 (e0b1af4ed039 / d1f87caac4be), 0/20,588 streaming train-ID leak scan (raw/casefold/NFKC), intact
 C-DEM-1 75/5 pre-v5.9 baseline plus v6.0 hold disclosures, untouched live v5.6/v5.8/v5.9 pins,
 staging doc disclosures, AST(3,9) + stdlib-only checks, strict hygiene (allowlisting only the 2
-CSS page rules in print.css), and Delta1Tests sandbox scenarios (I1, I2a, I2b, negative guards).
+CSS page rules in print.css), Delta1Tests (I1, I2a, I2b, negative guards), and Delta2Tests (I3).
 """
 
 import ast
@@ -439,6 +439,9 @@ class Cdem1AndStagingDocTests(unittest.TestCase):
             "URL.revokeObjectURL",
             "coach.js:123",
             "poster.js:363",
+            "fast-forward or true merge-commit",
+            "squash or rebase",
+            "expected FF workflow only",
         ):
             self.assertIn(needle, doc, needle)
         self.assertNotIn("V60_RUBRIC_REDTEAM_AND_BLUEPRINT.md:111", doc)
@@ -499,6 +502,9 @@ class IsolationLeakAndHygieneTests(unittest.TestCase):
                     if rel in MUTABLE_WIRE_META_PATHS:
                         self.assertEqual(status, "M", line)
             else:
+                # Wire suite assumes fast-forward or true merge-commit integration keeping
+                # WIRE_COMMIT as an ancestor of HEAD; squash or rebase merges fall back to
+                # this non-ancestor branch (expected FF workflow only).
                 diff = _git("diff", "--no-renames", "--name-status", BASE_COMMIT + "..HEAD")
                 self.assertEqual(diff.returncode, 0, diff.stderr)
                 seen = set()
@@ -668,55 +674,60 @@ class Delta1Tests(unittest.TestCase):
         head_sha = _git("rev-parse", "HEAD").stdout.decode("utf-8").strip()
 
         cls._tmp = tempfile.TemporaryDirectory(prefix="i966_d1_sb_")
-        cls._sb_main = os.path.join(cls._tmp.name, "main")
-        cls._sb_wt = os.path.join(cls._tmp.name, "wt")
-        git = shutil.which("git")
-        clone_res = subprocess.run(
-            [git, "--no-optional-locks", "clone", "--no-hardlinks", "--no-checkout",
-             top_dir, cls._sb_main],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        if clone_res.returncode != 0:
+        try:
+            cls._sb_main = os.path.join(cls._tmp.name, "main")
+            cls._sb_wt = os.path.join(cls._tmp.name, "wt")
+            git = shutil.which("git")
+            clone_res = subprocess.run(
+                [git, "--no-optional-locks", "clone", "--no-hardlinks", "--no-checkout",
+                 top_dir, cls._sb_main],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if clone_res.returncode != 0:
+                raise AssertionError(clone_res.stderr.decode("utf-8", "replace"))
+            _sb_git(cls._sb_main, "remote", "remove", "origin")
+            _sb_git(cls._sb_main, "checkout", "-q", "-B", "main", BASE_COMMIT_FULL)
+            _sb_git(cls._sb_main, "branch", "-f", "feat_d1", head_sha)
+
+            cls._has_train_csv = False
+            train_src = _find_train_csv()
+            if train_src is not None:
+                train_dst = os.path.join(
+                    cls._sb_main, "competitions", "petfinder-ai-fur-good",
+                    "data", "raw", "train.csv",
+                )
+                os.makedirs(os.path.dirname(train_dst), exist_ok=True)
+                shutil.copyfile(train_src, train_dst)
+                cls._has_train_csv = True
+
+            _sb_git(cls._sb_main, "worktree", "add", cls._sb_wt, "feat_d1")
+            cls._wt_comp = os.path.join(cls._sb_wt, "competitions", "petfinder-ai-fur-good")
+            cls._main_comp = os.path.join(cls._sb_main, "competitions", "petfinder-ai-fur-good")
+
+            # Sync working-tree D1/D2 test/doc into sandbox if run prior to committing.
+            changed = False
+            for rel, src_path in (
+                ("tests/test_v60_routes_wire.py", THIS_PATH),
+                ("docs/V60_ROUTES_WIRE_STAGING.md", DOC_PATH),
+            ):
+                dst_path = os.path.join(cls._wt_comp, *rel.split("/"))
+                src_bytes = _read_bytes(src_path)
+                if _read_bytes(dst_path) != src_bytes:
+                    with open(dst_path, "wb") as fh:
+                        fh.write(src_bytes)
+                    _sb_git(cls._sb_wt, "add", "competitions/petfinder-ai-fur-good/" + rel)
+                    changed = True
+            if changed:
+                _sb_git(
+                    cls._sb_wt, "-c", "commit.gpgsign=false", "commit", "-m", "d1 sandbox sync"
+                )
+            cls._feat_sha = _sb_git(cls._sb_wt, "rev-parse", "HEAD")
+        except Exception:
             cls._tmp.cleanup()
             cls._tmp = None
-            raise AssertionError(clone_res.stderr.decode("utf-8", "replace"))
-        _sb_git(cls._sb_main, "remote", "remove", "origin")
-        _sb_git(cls._sb_main, "branch", "-f", "main", BASE_COMMIT_FULL)
-        _sb_git(cls._sb_main, "checkout", "main")
-        _sb_git(cls._sb_main, "branch", "-f", "feat_d1", head_sha)
-
-        cls._has_train_csv = False
-        train_src = _find_train_csv()
-        if train_src is not None:
-            train_dst = os.path.join(
-                cls._sb_main, "competitions", "petfinder-ai-fur-good", "data", "raw", "train.csv"
-            )
-            os.makedirs(os.path.dirname(train_dst), exist_ok=True)
-            shutil.copyfile(train_src, train_dst)
-            cls._has_train_csv = True
-
-        _sb_git(cls._sb_main, "worktree", "add", cls._sb_wt, "feat_d1")
-        cls._wt_comp = os.path.join(cls._sb_wt, "competitions", "petfinder-ai-fur-good")
-        cls._main_comp = os.path.join(cls._sb_main, "competitions", "petfinder-ai-fur-good")
-
-        # Sync working-tree D1 test/doc into sandbox if run prior to committing D1.
-        changed = False
-        for rel, src_path in (
-            ("tests/test_v60_routes_wire.py", THIS_PATH),
-            ("docs/V60_ROUTES_WIRE_STAGING.md", DOC_PATH),
-        ):
-            dst_path = os.path.join(cls._wt_comp, *rel.split("/"))
-            src_bytes = _read_bytes(src_path)
-            if _read_bytes(dst_path) != src_bytes:
-                with open(dst_path, "wb") as fh:
-                    fh.write(src_bytes)
-                _sb_git(cls._sb_wt, "add", "competitions/petfinder-ai-fur-good/" + rel)
-                changed = True
-        if changed:
-            _sb_git(cls._sb_wt, "-c", "commit.gpgsign=false", "commit", "-m", "d1 sandbox sync")
-        cls._feat_sha = _sb_git(cls._sb_wt, "rev-parse", "HEAD")
+            raise
 
     def _teardown_sandbox(cls):
         if cls._tmp is not None:
@@ -870,6 +881,99 @@ class Delta1Tests(unittest.TestCase):
             self.assertIn("FAILED (failures=1)", err3)
         finally:
             self._reset_sandbox()
+
+
+class Delta2Tests(unittest.TestCase):
+    def test_delta2_i3_full_suite_on_merged_sandbox_main_passes(self):
+        if os.environ.get("PF60_SKIP_D2_NESTED") == "1":
+            # Guard against recursive nested execution; keep 0S in full-file nested run.
+            return
+        top_res = _git("rev-parse", "--show-toplevel")
+        if top_res is None or top_res.returncode != 0:
+            self.skipTest("not a git checkout")
+        anc = _git("merge-base", "--is-ancestor", WIRE_COMMIT, "HEAD")
+        if anc is None or anc.returncode != 0:
+            self.skipTest("WIRE_COMMIT not ancestor of HEAD")
+        if not os.path.isdir(SCRATCH_DEFAULT):
+            self.skipTest("SCRATCH absent")
+        top_dir = top_res.stdout.decode("utf-8").strip()
+        head_sha = _git("rev-parse", "HEAD").stdout.decode("utf-8").strip()
+
+        tmp = tempfile.TemporaryDirectory(prefix="i979_d2_sb_")
+        tmp_path = tmp.name
+        try:
+            sb_main = os.path.join(tmp_path, "main")
+            git = shutil.which("git")
+            clone_res = subprocess.run(
+                [git, "--no-optional-locks", "clone", "--no-hardlinks", "--no-checkout",
+                 top_dir, sb_main],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if clone_res.returncode != 0:
+                raise AssertionError(clone_res.stderr.decode("utf-8", "replace"))
+            _sb_git(sb_main, "remote", "remove", "origin")
+            _sb_git(sb_main, "checkout", "-q", "-B", "main", BASE_COMMIT_FULL)
+            _sb_git(sb_main, "branch", "-f", "feat_d2", head_sha)
+            _sb_git(sb_main, "merge", "--ff-only", "feat_d2")
+
+            main_comp = os.path.join(sb_main, "competitions", "petfinder-ai-fur-good")
+            changed = False
+            for rel, src_path in (
+                ("tests/test_v60_routes_wire.py", THIS_PATH),
+                ("docs/V60_ROUTES_WIRE_STAGING.md", DOC_PATH),
+            ):
+                dst_path = os.path.join(main_comp, *rel.split("/"))
+                src_bytes = _read_bytes(src_path)
+                if _read_bytes(dst_path) != src_bytes:
+                    with open(dst_path, "wb") as fh:
+                        fh.write(src_bytes)
+                    _sb_git(sb_main, "add", "competitions/petfinder-ai-fur-good/" + rel)
+                    changed = True
+            if changed:
+                _sb_git(sb_main, "-c", "commit.gpgsign=false", "commit", "-m", "d2 sandbox sync")
+
+            has_train_csv = False
+            train_src = _find_train_csv()
+            if train_src is not None:
+                train_dst = os.path.join(main_comp, "data", "raw", "train.csv")
+                os.makedirs(os.path.dirname(train_dst), exist_ok=True)
+                shutil.copyfile(train_src, train_dst)
+                has_train_csv = True
+
+            self.assertEqual(_sb_git(sb_main, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+            env = dict(os.environ)
+            env.pop("PF60_REQUIRE_CLEAN_WORKTREE", None)
+            env["PF60_SKIP_D2_NESTED"] = "1"
+            res = subprocess.run(
+                [
+                    sys.executable, "-I", "-B", "-W", "error", "-m", "unittest", "discover",
+                    "-v", "-s", "tests", "-t", ".", "-p", "test_v60_routes_wire.py",
+                ],
+                cwd=main_comp,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            err = res.stderr.decode("utf-8", "replace")
+            self.assertEqual(res.returncode, 0, err)
+            self.assertNotIn("ResourceWarning", err)
+            self.assertIn("Ran 18 tests", err)
+            for d1_name in (
+                "test_delta1_i1_additive_pr1_commit_passes",
+                "test_delta1_i2a_sandbox_main_advance_passes",
+                "test_delta1_i2b_sandbox_main_ff_merge_passes",
+                "test_delta1_negative_guard_immutable_40_modify_or_delete_fails",
+            ):
+                self.assertIn(d1_name, err)
+            if has_train_csv:
+                self.assertIn("\nOK\n", err)
+                self.assertNotIn("skipped", err)
+        finally:
+            tmp.cleanup()
+        self.assertFalse(os.path.exists(tmp_path))
 
 
 if __name__ == "__main__":
