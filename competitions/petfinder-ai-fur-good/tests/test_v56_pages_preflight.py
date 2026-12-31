@@ -38,6 +38,7 @@ def needed_rels():
     rels = set(P.FROZEN) | set(P.OWN)
     for d, names in P.SITE_DIRS.items():
         rels.update(d + "/" + n for n in names)
+    rels.update(rel for _, rel in P.EARLIER_LINKS)
     return sorted(rels)
 
 
@@ -598,7 +599,7 @@ class Item801DagTests(TreeCase):
 
 
 # git tree id of web/v56_portal when index.html carries mode 100755 (what git and the layer-2 verifier compute).
-EXEC_TREE_PREFIX = "5623df427921"
+EXEC_TREE_PREFIX = "cd8aa7e7176e"
 
 
 class Item801Delta1Tests(TreeCase):
@@ -663,6 +664,43 @@ class Item801Delta1Tests(TreeCase):
             with self.assertRaises(P.Refusal):
                 P.check_portal_tree(files, modes)
         self.assertEqual(P.check_portal_tree({1: b"a", "x": b"b"}), [])
+
+
+class V57Dem4Tests(TreeCase):
+    """v5.7 C-DEM-4: the portal links the 4 earlier routes (existence-only targets, 0 new content pins)."""
+
+    def test_earlier_hrefs_constant(self):
+        self.assertEqual(P.EARLIER_HREFS, ("../", "../v5/", "../v51/", "../v52/"))
+        self.assertEqual(P.LINKS, ("../v56/index.html", "../v56_share_studio/index.html",
+                                   "../v56_photo_enhancer/index.html"))
+
+    def test_real_tree_go_with_new_portal_tree(self):
+        rep = P.verify_tree(COMP)
+        self.assertEqual((rep["status"], rep["findings"]), ("PAGES_PREFLIGHT_GO", []))
+        self.assertEqual(rep["portal_tree"], P.PORTAL_TREE)
+        self.assertEqual(rep["earlier_links"], list(P.EARLIER_HREFS))
+
+    def test_each_earlier_href_exactly_once(self):
+        for href in P.EARLIER_HREFS:
+            self.assertEqual(HTML.count('<a href="%s">' % href), 1, href)
+            self.assertEqual(html_codes('<a href="%s">' % href, '<a href="../v56/index.html">'), ["HTML_LINKS"])
+        dup = HTML.replace("</ol>\n</section>\n<section", '</ol>\n<a href="../v5/">x</a>\n</section>\n<section', 1)
+        self.assertIn("HTML_LINKS", P.codes(P.scan_html(dup)))
+
+    def test_root_absolute_external_and_missing_target(self):
+        self.assertEqual(html_codes('<a href="../v52/">', '<a href="/v52/">'), ["HTML_HREF", "HTML_LINKS"])
+        self.assertIn("HTML_HREF", html_codes('<a href="../v52/">', '<a href="https://example.org/v52/">'))
+        os.remove(self.p("web/v52/index.html"))
+        self.assertEqual(self.codes(), ["FILE_UNSAFE", "LINK_TARGET"])
+
+    def test_csp_media_and_honesty_kept(self):
+        self.assertEqual(HTML.count(P.CSP_LINE), 1)
+        for tag in ("<video", "<iframe", "<audio", "<embed", "<object"):
+            self.assertNotIn(tag, HTML.lower())
+        for token in P.URL_TOKENS:
+            self.assertNotIn(token, HTML.replace(P.CSP_LINE, "", 1).lower())
+        for fact in P.DEMO_FACTS + ("MP4_HOLD_PENDING_KOKORO", "NEEDS_NATIVE_REVIEW"):
+            self.assertIn(fact, HTML)
 
 
 if __name__ == "__main__":

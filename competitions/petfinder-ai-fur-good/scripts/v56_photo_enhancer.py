@@ -61,7 +61,7 @@ FROZEN_TREES = {
     "web/v51": "093cdffaa9cb65deb7fdf88da50470a97a42d7cc",
     "web/v52": "d5bc3311421d1ebd1e916e7ac07c1244e5f9cb21",
     "web/v56": "6d8d897e6ca9867fbab1fda3211c966e659b803a",
-    "web/v56_portal": "83201fe1769247d291dc75814cb789723ddf14ad",
+    "web/v56_portal": "bea98e1106a37be7a11bf5e38955a9206ec823b3",
     "web/v56_share_studio": "768d2b05ed1bc3ceedb8827d9aa390efeb5712be",
 }
 # Frozen files: (bytes, SHA-256). Item 801: the downstream verifiers scripts/v56_pages_preflight.py (layer 3) and

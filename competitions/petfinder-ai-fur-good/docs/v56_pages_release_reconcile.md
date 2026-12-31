@@ -140,8 +140,8 @@ re-review finding (`D1-I-1` to `D1-I-3`, `D1-N-1`, `D1-N-2`) with its fresh prob
 ## Item 801 DAG layer 4
 
 Item 801 links the zero-upload photo enhancer from the portal. `DEPLOY_ROUTES` now has four routes: the
-`/v56_portal/` pins moved to the resealed portal (`index.html` `2,639 B` `76271d538695`, `MANIFEST.json` `425 B`
-`f28a50f747c8`, `app.css` unchanged `6cd6f291ced2`), and `/v56_photo_enhancer/` was appended with the four frozen
+`/v56_portal/` pins moved to the resealed portal (`index.html` `3,191 B` `bf75bcf186ce`, `MANIFEST.json` `425 B`
+`334fbdfeb768`, `app.css` unchanged `6cd6f291ced2`), and `/v56_photo_enhancer/` was appended with the four frozen
 files of Item 786 D6 (`MANIFEST.json` `649 B` `825fc1d03652`, `app.css` `2,315 B` `0b730b57d3c4`, `enhancer.js`
 `13,474 B` `491f2a90c87d`, `index.html` `4,002 B` `3cd6d3935eeb`; status keys required). `PRESERVE_ROUTES` is
 byte-for-byte unchanged, 4 deploy plus 4 preserved routes stay well under `MAX_ROUTES`, and no scanner exemption
