@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Fur Good v6.0 photo coach [simulated]</title>
+<link rel="stylesheet" href="coach.css">
+<script src="coach.js" defer></script>
+</head>
+<body>
+<header class="top">
+<h1>AI Fur Good v6.0 shelter photo coach</h1>
+<p class="banner">Zero upload: every pixel stays in this browser tab. Nothing is sent, posted or stored.
+Three quick checks help a shelter make a usable first photo for a listing that has none.</p>
+<p class="banner">Camera data such as location is removed on export.</p>
+<p class="status">Real-phone checks: NOT_YET_RUN. Shelter outcomes: UNMEASURED_PENDING_PILOT. The checks
+are a pixel heuristic; they never promise that a pet will find a home.</p>
+<noscript><p class="banner">The coach needs scripts turned on. The printable card works without them.</p></noscript>
+</header>
+<main>
+<section class="panel" aria-labelledby="s1-h">
+<h2 id="s1-h">Pick a photo</h2>
+<label for="f-file">Photo (PNG, JPEG or WebP; read on this device only, max 25 MB)</label>
+<input id="f-file" type="file" accept="image/png,image/jpeg,image/webp">
+<p class="note" id="src-note">No photo loaded yet.</p>
+</section>
+<section class="panel" aria-labelledby="s2-h">
+<h2 id="s2-h">Three checks</h2>
+<ol>
+<li>Light (exposure and clipping): <span id="s-light">waiting for a photo</span></li>
+<li>Focus (Laplacian variance): <span id="s-focus">waiting for a photo</span></li>
+<li>Framing (1:1 or 4:3): <span id="s-frame">waiting for a photo</span></li>
+</ol>
+<p class="note" id="m-out"></p>
+<label for="f-crop">Centred crop</label>
+<select id="f-crop">
+<option value="none">No crop</option>
+<option value="1:1">1:1 square</option>
+<option value="4:3">4:3 (3:4 for tall photos)</option>
+</select>
+</section>
+<section class="panel" aria-labelledby="s3-h">
+<h2 id="s3-h">Preview and save</h2>
+<canvas id="c-view" width="320" height="240"></canvas>
+<p><button id="b-save" type="button" disabled>Save PNG (v60-photo-coach.png)</button></p>
+<p class="note">The saved file is a fresh PNG drawn from the canvas: no original file name, and camera data
+such as location is removed on export.</p>
+</section>
+<section class="panel" aria-labelledby="s4-h">
+<h2 id="s4-h">Printable guide</h2>
+<p><a href="card.html">Open the printable A4 photo guide card</a> (English, Bahasa Melayu and Chinese; BM
+and ZH: NEEDS_NATIVE_REVIEW).</p>
+</section>
+</main>
+<footer>See also <a href="../v60_action_bridge/">the v6.0 action bridge</a> and
+<a href="../v60_fundraising_poster/">the v6.0 fundraising poster</a>.</footer>
+</body>
+</html>

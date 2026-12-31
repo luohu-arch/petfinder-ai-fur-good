@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Fur Good v6.0 fundraising poster [simulated]</title>
+<link rel="stylesheet" href="poster.css">
+<link rel="stylesheet" href="print.css" media="print">
+<script src="poster.js" defer></script>
+</head>
+<body>
+<header class="top">
+<h1>AI Fur Good v6.0 trilingual fundraising poster</h1>
+<p class="banner">Offline and zero upload: the poster is drawn inside this browser tab. Nothing is sent, posted
+or stored. Every example is [simulated]. Posters never show internal queue labels, waiting-time estimates or
+adoption predictions.</p>
+<p class="status">BM and ZH copy: NEEDS_NATIVE_REVIEW. Shelter outcomes: UNMEASURED_PENDING_PILOT. The QR box is
+a placeholder and encodes nothing. Bank, payment and account details, phone numbers and web addresses are
+refused.</p>
+<noscript><p class="banner">The editor needs scripts turned on. The pre-rendered samples below work without
+scripts.</p></noscript>
+</header>
+<main class="layout">
+<section class="panel editor" aria-labelledby="ed-h">
+<h2 id="ed-h">1. Poster details</h2>
+<label for="f-fmt">Format</label>
+<select id="f-fmt">
+<option value="whatsapp">whatsapp (1080 x 1080)</option>
+<option value="instagram">instagram (1080 x 1350)</option>
+<option value="xiaohongshu">xiaohongshu (1242 x 1660)</option>
+<option value="a4_print">a4_print (2480 x 3508)</option>
+</select>
+<label for="f-lang">Language</label>
+<select id="f-lang">
+<option value="en">English</option>
+<option value="bm">Bahasa Melayu</option>
+<option value="zh">&#x4e2d;&#x6587; (Chinese)</option>
+</select>
+<label for="f-name">Shelter name (at most 40 characters, no contact or payment details)</label>
+<input id="f-name" type="text" maxlength="40" value="[simulated] Example Shelter">
+<label for="f-goal">Goal in MYR (optional, whole number 1 to 100,000)</label>
+<input id="f-goal" type="text" inputmode="numeric" maxlength="6" value="5000">
+<p class="err" id="err" role="alert"></p>
+<p class="badge" id="badge" hidden>NEEDS_NATIVE_REVIEW: this language has not been checked by a native speaker
+yet.</p>
+<button id="b-svg" type="button">Download SVG</button>
+<button id="b-png" type="button">Download PNG</button>
+<button id="b-print" type="button">Print</button>
+<p class="note">Files are saved as v60-poster-FORMAT-LANGUAGE.svg or .png. Donate only through the shelter's
+official channel and verify in person.</p>
+</section>
+<section class="panel" aria-labelledby="pv-h">
+<h2 id="pv-h">2. Preview</h2>
+<div id="preview" class="preview"></div>
+<h3>Text on this poster</h3>
+<ul id="facts"></ul>
+</section>
+<section class="panel no-print" aria-labelledby="sm-h">
+<h2 id="sm-h">3. Static samples</h2>
+<p>Twelve pre-rendered [simulated] samples (4 formats x 3 languages) with the same text as a list:
+<a href="samples/index.html">open the sample list</a>.</p>
+</section>
+</main>
+<footer>See also <a href="../v60_action_bridge/">the v6.0 action bridge</a> and
+<a href="../v60_photo_coach/">the v6.0 photo coach</a>.</footer>
+</body>
+</html>

@@ -1,0 +1,51 @@
+{
+ "c_dem_1": {
+  "baseline": "75/5",
+  "note": "no narrated video exists; no shelter pilot has run; outcomes UNMEASURED_PENDING_PILOT",
+  "video": "MP4_HOLD_PENDING_KOKORO",
+  "weights": "HOLD_KOKORO_WEIGHTS_MISSING"
+ },
+ "csp": "default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+ "figure_sources": {
+  "folds": "protocol.folds",
+  "healthy_photo": "arms.mondrian_tier_photo_health.per_photo_health_coverage.healthy_photo",
+  "mondrian_worst_tier": "arms.mondrian_tier.worst_shelter_tier_coverage",
+  "no_photo": "arms.mondrian_tier_photo_health.per_photo_health_coverage.no_photo",
+  "no_photo_n": "dataset.photo_health_row_counts.no_photo",
+  "pooled_worst_tier": "arms.baseline_abs.worst_shelter_tier_coverage (singleton)",
+  "spread_after_pp": "arms.mondrian_tier.per_shelter_tier_coverage max - min",
+  "spread_before_pp": "arms.baseline_abs.per_shelter_tier_coverage max - min",
+  "target": "protocol.target_coverage"
+ },
+ "figures": {
+  "folds": "5",
+  "healthy_photo": "0.8974",
+  "mondrian_worst_tier": "0.8929",
+  "no_photo": "0.8731",
+  "no_photo_n": "323",
+  "pooled_worst_tier": "0.8713",
+  "spread_after_pp": "0.88",
+  "spread_before_pp": "7.02",
+  "target": "0.90"
+ },
+ "files": [
+  {
+   "path": "bridge.css",
+   "sha256": "80e7bad11532c2cd9d3e5b48138e7852843976d8ce22b32363b039d374e63922"
+  },
+  {
+   "path": "index.html",
+   "sha256": "1bf4fb9d113a30e58af55c161058db3589d45bab0ddc6e16b996070b25c10ee8"
+  }
+ ],
+ "generator": "v60_photo_coach_and_bridge_gen",
+ "pack873_sums": "643cf05f4affe63a6795e591cf0db3cf5ff13d1ae4c51904a36d6efa87cc5ac3",
+ "real_phone_checks": "NOT_YET_RUN",
+ "route": "/v60_action_bridge/",
+ "scripts": 0,
+ "snapshot_path": "competitions/petfinder-ai-fur-good/web/v59_mondrian_triage/mondrian_eval_snapshot.json",
+ "snapshot_sha256": "4dd9b9043f62055b1dadc55ddfc8346b72ad2e1dd4e7053edbf3b1f154725cbe",
+ "status": "UNMEASURED_PENDING_PILOT",
+ "version": "6.0.0-pr3",
+ "wording": "listing-count tier"
+}

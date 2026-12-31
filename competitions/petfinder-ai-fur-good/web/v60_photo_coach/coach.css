@@ -1,0 +1,16 @@
+body { margin: 0; font-family: sans-serif; background: #fffaf2; color: #222222; line-height: 1.5; }
+.top { background: #2e6b3f; color: #ffffff; padding: 16px 24px; }
+.top h1 { margin: 0 0 8px; font-size: 26px; }
+.top a { color: #ffffff; }
+.banner, .status { margin: 4px 0; font-size: 16px; }
+main { max-width: 60em; padding: 8px 24px 24px; }
+.panel { background: #ffffff; border: 1px solid #d8cfc0; border-radius: 8px; padding: 16px; margin: 16px 0; }
+.note { color: #555555; font-size: 16px; }
+.fig { font-weight: 700; }
+.badge { background: #fff3cd; color: #222222; border: 1px solid #8a6d00; padding: 2px 8px; font-size: 16px; }
+.ok { color: #1d5e2f; font-weight: 700; }
+.retake { color: #8a1c14; font-weight: 700; }
+canvas { max-width: 100%; height: auto; border: 1px solid #d8cfc0; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #d8cfc0; padding: 4px 8px; text-align: left; }
+footer { padding: 16px 24px; color: #555555; }

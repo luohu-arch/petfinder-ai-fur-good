@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080"
+ viewBox="0 0 1080 1080" role="img" aria-labelledby="pt" lang="en">
+<title id="pt">Help us care for rescued pets - [simulated] Example Shelter</title>
+<rect x="0" y="0" width="1080" height="1080" fill="#fffaf2"/>
+<rect x="0" y="0" width="1080" height="150" fill="#2e6b3f"/>
+<text x="60" y="95" font-family="sans-serif" font-size="40" font-weight="700" fill="#ffffff"
+>[simulated] Example Shelter</text>
+<text x="60" y="240" font-family="sans-serif" font-size="64" font-weight="700" fill="#222222"
+>Help us care for rescued</text>
+<text x="60" y="320" font-family="sans-serif" font-size="64" font-weight="700" fill="#222222"
+>pets</text>
+<text x="60" y="410" font-family="sans-serif" font-size="30" font-weight="400" fill="#222222"
+>Your gift helps with food, vaccines and vet care.</text>
+<text x="60" y="472" font-family="sans-serif" font-size="40" font-weight="700" fill="#222222"
+>Fundraising goal: MYR 5,000</text>
+<rect x="60" y="512" width="960" height="36" fill="none"
+ stroke="#222222" stroke-width="3"/>
+<rect x="60" y="588" width="240" height="240" fill="#ffffff"
+ stroke="#222222" stroke-width="3" stroke-dasharray="12 8"/>
+<text x="330" y="708" font-family="sans-serif" font-size="22" font-weight="400" fill="#555555"
+>QR placeholder: encodes nothing</text>
+<text x="60" y="927" font-family="sans-serif" font-size="30" font-weight="700" fill="#222222"
+>Donate only through the shelter&#x27;s official channel and</text>
+<text x="60" y="969" font-family="sans-serif" font-size="30" font-weight="700" fill="#222222"
+>verify in person.</text>
+<text x="60" y="1020" font-family="sans-serif" font-size="22" font-weight="400" fill="#555555"
+>Made offline on this device; nothing was uploaded.</text>
+</svg>

@@ -1,0 +1,4 @@
+header, footer, .editor, .no-print, h2, h3, #facts { display: none; }
+.layout, .panel { display: block; padding: 0; margin: 0; border: 0; }
+.preview svg { width: 100%; height: auto; border: 0; }
+@page { size: A4; margin: 0; }

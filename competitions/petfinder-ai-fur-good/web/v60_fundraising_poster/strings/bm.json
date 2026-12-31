@@ -1,0 +1,44 @@
+[
+ {
+  "key": "body",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "Sumbangan anda membantu makanan, vaksin dan rawatan veterinar."
+ },
+ {
+  "key": "fine",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "Dibuat di luar talian pada peranti ini; tiada apa dimuat naik."
+ },
+ {
+  "key": "goal_label",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "Sasaran kutipan dana"
+ },
+ {
+  "key": "goal_none",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "Setiap sumbangan membantu."
+ },
+ {
+  "key": "qr_label",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "Ruang QR: tiada kandungan"
+ },
+ {
+  "key": "safety",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "Derma hanya melalui saluran rasmi pusat perlindungan dan sahkan secara bersemuka."
+ },
+ {
+  "key": "title",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "Bantu kami menjaga haiwan yang diselamatkan"
+ }
+]

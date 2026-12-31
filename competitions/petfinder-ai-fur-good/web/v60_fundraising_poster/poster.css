@@ -1,0 +1,14 @@
+body { margin: 0; font-family: sans-serif; background: #fffaf2; color: #222222; line-height: 1.45; }
+.top { background: #2e6b3f; color: #ffffff; padding: 16px 24px; }
+.top h1 { margin: 0 0 8px; font-size: 26px; }
+.banner, .status { margin: 4px 0; font-size: 16px; }
+.layout { display: flex; flex-wrap: wrap; gap: 24px; padding: 24px; }
+.panel { flex: 1 1 420px; background: #ffffff; border: 1px solid #d8cfc0; border-radius: 8px; padding: 16px; }
+label { display: block; margin-top: 12px; font-weight: 700; }
+input, select, button { font: inherit; margin-top: 4px; }
+button { margin: 12px 8px 0 0; padding: 8px 14px; }
+.note { color: #555555; font-size: 16px; }
+.err { color: #8a1c14; font-weight: 700; min-height: 1.4em; }
+.badge { background: #fff3cd; color: #222222; border: 1px solid #8a6d00; padding: 6px 10px; }
+.preview svg { width: 100%; height: auto; border: 1px solid #d8cfc0; }
+footer { padding: 16px 24px; color: #555555; }

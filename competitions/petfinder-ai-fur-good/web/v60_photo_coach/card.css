@@ -1,0 +1,8 @@
+body { margin: 0; font-family: sans-serif; background: #fffaf2; color: #222222; }
+.card { max-width: 190mm; margin: 0 auto; padding: 12mm; }
+h1 { font-size: 28px; margin: 0 0 4px; }
+h2 { font-size: 22px; margin: 18px 0 6px; border-top: 4px solid #2e6b3f; padding-top: 8px; }
+li { font-size: 20px; margin: 4px 0; }
+.honest { font-size: 18px; color: #222222; font-weight: 700; }
+.badge { font-size: 16px; color: #555555; }
+.note { font-size: 16px; color: #555555; }

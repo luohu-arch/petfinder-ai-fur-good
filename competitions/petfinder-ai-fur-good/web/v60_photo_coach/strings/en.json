@@ -1,0 +1,50 @@
+[
+ {
+  "key": "honest",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Camera data such as location is removed on export."
+ },
+ {
+  "key": "tip_1",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Use natural light near a window"
+ },
+ {
+  "key": "tip_2",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Shoot at the pet's eye level"
+ },
+ {
+  "key": "tip_3",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Use a plain background"
+ },
+ {
+  "key": "tip_4",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "One pet per photo"
+ },
+ {
+  "key": "tip_5",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "No people's faces"
+ },
+ {
+  "key": "tip_6",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "No house numbers or car plates"
+ },
+ {
+  "key": "title",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Shelter photo guide"
+ }
+]

@@ -1,0 +1,44 @@
+[
+ {
+  "key": "body",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "\u60a8\u7684\u6350\u52a9\u7528\u4e8e\u98df\u7269\u3001\u75ab\u82d7\u548c\u517d\u533b\u62a4\u7406"
+ },
+ {
+  "key": "fine",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "\u5728\u672c\u8bbe\u5907\u79bb\u7ebf\u5236\u4f5c\uff0c\u672a\u4e0a\u4f20\u4efb\u4f55\u5185\u5bb9"
+ },
+ {
+  "key": "goal_label",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "\u7b79\u6b3e\u76ee\u6807"
+ },
+ {
+  "key": "goal_none",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "\u6bcf\u4e00\u4efd\u5fc3\u610f\u90fd\u6709\u5e2e\u52a9"
+ },
+ {
+  "key": "qr_label",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "\u4e8c\u7ef4\u7801\u5360\u4f4d\uff1a\u4e0d\u542b\u4efb\u4f55\u5185\u5bb9"
+ },
+ {
+  "key": "safety",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "\u53ea\u7ecf\u6536\u5bb9\u6240\u5b98\u65b9\u6e20\u9053\u6350\u6b3e\uff0c\u5e76\u5f53\u9762\u6838\u5b9e"
+ },
+ {
+  "key": "title",
+  "review_status": "NEEDS_NATIVE_REVIEW",
+  "reviewer_initials": "",
+  "text": "\u5e2e\u52a9\u6211\u4eec\u7167\u987e\u83b7\u6551\u7684\u5ba0\u7269"
+ }
+]

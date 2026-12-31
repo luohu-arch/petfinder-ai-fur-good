@@ -1,0 +1,44 @@
+[
+ {
+  "key": "body",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Your gift helps with food, vaccines and vet care."
+ },
+ {
+  "key": "fine",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Made offline on this device; nothing was uploaded."
+ },
+ {
+  "key": "goal_label",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Fundraising goal"
+ },
+ {
+  "key": "goal_none",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Every gift helps."
+ },
+ {
+  "key": "qr_label",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "QR placeholder: encodes nothing"
+ },
+ {
+  "key": "safety",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Donate only through the shelter's official channel and verify in person."
+ },
+ {
+  "key": "title",
+  "review_status": "EN_SOURCE",
+  "reviewer_initials": "",
+  "text": "Help us care for rescued pets"
+ }
+]

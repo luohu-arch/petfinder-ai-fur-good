@@ -1,0 +1,75 @@
+{
+ "allowed_types": [
+  "image/png",
+  "image/jpeg",
+  "image/webp"
+ ],
+ "c_dem_1": {
+  "baseline": "75/5",
+  "note": "no narrated video exists; no shelter pilot has run; outcomes UNMEASURED_PENDING_PILOT",
+  "video": "MP4_HOLD_PENDING_KOKORO",
+  "weights": "HOLD_KOKORO_WEIGHTS_MISSING"
+ },
+ "csp": "default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+ "exif_gate": "synthetic JPEG APP1 Exif + GPS IFD fixture stripped by PNG re-encode (pure stdlib)",
+ "export_name": "v60-photo-coach.png",
+ "files": [
+  {
+   "path": "card.css",
+   "sha256": "7c00300c576419329486b31d898819a05c57114c09267188d9396bf1cebbd2f3"
+  },
+  {
+   "path": "card.html",
+   "sha256": "4c46617216f5e995088ad5379705a6bddcb0f62c19023132a3ea7b46bf111bd3"
+  },
+  {
+   "path": "coach.css",
+   "sha256": "80e7bad11532c2cd9d3e5b48138e7852843976d8ce22b32363b039d374e63922"
+  },
+  {
+   "path": "coach.js",
+   "sha256": "5dfcd229022ad8f0c05569e81dbed70c1e6e0d3c008f0e530e1af545309da061"
+  },
+  {
+   "path": "index.html",
+   "sha256": "be154a36573d60f2968919406b25ec9cc9c2246c3d7575fe55357d98bc466eb1"
+  },
+  {
+   "path": "print.css",
+   "sha256": "8ee92e6dc5a5ee990f2fc46830e0af8cefe6dd01b1a2db7bb0f265bff57c0533"
+  },
+  {
+   "path": "strings/bm.json",
+   "sha256": "9681def3ef8e33fc29dcdcab5b0d381cdf480cb1aa3782633d78d293f49cd63a"
+  },
+  {
+   "path": "strings/en.json",
+   "sha256": "95962a7ca3ab4f419fe02a0fadd5d17d9b51f4976555ba3fc4e5d99e07e0cb6c"
+  },
+  {
+   "path": "strings/zh.json",
+   "sha256": "2af3a734c77a42b6a78adab4182f8d6169940afafccb5bb23a9922de2078844b"
+  }
+ ],
+ "generator": "v60_photo_coach_and_bridge_gen",
+ "real_phone_checks": "NOT_YET_RUN",
+ "review": {
+  "bm": "NEEDS_NATIVE_REVIEW",
+  "en": "EN_SOURCE",
+  "zh": "NEEDS_NATIVE_REVIEW"
+ },
+ "route": "/v60_photo_coach/",
+ "status": "UNMEASURED_PENDING_PILOT",
+ "thresholds": {
+  "ANALYSIS_MAX_SIDE": 512,
+  "ASPECT_TOL": 0.02,
+  "CLIP_HI": 250,
+  "CLIP_LO": 5,
+  "CLIP_MAX": 0.05,
+  "FOCUS_MIN": 60.0,
+  "LIGHT_MAX": 190,
+  "LIGHT_MIN": 70,
+  "MAX_FILE_BYTES": 26214400
+ },
+ "version": "6.0.0-pr3"
+}

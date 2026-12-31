@@ -1,0 +1,111 @@
+{
+ "c_dem_1": {
+  "baseline": "75/5",
+  "note": "no narrated video exists; no shelter pilot has run; outcomes UNMEASURED_PENDING_PILOT",
+  "video": "MP4_HOLD_PENDING_KOKORO",
+  "weights": "HOLD_KOKORO_WEIGHTS_MISSING"
+ },
+ "csp": "default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+ "files": [
+  {
+   "path": "index.html",
+   "sha256": "1c311c44b22706c471ac8479ffce1f34c7c6e86248ea3b8014fdf908712e6124"
+  },
+  {
+   "path": "poster.css",
+   "sha256": "96403c740b70d9af46d295b65ade7dc169a8a93c2fdd76690038f2de0d6ad8d1"
+  },
+  {
+   "path": "poster.js",
+   "sha256": "2cfc287934a880311866842785872354bc33fa95170e8df9e0167ba2082ae1a3"
+  },
+  {
+   "path": "print.css",
+   "sha256": "08d9819cfd27617114c51c54195b1adf7cf303caf53f6f14a6572b6e20974c7f"
+  },
+  {
+   "path": "samples/index.html",
+   "sha256": "9943656976a79362714f4e89c80de4ae4aa2c61d0a887cf003502ef71ff2af7b"
+  },
+  {
+   "path": "samples/v60-poster-a4_print-bm.svg",
+   "sha256": "d9b057bc1a760b0ce276532642ac20c87a3652325d92cadb2ce8ae3fb52b31f4"
+  },
+  {
+   "path": "samples/v60-poster-a4_print-en.svg",
+   "sha256": "e865aff7252f761280933055fb52f9b12b1f53512e53685477514595c89ff758"
+  },
+  {
+   "path": "samples/v60-poster-a4_print-zh.svg",
+   "sha256": "d360f66ae9c7170e3352877a812fb082c8fed089c3615bdca5cfe3ef72af37ac"
+  },
+  {
+   "path": "samples/v60-poster-instagram-bm.svg",
+   "sha256": "2002228585b9ec049430d1a2a46ff496ebae69d5f410caaeab40b452a244873a"
+  },
+  {
+   "path": "samples/v60-poster-instagram-en.svg",
+   "sha256": "4b089b07e81dca15feb15facba9cb19feca87a585e9eba64cf07ce8a5c088777"
+  },
+  {
+   "path": "samples/v60-poster-instagram-zh.svg",
+   "sha256": "3d9ccd65ea38675412148cbe06cd9117c761e392f5ef81b0fb1d0595cc856b62"
+  },
+  {
+   "path": "samples/v60-poster-whatsapp-bm.svg",
+   "sha256": "fc8317dca4b9e3edd59720429475cb1cce0ecc31f38a9dfde390436e114848bb"
+  },
+  {
+   "path": "samples/v60-poster-whatsapp-en.svg",
+   "sha256": "9aca59a5021eaa88244827bc494ff331af3bb4d8213d1654ebdb9cb85c6091f2"
+  },
+  {
+   "path": "samples/v60-poster-whatsapp-zh.svg",
+   "sha256": "616652de8bf8bc38846308d8e1c7ecbf89686bd066fbce3444ce5d88bb266de5"
+  },
+  {
+   "path": "samples/v60-poster-xiaohongshu-bm.svg",
+   "sha256": "9cfa2e74f5290a2f662ed1646f6b391b4e85808b14585ea8a0d590b159cc6f37"
+  },
+  {
+   "path": "samples/v60-poster-xiaohongshu-en.svg",
+   "sha256": "446fce523d168ca2aafe26f68883136498a6b12ae57f82412fb9af215b45a5b0"
+  },
+  {
+   "path": "samples/v60-poster-xiaohongshu-zh.svg",
+   "sha256": "d1270dcf14ca1b191a55c974c1f4da62a8230035058e9e32e8d22322961424fc"
+  },
+  {
+   "path": "strings/bm.json",
+   "sha256": "aadc971cc967eed25cc405d0a0bc38b852f0b8c93ca7e85a6f7dd9798e7e91df"
+  },
+  {
+   "path": "strings/en.json",
+   "sha256": "395902866ed93699d24c2dad5eb27072fdd070b1f4fa01fa9322f42ce45e9435"
+  },
+  {
+   "path": "strings/zh.json",
+   "sha256": "411f8a2fe69f8cdca5b0bf3d500ff6d55602d6c5ddc11b383152c851f9ffc8bf"
+  },
+  {
+   "path": "tokens.json",
+   "sha256": "1173c326059c1242a45dd0c0cfb7e83f91e62ea588b0e20d653a43aada7a33cf"
+  }
+ ],
+ "generator": "v60_fundraising_poster_gen",
+ "review": {
+  "bm": "NEEDS_NATIVE_REVIEW",
+  "en": "EN_SOURCE",
+  "zh": "NEEDS_NATIVE_REVIEW"
+ },
+ "route": "/v60_fundraising_poster/",
+ "rules": [
+  "R1 no tier text, tier colour or urgency word",
+  "R2 no wait-time interval or prediction",
+  "R3 goal MYR 1..100000, no payment/contact/URL, QR placeholder only",
+  "R4 fixed official-channel safety line EN/BM/ZH",
+  "R5 per-language ASCII JSON tables"
+ ],
+ "status": "UNMEASURED_PENDING_PILOT",
+ "version": "6.0.0-pr2"
+}
