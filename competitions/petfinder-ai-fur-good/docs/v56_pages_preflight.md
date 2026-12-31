@@ -104,7 +104,7 @@ with C-level bytes passes, and the tag-stripped views are scanned only when they
 
 The pins form one acyclic graph. Layer 0 is the frozen pages (`web/v5`, `web/v51`, `web/v52`, `web/v56`,
 `web/v56_share_studio`, `web/v56_photo_enhancer`, top-level `web/`); layer 1 is this portal; layer 2 is
-`scripts/v56_photo_enhancer.py`, which pins the portal git tree `536bd9bf5ad8` and no downstream script; layer 3
+`scripts/v56_photo_enhancer.py`, which pins the portal git tree `2d8837965257` and no downstream script; layer 3
 is this verifier, which pins layers 0 and 2 by SHA-256 and checks layer 1 on disk: `verify` reports
 `portal_tree` and `portal_tree_matches_layer2_pin`, and holds with `PORTAL_TREE` when the on-disk portal tree id
 differs from `PORTAL_TREE` (the value the layer-2 verifier pins; a unit test reads it from that file with `ast`).
@@ -135,13 +135,24 @@ existence-only member; its bytes stay pinned by `tests/test_v59_promote_readines
 and its `FROZEN` sha256 here is now `da201bdda01b`. `simulate-matrix` gained 3 rows (88 in total); the report
 lists `v59_links`.
 
+v6.0 (Item 989 PR1 portal wire, local unpushed staging): the portal applies PR1 P1..P5 and gains a `New in v6.0`
+panel linking `../v60_action_bridge/index.html`, `../v60_photo_coach/index.html`, and
+`../v60_fundraising_poster/index.html` (`V60_HREFS`) once each. `read_tree` reads the three target index pages
+as existence-only members; their bytes stay locked 40/40 by `tests/test_v60_routes_wire.py` and
+`tests/test_v60_pr1_portal_wire.py`, and a missing target holds with `LINK_TARGET`. `PORTAL_TREE` moves
+`536bd9bf5ad8` -> `2d8837965257` (index.html 5,050 B `3b9d7869b1b0`, MANIFEST.json 425 B `1580877503fd`), the
+layer-2 verifier pin moves with it and its `FROZEN` sha256 here is now `565023dc66fc`. `simulate-matrix` gained
+9 rows (97 in total); the report lists `v60_links`. Merge hold applies per PR1 spec Section 0 until BM/ZH native
+review, real-phone/desktop smoke test, and Item 968 N1/N4 sign-off.
+
 Item 801 Delta-1 (R0 `I-1`, `I-2`, `N-1`, `N-3`):
 
 - File modes. `read_tree` records each portal file's executable bit (`st_mode & 0o111`) and `verify_tree` passes
   those modes to `check_portal_tree` and to the report, so `portal_tree_id` encodes `100755` for an executable
   file and `100644` otherwise, exactly as git and the layer-2 verifier do. A `chmod 0o755` on
-  `web/v56_portal/index.html` gives tree `2a1e6d40edcd...` (Item 890), `portal_tree_matches_layer2_pin` false and a
-  `PORTAL_TREE` hold (the layer-2 verifier holds with `FROZEN_TREE` on the same disk).
+  `web/v56_portal/index.html` gives tree `9ebd0fbef676...` (Item 989 PR1; was `2a1e6d40edcd...` at Item 890),
+  `portal_tree_matches_layer2_pin` false and a `PORTAL_TREE` hold (the layer-2 verifier holds with `FROZEN_TREE`
+  on the same disk).
 - Extra entries. When any `SITE_LISTING` or `FILE_UNSAFE` finding targets `web/v56_portal` or a path inside it
   (an extra file, a subdirectory, a symlink, a missing or wrong-case file), the report sets `portal_tree` to
   `null` and `portal_tree_matches_layer2_pin` to false: the three portal files alone no longer describe the
@@ -151,7 +162,7 @@ Item 801 Delta-1 (R0 `I-1`, `I-2`, `N-1`, `N-3`):
   `{portal name: bool}` map. `check_portal_tree(files, modes=None)` raises `Refusal` when `files` is not a
   `dict` or `modes` is not `None` / such a map.
 - Pure vs disk. `verify_files` is a pure in-memory check and never emits `PORTAL_TREE`: a `{path: bytes}` map has
-  no file modes, and the 88 `simulate-matrix` rows reseal the portal on purpose, so every row would also gain
+  no file modes, and the 97 `simulate-matrix` rows reseal the portal on purpose, so every row would also gain
   `PORTAL_TREE`. The layer-1 pin is enforced on disk by `verify_tree` only. A report built directly from
   `verify_files` findings can therefore read `PAGES_PREFLIGHT_GO` next to `portal_tree_matches_layer2_pin`
   false; only `verify` (that is, `verify_tree`) output is a publish decision.

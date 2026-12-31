@@ -93,11 +93,14 @@ class DagLayerTests(unittest.TestCase):
     DOWNSTREAM = ("scripts/v56_pages_preflight.py", "scripts/v56_pages_release_reconcile.py")
 
     def test_portal_tree_repinned_to_three_link_hub(self):
-        self.assertEqual(pe.FROZEN_TREES["web/v56_portal"], "536bd9bf5ad8ac334f1e2ed86a9f5f8589fdd7ac")
+        self.assertEqual(
+            pe.FROZEN_TREES["web/v56_portal"],
+            "2d8837965257aeb2233d900598876a2e9cfa0848",  # PR1 (Item 989)
+        )
         with open(os.path.join(ROOT, "web/v56_portal/index.html"), "rb") as fh:
             html = fh.read().decode("ascii")
         self.assertEqual(html.count('<a href="../v56_photo_enhancer/index.html">'), 1)
-        self.assertIn("links to the three offline v5.6 pages", html)
+        self.assertIn("links every offline AI Fur Good page", html)  # PR1 (Item 989, P3)
 
     def test_no_downstream_pins(self):
         for rel in self.DOWNSTREAM:
@@ -120,7 +123,7 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(pe.dumps(a), pe.dumps(b))
         self.assertEqual(a["frozen_trees"]["web/v56"], "6d8d897e6ca9")
         self.assertEqual(a["frozen_trees"]["web/v56_share_studio"], "768d2b05ed1b")
-        self.assertEqual(a["frozen_trees"]["web/v56_portal"], "536bd9bf5ad8")
+        self.assertEqual(a["frozen_trees"]["web/v56_portal"], "2d8837965257")  # PR1 (Item 989)
 
     def test_matrix_go(self):
         rep, rc = pe.simulate_matrix(ROOT)

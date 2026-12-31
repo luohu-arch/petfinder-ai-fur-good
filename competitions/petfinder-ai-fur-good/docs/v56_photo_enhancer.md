@@ -63,7 +63,7 @@ input was refused: stdout is empty and stderr holds one ASCII line. There is no 
 `verify` reads the four page files, the three own code files, 11 frozen files (9 prior `scripts/v56_*.py`, the
 v5.2.1 writeup draft and launch card; bytes + SHA-256) and six frozen web trees. Each frozen tree is pinned by its
 git tree object id, recomputed from the files on disk, so any added, removed or edited file fails:
-`web/v56` `6d8d897e6ca9`, `web/v56_share_studio` `768d2b05ed1b`, `web/v56_portal` `536bd9bf5ad8`, `web/v5`
+`web/v56` `6d8d897e6ca9`, `web/v56_share_studio` `768d2b05ed1b`, `web/v56_portal` `2d8837965257`, `web/v5`
 `c7160e0d2f69`, `web/v51` `093cdffaa9cb`, `web/v52` `d5bc3311421d`. With `--train-csv` the file must match the
 frozen `data/raw/train.csv` pin (6,690,166 B, `589f0edc5cac`) and its 20,588 RescuerID and PetID values are
 searched for in all seven own files. `--out` writes the same report to a new file outside the root.
@@ -286,6 +286,10 @@ The portal hub now links this page, so the pins form one acyclic graph in five l
   `c774d69fcc46`), so `FROZEN_TREES["web/v56_portal"]` moved again, `bea98e1106a3` -> `c0ab7dc089f4`.
 - Item 890 (v5.9 promote/re-pin): added the "New in v5.9" panel to layer 1 (`index.html` 4,173 B
   `86354055de40`), so `FROZEN_TREES["web/v56_portal"]` moved `c0ab7dc089f4` -> `536bd9bf5ad8`.
+- Item 989 (PR1 v6.0 portal wire, local unpushed staging): applied PR1 P1..P5 to layer 1 (`index.html` 5,050 B
+  `3b9d7869b1b0`, `MANIFEST.json` 425 B `1580877503fd`), so `FROZEN_TREES["web/v56_portal"]` moved
+  `536bd9bf5ad8` -> `2d8837965257`. Merge hold applies per PR1 spec Section 0 until BM/ZH native review,
+  real-phone/desktop smoke test, and Item 968 N1/N4 sign-off.
 - Layer 3: `scripts/v56_pages_preflight.py` pins layers 0, 1 and 2.
 - Layer 4: `scripts/v56_pages_release_reconcile.py` pins the four deploy routes and the four preserved routes.
 

@@ -28,6 +28,9 @@ Item 863 (v5.8 re-pin): the portal also links ../v58_shelter_posters/index.html 
 target), and the layer-1 tree and layer-2 verifier pins follow the Item 860 portal (tree c0ab7dc089f4).
 Item 890 (v5.9 promote/re-pin): the portal also links ../v59_mondrian_triage/index.html exactly once (existence-only
 target), and the layer-1 tree and layer-2 verifier pins follow the promoted v5.9 portal (tree 536bd9bf5ad8).
+Item 989 (PR1 v6.0 portal wire, local unpushed staging): the portal also links the three offline v6.0 routes
+(../v60_action_bridge/index.html, ../v60_photo_coach/index.html, ../v60_fundraising_poster/index.html) once each
+(existence-only targets), and the layer-1 tree and layer-2 verifier pins follow PR1 (tree 2d8837965257).
 
 Commands (exit 0 GO, 1 HOLD with a JSON report on stdout, 2 refused: stdout empty, one ASCII error line on stderr):
   verify           [--root <abs competition dir>] [--train-csv <abs file>]
@@ -83,7 +86,8 @@ FROZEN = {
     "web/v56_photo_enhancer/app.css": "0b730b57d3c4128c31214862ee8c1ae0ac656403489d18692ce81db86b8a1859",
     "web/v56_photo_enhancer/enhancer.js": "491f2a90c87dee271c70c6f9ec9b19df37d3e8632aa0a8233e322270082273f2",
     "web/v56_photo_enhancer/index.html": "3cd6d3935eeb2cd6065294ca498574218cec69648644c5e387e7f8f5210f5d21",
-    "scripts/v56_photo_enhancer.py": "da201bdda01b3bce96a1f225a5efb9f200f16b7ba0c5145a2c780dc5ec0a602d",
+    "scripts/v56_photo_enhancer.py":
+        "565023dc66fc64a98fceed62b2d034e51b5b8a2cb8cea00641f9db33fbe65cf8",  # PR1 (Item 989)
 }
 FROZEN_SIZES = {"web/v56/MANIFEST.json": 823, "web/v56/model_v51.js": 249117,
                 "web/v56_share_studio/MANIFEST.json": 558, "web/v56_photo_enhancer/MANIFEST.json": 649}
@@ -101,7 +105,7 @@ SUB_STATUS = {"web/v56_share_studio": {"video_status": MP4_HOLD, "translation_st
 SITE_MANIFEST_DIRS = ("web/v56", "web/v56_share_studio", "web/v56_photo_enhancer")
 # Layer-1 portal tree as pinned by the layer-2 verifier (git tree object id of web/v56_portal, file modes included);
 # verify_tree enforces it on disk and holds with PORTAL_TREE on any drift.
-PORTAL_TREE = "536bd9bf5ad8ac334f1e2ed86a9f5f8589fdd7ac"
+PORTAL_TREE = "2d8837965257aeb2233d900598876a2e9cfa0848"  # PR1 (Item 989, v6.0 portal)
 LAUNCH_CARD = "docs/v521_launch_card.md"
 DEMO_SHA12 = "8e29b8774057"
 DEMO_FACTS = ("v5.2.2", DEMO_SHA12, "172.5 s", "Kokoro-82M", LAUNCH_CARD)
@@ -118,7 +122,15 @@ V58_HREFS = tuple(h for h, _ in V58_LINKS)
 # stay locked by tests/test_v59_promote_readiness.py and tests/test_v59_mondrian_wire.py).
 V59_LINKS = (("../v59_mondrian_triage/index.html", "web/v59_mondrian_triage/index.html"),)
 V59_HREFS = tuple(h for h, _ in V59_LINKS)
-HREFS = ("app.css",) + LINKS + EARLIER_HREFS + V58_HREFS + V59_HREFS
+# v6.0 (Item 989 PR1): the three offline v6.0 routes -> their index pages (existence only; route bytes stay
+# locked 40/40 by tests/test_v60_routes_wire.py and tests/test_v60_pr1_portal_wire.py).
+V60_LINKS = (
+    ("../v60_action_bridge/index.html", "web/v60_action_bridge/index.html"),
+    ("../v60_photo_coach/index.html", "web/v60_photo_coach/index.html"),
+    ("../v60_fundraising_poster/index.html", "web/v60_fundraising_poster/index.html"),
+)
+V60_HREFS = tuple(h for h, _ in V60_LINKS)
+HREFS = ("app.css",) + LINKS + EARLIER_HREFS + V58_HREFS + V59_HREFS + V60_HREFS  # PR1
 
 CAPS = {"index.html": 16384, "app.css": 8192, MANIFEST: 4096}
 OWN_CAP = 131072
@@ -579,7 +591,7 @@ def _scan_html(text):
             elif attr not in HTML_ATTRS:
                 add("HTML_ATTR", "<%s %s>" % (name, _safe(attr[:24])))
             elif attr == "href":
-                allowed = LINKS + EARLIER_HREFS + V58_HREFS + V59_HREFS
+                allowed = LINKS + EARLIER_HREFS + V58_HREFS + V59_HREFS + V60_HREFS  # PR1
                 if (name, val) != ("link", "app.css") and (name != "a" or val not in allowed):
                     add("HTML_HREF", _safe(val[:60]))
                 if name == "a":
@@ -609,7 +621,7 @@ def _scan_html(text):
         out.append(_f("HTML_SYNTAX", "index.html", "too many tags"))
     if sheets != 1:
         out.append(_f("HTML_LINKS", "index.html", "stylesheet link must appear exactly once"))
-    for ln in LINKS + EARLIER_HREFS + V58_HREFS + V59_HREFS:
+    for ln in LINKS + EARLIER_HREFS + V58_HREFS + V59_HREFS + V60_HREFS:  # PR1
         if a_hrefs.count(ln) != 1:
             out.append(_f("HTML_LINKS", "index.html", "%s must appear exactly once" % ln))
     low = text.replace(CSP_LINE, "", 1).lower()
@@ -836,7 +848,7 @@ def _norm_link(href):
 def verify_files(files, ids=None):
     """Pure check of a {relpath: bytes} map (portal, the three site directories, frozen and own paths) -> findings.
 
-    It never emits PORTAL_TREE: an in-memory map has no file modes, and the 88 simulate-matrix rows reseal the
+    It never emits PORTAL_TREE: an in-memory map has no file modes, and the 97 simulate-matrix rows reseal the
     portal on purpose, so their expected codes would all gain PORTAL_TREE. The layer-1 tree pin is enforced on
     disk by verify_tree (check_portal_tree with the real modes); report() on a verify_files result may therefore
     show GO next to portal_tree_matches_layer2_pin false, and only verify_tree output is a publish decision."""
@@ -919,6 +931,8 @@ def verify_files(files, ids=None):
                 out.append(_f("LINK_TARGET", "index.html", ln))
             if ln in V59_HREFS and dict(V59_LINKS)[ln] not in files:
                 out.append(_f("LINK_TARGET", "index.html", ln))
+            if ln in V60_HREFS and dict(V60_LINKS)[ln] not in files:  # PR1
+                out.append(_f("LINK_TARGET", "index.html", ln))
     if ids is not None:
         for name, t in sorted(texts.items()):
             h = _id_hits(t, ids)
@@ -985,6 +999,7 @@ def report(findings, files, ids, portal_modes=None):
         "portal_tree": tree, "portal_tree_matches_layer2_pin": tree == PORTAL_TREE,
         "frozen_pins": len(FROZEN), "model_slice": MODEL_SLICE[2][:12], "links": list(LINKS),
         "earlier_links": list(EARLIER_HREFS), "v58_links": list(V58_HREFS), "v59_links": list(V59_HREFS),
+        "v60_links": list(V60_HREFS),  # PR1
         "site_dirs": sorted(SITE_DIRS), "video_status": MP4_HOLD, "translation_status": NATIVE_REVIEW,
         "demo_reference": {"release": "v5.2.2", "mp4_sha12": DEMO_SHA12, "source": LAUNCH_CARD,
                            "link_in_repo": False},
@@ -1149,9 +1164,9 @@ def read_tree(root, modes=None):
     for rel in OWN:
         _read_member(root, rel, OWN_CAP, out, files)
     # The 4 EARLIER targets are read with O_NOFOLLOW | O_NONBLOCK as existence-only (regular file, nlink 1);
-    # their bytes stay locked by reconcile PRESERVE_ROUTES, so no new content pin is added here. Item 863 / 890:
-    # the v5.8 posters index and v5.9 Mondrian triage index are read the same way (pinned by their own tests).
-    for _, rel in EARLIER_LINKS + V58_LINKS + V59_LINKS:
+    # their bytes stay locked by reconcile PRESERVE_ROUTES, so no new content pin is added here. Item 863 / 890 /
+    # Item 989 PR1: the v5.8, v5.9 and three v6.0 index pages are read the same way (pinned by their own tests).
+    for _, rel in EARLIER_LINKS + V58_LINKS + V59_LINKS + V60_LINKS:
         _read_member(root, rel, FROZEN_CAP, out, files)
     if type(modes) is dict:
         for rel, executable in portal_modes.items():
@@ -1314,6 +1329,9 @@ ANCHOR_PE = "<a href=\"../v56_photo_enhancer/index.html\">"
 ANCHOR_V52 = "<a href=\"../v52/\">"
 ANCHOR_V58 = "<a href=\"../v58_shelter_posters/index.html\">"
 ANCHOR_V59 = "<a href=\"../v59_mondrian_triage/index.html\">"
+ANCHOR_V60_BRIDGE = "<a href=\"../v60_action_bridge/index.html\">"  # PR1
+ANCHOR_V60_COACH = "<a href=\"../v60_photo_coach/index.html\">"  # PR1
+ANCHOR_V60_POSTER = "<a href=\"../v60_fundraising_poster/index.html\">"  # PR1
 ANCHOR_SHEET = "<link rel=\"stylesheet\" href=\"app.css\">"
 
 
@@ -1441,6 +1459,20 @@ def scenarios():
         ("v59_link_root_absolute", _html(ANCHOR_V59, "<a href=\"/v59_mondrian_triage/index.html\">"),
          ["HTML_HREF", "HTML_LINKS"]),
         ("v59_target_missing", _drop("web/v59_mondrian_triage/index.html"), ["LINK_TARGET"]),
+        # Item 989 PR1: the three v6.0 route links (New in v6.0 panel).
+        ("v60_bridge_link_dropped", _html(ANCHOR_V60_BRIDGE, "<a href=\"../v52/\">"), ["HTML_LINKS"]),
+        ("v60_bridge_link_root_absolute", _html(ANCHOR_V60_BRIDGE, "<a href=\"/v60_action_bridge/index.html\">"),
+         ["HTML_HREF", "HTML_LINKS"]),
+        ("v60_bridge_target_missing", _drop("web/v60_action_bridge/index.html"), ["LINK_TARGET"]),
+        ("v60_coach_link_dropped", _html(ANCHOR_V60_COACH, "<a href=\"../v52/\">"), ["HTML_LINKS"]),
+        ("v60_coach_link_root_absolute", _html(ANCHOR_V60_COACH, "<a href=\"/v60_photo_coach/index.html\">"),
+         ["HTML_HREF", "HTML_LINKS"]),
+        ("v60_coach_target_missing", _drop("web/v60_photo_coach/index.html"), ["LINK_TARGET"]),
+        ("v60_poster_link_dropped", _html(ANCHOR_V60_POSTER, "<a href=\"../v52/\">"), ["HTML_LINKS"]),
+        ("v60_poster_link_root_absolute",
+         _html(ANCHOR_V60_POSTER, "<a href=\"/v60_fundraising_poster/index.html\">"),
+         ["HTML_HREF", "HTML_LINKS"]),
+        ("v60_poster_target_missing", _drop("web/v60_fundraising_poster/index.html"), ["LINK_TARGET"]),
     ]
 
 

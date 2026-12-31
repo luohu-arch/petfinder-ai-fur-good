@@ -58,8 +58,10 @@ EXPECTED_ADDED_PATHS = frozenset((
 
 LIVE_ROUTE_PINS = {
     "web/index.html": "e4507f0c02d660e2f275cc86531e2715b5474ee1af931b4b77e99fbdf2ec7de0",
-    "web/v56_portal/index.html": "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc",
-    "web/v56_portal/MANIFEST.json": "f454b90d1174f414edc8d594434eb0387f706a0fa329f7aefef60af94f8f74f8",
+    "web/v56_portal/index.html":
+        "3b9d7869b1b0dfe5980570670aef81203896938a3f74ef7872d79a2e3623f881",  # PR1 (Item 989)
+    "web/v56_portal/MANIFEST.json":
+        "1580877503fd23e6f265a7baf8d31a90f277d6b660e8a9072e862facc0eaac14",  # PR1 (Item 989)
     "web/v58_shelter_posters/index.html": "4ac753795eb40a89746d8d019c0911d35a97114eed09785b8af1ac55558c4abe",
     "web/v59_mondrian_triage/index.html": "2dad906e94216ecfd7fa51074cccaf636ec77365e2281db5eb07ffe0b592b5ec",
     "web/v59_mondrian_triage/MANIFEST.json": "a14eaecbdad02b20ef04c77afce5833afeb55bf9a42751afb57004731999a103",

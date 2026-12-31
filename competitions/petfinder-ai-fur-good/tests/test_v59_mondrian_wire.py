@@ -81,9 +81,9 @@ PROMOTED_V59_CHANGES = {
 
 LIVE_V58_PINS = {
     "web/v56_portal/index.html":
-        "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc",
+        "3b9d7869b1b0dfe5980570670aef81203896938a3f74ef7872d79a2e3623f881",  # PR1 (Item 989)
     "web/v56_portal/MANIFEST.json":
-        "f454b90d1174f414edc8d594434eb0387f706a0fa329f7aefef60af94f8f74f8",
+        "1580877503fd23e6f265a7baf8d31a90f277d6b660e8a9072e862facc0eaac14",  # PR1 (Item 989)
     "web/v56_portal/app.css":
         "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d",
     "scripts/v58_impact/SHA256SUMS":
@@ -91,9 +91,9 @@ LIVE_V58_PINS = {
     "web/v58_shelter_posters/index.html":
         "4ac753795eb40a89746d8d019c0911d35a97114eed09785b8af1ac55558c4abe",
     "tests/test_v58_impact_wire.py":
-        "e04ff12bfc33cf457f83dcde88f2d1bec11449af2ff9a478e2d5e729d294511c",
+        "d9ad05613f643b4c9f17beeeeb6d543c351f88fcb5ab082eb059f4aaa7a1c2ab",  # PR1 (Item 989)
     "tests/test_v58_promote_readiness.py":
-        "b4ac80c2851a4c38b6f8a3a347fd700850707f5acbdfd34a3f3a67c5930c8550",
+        "e6d5750e872a42fa20fd86a93c4565171e68a65f125988fec00eea2f6249178a",  # PR1 (Item 989)
     "writeup/WRITEUP_V56_UNIFIED.md":
         "96efcddff806d1881fecee30aef1cc1b23734c68c0b79e22e5a821b4d81b2d71",
     "writeup/WRITEUP_V58_ADDENDUM_STAGING.md":

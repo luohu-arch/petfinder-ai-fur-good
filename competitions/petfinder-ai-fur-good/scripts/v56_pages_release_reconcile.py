@@ -68,9 +68,9 @@ DEPLOY_ROUTES = (
         ("index.html", 4512, "9dcf9db98fa8aa4311811836b5250575bd9ace52a8773b20de9e4a454b2cacf0"),
         ("share_studio.js", 33824, "6fcf6a898ac15d077f6329bb77956072ab2dc22581c06d750dae4d66960b70f5")), True),
     ("/v56_portal/", "web/v56_portal", (
-        ("MANIFEST.json", 425, "f454b90d1174f414edc8d594434eb0387f706a0fa329f7aefef60af94f8f74f8"),
+        ("MANIFEST.json", 425, "1580877503fd23e6f265a7baf8d31a90f277d6b660e8a9072e862facc0eaac14"),  # PR1 (Item 989)
         ("app.css", 1069, "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d"),
-        ("index.html", 4173, "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc")), True),
+        ("index.html", 5050, "3b9d7869b1b0dfe5980570670aef81203896938a3f74ef7872d79a2e3623f881")), True),  # PR1
     # Item 801: the zero-upload photo enhancer (frozen at Item 786 D6 41b9cf79984f), linked from the portal.
     ("/v56_photo_enhancer/", "web/v56_photo_enhancer", (
         ("MANIFEST.json", 649, "825fc1d036523c9d0963dd5ec9d62751843a41238687d4515f92ec9973e63bb8"),

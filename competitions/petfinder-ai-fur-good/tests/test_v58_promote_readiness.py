@@ -37,9 +37,17 @@ BASE_COMMIT = "928f15f501cb"
 ITEM890_COMMIT = "cef48668f8c1"
 V58_HREF = "../v58_shelter_posters/index.html"
 V59_HREF = "../v59_mondrian_triage/index.html"
-# Portal before promotion (v5.7 pin, unchanged since 9e62176d74bf) and after v5.8 + v5.9 promotion (Item 890).
+# PR1 (Item 989): three v6.0 routes linked from the New in v6.0 portal panel.
+V60_HREFS = [
+    "../v60_action_bridge/index.html",
+    "../v60_photo_coach/index.html",
+    "../v60_fundraising_poster/index.html",
+]
+# Portal before promotion (v5.7 pin, unchanged since 9e62176d74bf) and after PR1 (Item 989, v6.0 portal).
 OLD_PORTAL = (3191, "bf75bcf186cee48812f91460aab356a8fb8ae3834f61c8c10da5582af9f3eb87")
-NEW_PORTAL = (4173, "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc")
+NEW_PORTAL = (
+    5050, "3b9d7869b1b0dfe5980570670aef81203896938a3f74ef7872d79a2e3623f881",  # PR1 (Item 989)
+)
 PORTAL_CSS = (1069, "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d")
 PORTAL_CSP = ("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; "
               "img-src 'self' data:; form-action 'none'; base-uri 'none'\">")
@@ -70,6 +78,28 @@ V59_INSERTED = (
     b'<code>no_photo</code> subgroup disclosure.</li>\n'
     b'</ol>\n'
     b'</section>\n'
+)
+# PR1 (Item 989): P1..P5 portal edits reversed to verify v5.7 baseline round-trip.
+V60_INSERTED = (
+    b'<section class="panel" aria-labelledby="v60-h">\n'
+    b'<h2 id="v60-h">New in v6.0</h2>\n'
+    b'<ol class="steps">\n'
+    b'<li><a href="../v60_action_bridge/index.html">Open the v6.0 action bridge</a>: a static page that ties '
+    b'the\n'
+    b'<code>no_photo</code> coverage gap to the next human action, in listing-count tier wording.</li>\n'
+    b'<li><a href="../v60_photo_coach/index.html">Open the v6.0 photo coach</a>: light, focus and framing '
+    b'hints in\n'
+    b'this browser tab. Zero upload; the exported PNG drops camera data such as location.</li>\n'
+    b'<li><a href="../v60_fundraising_poster/index.html">Open the v6.0 fundraising poster</a>: trilingual '
+    b'posters\n'
+    b'with no triage tier text or colour and no wait-time interval. The BM and ZH copy is\n'
+    b'<code>NEEDS_NATIVE_REVIEW</code>.</li>\n'
+    b'</ol>\n'
+    b'</section>\n'
+)
+V60_P5_INSERTED = (
+    b'<dt>v5.9 Kaggle Writeup</dt>\n'
+    b'<dd>The v5.9 Writeup links no video; the v5.2.2 note above is history, not a current link.</dd>\n'
 )
 OLD_PORTAL_HREFS = ["../v56/index.html", "../v56_share_studio/index.html", "../v56_photo_enhancer/index.html",
                     "../", "../v5/", "../v51/", "../v52/"]
@@ -257,15 +287,31 @@ class PortalLinkTests(unittest.TestCase):
     def test_portal_is_v57_portal_plus_one_panel(self):
         self.assertEqual(self.raw.count(INSERTED), 1)
         self.assertEqual(self.raw.count(V59_INSERTED), 1)
-        old = self.raw.replace(INSERTED, b"", 1).replace(V59_INSERTED, b"", 1)
+        self.assertEqual(self.raw.count(V60_INSERTED), 1)  # PR1 (Item 989)
+        self.assertEqual(self.raw.count(V60_P5_INSERTED), 1)  # PR1 (Item 989)
+        old = (
+            self.raw
+            .replace(b"<title>AI Fur Good judge portal (v6.0)</title>",
+                     b"<title>AI Fur Good v5.6 judge portal</title>", 1)
+            .replace(b"<h1>AI Fur Good judge portal (v6.0)</h1>",
+                     b"<h1>AI Fur Good v5.6 judge portal</h1>", 1)
+            .replace(b"It links every offline AI Fur Good page in this same site;",
+                     b"It links to the three offline v5.6 pages in this same site;", 1)
+            .replace(V60_INSERTED, b"", 1)
+            .replace(V60_P5_INSERTED, b"", 1)
+            .replace(INSERTED, b"", 1)
+            .replace(V59_INSERTED, b"", 1)
+        )
         self.assertEqual((len(old), _sha(old)), OLD_PORTAL)
-        self.assertEqual(len(self.raw) - len(old), len(INSERTED) + len(V59_INSERTED))
 
     def test_v58_link_relative_and_unique(self):
         hrefs = [h for h, _ in self.doc.anchors]
         self.assertEqual(hrefs.count(V58_HREF), 1)
         self.assertEqual(hrefs.count(V59_HREF), 1)
-        self.assertEqual(hrefs, OLD_PORTAL_HREFS[:3] + [V58_HREF, V59_HREF] + OLD_PORTAL_HREFS[3:])
+        self.assertEqual(
+            hrefs,
+            OLD_PORTAL_HREFS[:3] + [V58_HREF, V59_HREF] + V60_HREFS + OLD_PORTAL_HREFS[3:],  # PR1
+        )
         self.assertIn(("../v58_shelter_posters/index.html", "Open the v5.8 shelter posters"), self.doc.anchors)
 
     def test_v58_link_target_exists_inside_web(self):
@@ -284,7 +330,7 @@ class PortalLinkTests(unittest.TestCase):
     def test_html_balanced(self):
         self.assertEqual(self.doc.errors, [])
         self.assertEqual(self.doc.stack, [])
-        self.assertEqual(self.doc.tags.count("section"), 6)
+        self.assertEqual(self.doc.tags.count("section"), 7)  # PR1 (Item 989)
         self.assertEqual(self.raw.count(b'aria-labelledby="v58-h"'), 1)
         self.assertEqual(self.raw.count(b'id="v58-h"'), 1)
 

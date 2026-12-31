@@ -160,6 +160,12 @@ Item 890 (v5.9 promote/re-pin): added the `New in v5.9` panel linking `../v59_mo
 the `/v56_portal/` pins moved to `index.html` `4,173 B` `86354055de40` and `MANIFEST.json` `425 B`
 `f454b90d1174`; `app.css`, `PRESERVE_ROUTES`, the other three deploy routes and every scanner rule are unchanged.
 
+Item 989 (PR1 v6.0 portal wire, local unpushed staging): applied PR1 P1..P5 to `web/v56_portal/index.html`
+(`5,050 B` `3b9d7869b1b0`, linking `../v60_action_bridge/index.html`, `../v60_photo_coach/index.html`, and
+`../v60_fundraising_poster/index.html`) and resealed `MANIFEST.json` (`425 B` `1580877503fd`); `app.css`,
+`PRESERVE_ROUTES`, the other three deploy routes and every scanner rule are unchanged. Merge hold applies per
+PR1 spec Section 0 until BM/ZH native review, real-phone/desktop smoke test, and Item 968 N1/N4 sign-off.
+
 ## Limits
 
 The script cannot see the live site, the Pages deploy state or the video page. It does not deploy; the owner

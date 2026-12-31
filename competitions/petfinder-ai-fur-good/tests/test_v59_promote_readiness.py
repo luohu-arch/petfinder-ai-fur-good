@@ -54,6 +54,9 @@ EXPECTED_PORTAL_HREFS = [
     "../v56_photo_enhancer/index.html",
     V58_HREF,
     V59_HREF,
+    "../v60_action_bridge/index.html",  # PR1 (Item 989)
+    "../v60_photo_coach/index.html",  # PR1 (Item 989)
+    "../v60_fundraising_poster/index.html",  # PR1 (Item 989)
     "../",
     "../v5/",
     "../v51/",
@@ -61,10 +64,14 @@ EXPECTED_PORTAL_HREFS = [
 ]
 
 OLD_V58_PORTAL = (3678, "c774d69fcc461571da968af374edee8674d0a1688a5de8896936f8199c1e0891")
-NEW_V59_PORTAL = (4173, "86354055de401937547a8dcf055f110c53128f2495fe3b1a2e77cb822046cdfc")
+NEW_V59_PORTAL = (
+    5050, "3b9d7869b1b0dfe5980570670aef81203896938a3f74ef7872d79a2e3623f881",  # PR1 (Item 989)
+)
 PORTAL_CSS = (1069, "6cd6f291ced25176a033deaabc4ee82e1e64e4cb72e5971c90c07b9b8c39034d")
-PORTAL_MANIFEST_PIN = (425, "f454b90d1174f414edc8d594434eb0387f706a0fa329f7aefef60af94f8f74f8")
-PORTAL_TREE_PIN = "536bd9bf5ad8ac334f1e2ed86a9f5f8589fdd7ac"
+PORTAL_MANIFEST_PIN = (
+    425, "1580877503fd23e6f265a7baf8d31a90f277d6b660e8a9072e862facc0eaac14",  # PR1 (Item 989)
+)
+PORTAL_TREE_PIN = "2d8837965257aeb2233d900598876a2e9cfa0848"  # PR1 (Item 989)
 PORTAL_CSP = (
     "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; "
     "img-src 'self' data:; form-action 'none'; base-uri 'none'\">"
@@ -82,6 +89,28 @@ V59_INSERTED = (
     b'<code>no_photo</code> subgroup disclosure.</li>\n'
     b'</ol>\n'
     b'</section>\n'
+)
+# PR1 (Item 989): P4 + P5 blocks reversed to verify v5.8 baseline round-trip.
+V60_INSERTED = (
+    b'<section class="panel" aria-labelledby="v60-h">\n'
+    b'<h2 id="v60-h">New in v6.0</h2>\n'
+    b'<ol class="steps">\n'
+    b'<li><a href="../v60_action_bridge/index.html">Open the v6.0 action bridge</a>: a static page that ties '
+    b'the\n'
+    b'<code>no_photo</code> coverage gap to the next human action, in listing-count tier wording.</li>\n'
+    b'<li><a href="../v60_photo_coach/index.html">Open the v6.0 photo coach</a>: light, focus and framing '
+    b'hints in\n'
+    b'this browser tab. Zero upload; the exported PNG drops camera data such as location.</li>\n'
+    b'<li><a href="../v60_fundraising_poster/index.html">Open the v6.0 fundraising poster</a>: trilingual '
+    b'posters\n'
+    b'with no triage tier text or colour and no wait-time interval. The BM and ZH copy is\n'
+    b'<code>NEEDS_NATIVE_REVIEW</code>.</li>\n'
+    b'</ol>\n'
+    b'</section>\n'
+)
+V60_P5_INSERTED = (
+    b'<dt>v5.9 Kaggle Writeup</dt>\n'
+    b'<dd>The v5.9 Writeup links no video; the v5.2.2 note above is history, not a current link.</dd>\n'
 )
 
 V59_INDEX_PIN = (13046, "2dad906e94216ecfd7fa51074cccaf636ec77365e2281db5eb07ffe0b592b5ec")
@@ -336,9 +365,21 @@ class PortalPromotionTests(unittest.TestCase):
 
     def test_portal_is_v58_portal_plus_one_panel(self):
         self.assertEqual(self.raw.count(V59_INSERTED), 1)
-        prev = self.raw.replace(V59_INSERTED, b"", 1)
+        self.assertEqual(self.raw.count(V60_INSERTED), 1)  # PR1 (Item 989)
+        self.assertEqual(self.raw.count(V60_P5_INSERTED), 1)  # PR1 (Item 989)
+        prev = (
+            self.raw
+            .replace(b"<title>AI Fur Good judge portal (v6.0)</title>",
+                     b"<title>AI Fur Good v5.6 judge portal</title>", 1)
+            .replace(b"<h1>AI Fur Good judge portal (v6.0)</h1>",
+                     b"<h1>AI Fur Good v5.6 judge portal</h1>", 1)
+            .replace(b"It links every offline AI Fur Good page in this same site;",
+                     b"It links to the three offline v5.6 pages in this same site;", 1)
+            .replace(V60_INSERTED, b"", 1)
+            .replace(V60_P5_INSERTED, b"", 1)
+            .replace(V59_INSERTED, b"", 1)
+        )
         self.assertEqual((len(prev), _sha(prev)), OLD_V58_PORTAL)
-        self.assertEqual(len(self.raw) - len(prev), len(V59_INSERTED))
 
     def test_v59_link_relative_and_unique(self):
         hrefs = [h for h, _ in self.doc.anchors]
@@ -363,7 +404,7 @@ class PortalPromotionTests(unittest.TestCase):
     def test_portal_html_balanced(self):
         self.assertEqual(self.doc.errors, [])
         self.assertEqual(self.doc.stack, [])
-        self.assertEqual(self.doc.tags.count("section"), 6)
+        self.assertEqual(self.doc.tags.count("section"), 7)  # PR1 (Item 989)
         self.assertEqual(self.raw.count(b'aria-labelledby="v59-h"'), 1)
         self.assertEqual(self.raw.count(b'id="v59-h"'), 1)
 
